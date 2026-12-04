@@ -15,6 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CandleChart } from "@/components/market/candle-chart";
 import { TradePanel } from "@/components/trade/trade-panel";
 import { SecurityPanel } from "@/components/trade/security-panel";
+import { GmgnResearchPanel } from "@/components/trade/gmgn-research-panel";
 import { formatBps, timeAgo } from "@/components/social/callout-card";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -348,6 +349,7 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
         <aside className="min-w-0 space-y-3">
           <TradePanel detail={detail} />
           <SecurityPanel security={detail.security} />
+          <GmgnResearchPanel chain={chain} address={address} />
         </aside>
       </div>
 

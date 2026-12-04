@@ -1,0 +1,14 @@
+{
+  "name": "@clouds/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Order-trigger, referral-reconciliation, and copy-signal worker for Clouds Exchange.",
+  "scripts": {
+    "dev": "node src/index.mjs",
+    "start": "node src/index.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

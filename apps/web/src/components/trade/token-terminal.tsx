@@ -1,0 +1,395 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowLeft, Check, ChevronRight, Copy, ExternalLink, Loader2, RefreshCw, Share2 } from "lucide-react";
+import { getChain, shortAddress } from "@clouds/core";
+import type { CalloutView, TokenDetailView } from "@/lib/view-types";
+import type { Candle, MarketTrade, Timeframe } from "@/lib/market/types";
+import { api, errorMessage } from "@/lib/client";
+import { Change, Panel, Price, TokenAvatar } from "@/components/common/format";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { CandleChart } from "@/components/market/candle-chart";
+import { TradePanel } from "@/components/trade/trade-panel";
+import { SecurityPanel } from "@/components/trade/security-panel";
+import { formatBps, timeAgo } from "@/components/social/callout-card";
+import { cn } from "@/lib/utils";
+import { toast } from "sonner";
+
+const compact = (value: number | null | undefined) => {
+  if (value == null || !Number.isFinite(value)) return "—";
+  if (value >= 1_000_000_000) return `$${(value / 1_000_000_000).toFixed(2)}B`;
+  if (value >= 1_000_000) return `$${(value / 1_000_000).toFixed(2)}M`;
+  if (value >= 1_000) return `$${(value / 1_000).toFixed(1)}K`;
+  return `$${value.toFixed(2)}`;
+};
+
+const num = (value: number | null | undefined) =>
+  value == null ? "—" : value.toLocaleString("en-US", { maximumFractionDigits: 0 });
+
+export function TokenTerminal({ chain, address }: { chain: string; address: string }) {
+  const [timeframe, setTimeframe] = useState<Timeframe>("1h");
+  const [copied, setCopied] = useState(false);
+
+  const detailQuery = useQuery({
+    queryKey: ["token", chain, address],
+    queryFn: () => api<TokenDetailView>(`/api/v1/market/token/${chain}/${address}`),
+    refetchInterval: 60_000,
+  });
+
+  const candlesQuery = useQuery({
+    queryKey: ["candles", chain, address, timeframe],
+    queryFn: () =>
+      api<{ candles: Candle[]; timeframe: Timeframe; pool: string | null; reason: string | null }>(
+        `/api/v1/market/token/${chain}/${address}/candles?timeframe=${timeframe}`,
+      ),
+    enabled: detailQuery.isSuccess,
+    staleTime: 30_000,
+  });
+
+  const tradesQuery = useQuery({
+    queryKey: ["trades", chain, address],
+    queryFn: () => api<{ trades: MarketTrade[]; pool: string | null }>(`/api/v1/market/token/${chain}/${address}/trades`),
+    enabled: detailQuery.isSuccess,
+    refetchInterval: 30_000,
+  });
+
+  const calloutsQuery = useQuery({
+    queryKey: ["token-callouts", chain, address],
+    queryFn: () =>
+      api<{ callouts: CalloutView[] }>(
+        `/api/v1/social/callouts?tab=latest&chain=${chain}&tokenAddress=${address}&limit=20`,
+      ),
+    enabled: detailQuery.isSuccess,
+  });
+
+  const detail = detailQuery.data;
+  const chainDef = getChain(chain);
+
+  useEffect(() => {
+    if (detail) document.title = `${detail.token.symbol} · ${detail.chain.name} · Clouds`;
+  }, [detail]);
+
+  const copyContract = async () => {
+    try {
+      await navigator.clipboard.writeText(address);
+      setCopied(true);
+      toast.success("Contract address copied");
+      window.setTimeout(() => setCopied(false), 1_500);
+    } catch {
+      toast.error("Could not copy the address.");
+    }
+  };
+
+  const share = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      toast.success("Token link copied");
+    } catch {
+      toast.error("Could not copy the link.");
+    }
+  };
+
+  const primaryPool = detail?.primaryPool ?? null;
+  const buyRatio = useMemo(() => {
+    if (!primaryPool) return null;
+    const total = primaryPool.txns.h24.buys + primaryPool.txns.h24.sells;
+    return total > 0 ? Math.round((primaryPool.txns.h24.buys / total) * 100) : null;
+  }, [primaryPool]);
+
+  if (detailQuery.isLoading) {
+    return (
+      <div className="space-y-3">
+        <div className="h-16 animate-pulse rounded-lg border border-line bg-panel" />
+        <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_340px]">
+          <div className="h-[460px] animate-pulse rounded-lg border border-line bg-panel" />
+          <div className="h-[460px] animate-pulse rounded-lg border border-line bg-panel" />
+        </div>
+      </div>
+    );
+  }
+
+  if (detailQuery.error || !detail) {
+    return (
+      <div className="mx-auto max-w-lg py-16 text-center">
+        <h1 className="text-[18px] font-semibold">Token unavailable</h1>
+        <p className="mt-2 text-[13px] leading-relaxed text-ink-2">
+          {errorMessage(detailQuery.error)}
+        </p>
+        <p className="mt-1 text-[11px] leading-relaxed text-ink-3">
+          {chainDef?.name ?? chain} · {shortAddress(address, 8, 8)}
+        </p>
+        <div className="mt-4 flex justify-center gap-2">
+          <Button variant="outline" onClick={() => void detailQuery.refetch()}>Retry</Button>
+          <Button asChild><Link href="/discover">Find another token</Link></Button>
+        </div>
+      </div>
+    );
+  }
+
+  const { token } = detail;
+  const explorer = detail.chain.explorer;
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-3">
+        <Link href="/" className="inline-flex items-center gap-1 hover:text-ink-2"><ArrowLeft className="h-3 w-3" /> Pulse</Link>
+        <ChevronRight className="h-3 w-3" />
+        <Link href={`/discover?chain=${chain}`} className="hover:text-ink-2">{detail.chain.name}</Link>
+        <ChevronRight className="h-3 w-3" />
+        <span className="text-ink-2">{token.symbol}</span>
+        <span className="ml-auto flex items-center gap-1.5">
+          {detailQuery.isFetching ? <Loader2 className="h-3 w-3 animate-spin" /> : <span className="h-1.5 w-1.5 rounded-full bg-up" />}
+          Live · {new Date(detail.fetchedAt).toLocaleTimeString("en-US", { hour12: false })}
+        </span>
+      </div>
+
+      <div className="panel flex flex-wrap items-start justify-between gap-3 px-3 py-3">
+        <div className="flex min-w-0 items-start gap-3">
+          <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} chain={chain} size={38} />
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="truncate text-[20px] font-semibold leading-tight">{token.name}</h1>
+              <span className="text-[13px] text-ink-3">{token.symbol}</span>
+              <Badge variant="outline" className="text-[10px] uppercase">{detail.chain.shortName}</Badge>
+              <Badge
+                variant="outline"
+                className={cn(
+                  "text-[10px]",
+                  detail.chain.status === "live" ? "border-up/35 text-up" : detail.chain.status === "limited" ? "border-warn/35 text-warn" : "text-ink-3",
+                )}
+              >
+                {detail.chain.status.replace("_", " ")}
+              </Badge>
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+              <button onClick={() => void copyContract()} className="num inline-flex items-center gap-1 rounded border border-line px-1.5 py-0.5 text-[10px] text-ink-2 hover:border-line-strong">
+                {shortAddress(address, 6, 5)} {copied ? <Check className="h-3 w-3 text-up" /> : <Copy className="h-3 w-3" />}
+              </button>
+              {explorer ? (
+                <a href={`${explorer.address}${address}`} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-[10px] text-ink-3 hover:text-ink-2">
+                  {explorer.name} <ExternalLink className="h-3 w-3" />
+                </a>
+              ) : null}
+              <button onClick={() => void share()} className="inline-flex items-center gap-1 text-[10px] text-ink-3 hover:text-ink-2">
+                <Share2 className="h-3 w-3" /> Share
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-end gap-5">
+          <div>
+            <div className="text-[10px] uppercase tracking-wide text-ink-3">Price</div>
+            <div className="text-[22px] font-semibold leading-tight"><Price value={token.priceUsd} /></div>
+          </div>
+          <div className="flex gap-3 pb-1 text-[11px]">
+            <div><div className="text-ink-3">5m</div><Change value={primaryPool?.change.m5} /></div>
+            <div><div className="text-ink-3">1h</div><Change value={primaryPool?.change.h1} /></div>
+            <div><div className="text-ink-3">24h</div><Change value={primaryPool?.change.h24} /></div>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="min-w-0 space-y-3">
+          <CandleChart
+            candles={candlesQuery.data?.candles ?? []}
+            timeframe={timeframe}
+            onTimeframe={setTimeframe}
+            loading={candlesQuery.isLoading}
+            error={candlesQuery.error ? errorMessage(candlesQuery.error) : null}
+            emptyReason={candlesQuery.data?.reason ?? null}
+          />
+
+          <div className="panel grid grid-cols-2 divide-x divide-line border-b-0 sm:grid-cols-4">
+            {[
+              { label: "Market cap", value: compact(token.marketCapUsd) },
+              { label: "FDV", value: compact(token.fdvUsd) },
+              { label: "Liquidity", value: compact(token.liquidityUsd) },
+              { label: "24h volume", value: compact(token.volume24hUsd) },
+              { label: "24h txns", value: primaryPool ? num(primaryPool.txns.h24.buys + primaryPool.txns.h24.sells) : "—" },
+              { label: "Buy ratio", value: buyRatio == null ? "—" : `${buyRatio}%` },
+              { label: "Holders", value: num(detail.security.holderCount) },
+              { label: "Total supply", value: token.totalSupply ?? "—" },
+            ].map((item) => (
+              <div key={item.label} className="px-3 py-2">
+                <div className="text-[10px] uppercase tracking-wide text-ink-3">{item.label}</div>
+                <div className="num mt-0.5 text-[13px] text-ink-2">{item.value}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="panel overflow-hidden">
+            <Tabs defaultValue="trades">
+              <div className="flex items-center justify-between border-b border-line px-2">
+                <TabsList className="h-9 bg-transparent p-0">
+                  <TabsTrigger value="trades" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Recent trades</TabsTrigger>
+                  <TabsTrigger value="pools" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Pools ({detail.pools.length})</TabsTrigger>
+                  <TabsTrigger value="info" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Token info</TabsTrigger>
+                </TabsList>
+                <Button variant="ghost" size="icon-sm" onClick={() => void tradesQuery.refetch()} aria-label="Refresh trades">
+                  <RefreshCw className={cn("h-3 w-3", tradesQuery.isFetching && "animate-spin")} />
+                </Button>
+              </div>
+
+              <TabsContent value="trades" className="m-0">
+                <div className="max-h-[360px] overflow-y-auto">
+                  <table className="dt">
+                    <thead>
+                      <tr>
+                        <th className="pl-3">Side</th>
+                        <th className="text-right">Price</th>
+                        <th className="text-right">Value</th>
+                        <th>Wallet</th>
+                        <th className="text-right">Time</th>
+                        <th className="pr-3" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {tradesQuery.isLoading ? (
+                        <tr><td colSpan={6} className="px-3 py-8 text-center text-[12px] text-ink-3">Loading live trades…</td></tr>
+                      ) : null}
+                      {tradesQuery.error ? (
+                        <tr><td colSpan={6} className="px-3 py-8 text-center text-[12px] text-down">{errorMessage(tradesQuery.error)}</td></tr>
+                      ) : null}
+                      {!tradesQuery.isLoading && !tradesQuery.error && (tradesQuery.data?.trades.length ?? 0) === 0 ? (
+                        <tr><td colSpan={6} className="px-3 py-8 text-center text-[12px] text-ink-3">No recent trades were returned for this pool.</td></tr>
+                      ) : null}
+                      {tradesQuery.data?.trades.slice(0, 40).map((trade) => (
+                        <tr key={`${trade.txHash}-${trade.timestamp}-${trade.side}`}>
+                          <td className={cn("pl-3 text-[11px] font-medium uppercase", trade.side === "buy" ? "text-up" : "text-down")}>{trade.side}</td>
+                          <td className="text-right text-[11px]"><Price value={trade.priceUsd} /></td>
+                          <td className="num text-right text-[11px] text-ink-2">{compact(trade.volumeUsd)}</td>
+                          <td className="num text-[11px] text-ink-3">{trade.wallet ? shortAddress(trade.wallet, 4, 4) : "—"}</td>
+                          <td className="num text-right text-[10px] text-ink-3">{timeAgo(trade.timestamp)}</td>
+                          <td className="pr-3 text-right">
+                            {explorer ? (
+                              <a href={`${explorer.tx}${trade.txHash}`} target="_blank" rel="noreferrer noopener" aria-label="Open transaction" className="text-ink-3 hover:text-ink-2">
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            ) : null}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </TabsContent>
+
+              <TabsContent value="pools" className="m-0">
+                <div className="overflow-x-auto">
+                  <table className="dt min-w-[620px]">
+                    <thead>
+                      <tr>
+                        <th className="pl-3">DEX / pool</th>
+                        <th className="text-right">Liquidity</th>
+                        <th className="text-right">24h volume</th>
+                        <th className="text-right">24h change</th>
+                        <th className="pr-3">Pair</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {detail.pools.map((pool) => (
+                        <tr key={pool.poolAddress}>
+                          <td className="pl-3">
+                            <div className="text-[12px] font-medium">{pool.dex}</div>
+                            <div className="num text-[10px] text-ink-3">{shortAddress(pool.poolAddress, 6, 5)}</div>
+                          </td>
+                          <td className="num text-right text-[11px]">{compact(pool.liquidityUsd)}</td>
+                          <td className="num text-right text-[11px]">{compact(pool.volume.h24)}</td>
+                          <td className="text-right"><Change value={pool.change.h24} /></td>
+                          <td className="pr-3 text-[11px] text-ink-2">{pool.baseToken.symbol}/{pool.quoteToken.symbol}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </TabsContent>
+
+              <TabsContent value="info" className="m-0">
+                <dl className="grid gap-x-6 gap-y-2 p-3 text-[12px] sm:grid-cols-2">
+                  <Info label="Contract" value={address} mono />
+                  <Info label="Chain" value={`${detail.chain.name} (${detail.chain.family})`} />
+                  <Info label="Decimals" value={token.decimals == null ? "Unavailable" : String(token.decimals)} />
+                  <Info label="Primary pool" value={primaryPool?.poolAddress ?? "No pool"} mono />
+                  <Info label="DEX" value={primaryPool?.dex ?? "—"} />
+                  <Info label="Pool created" value={primaryPool?.createdAt ? new Date(primaryPool.createdAt).toLocaleString("en-US") : "Unavailable"} />
+                  <Info label="Price source" value={detail.source || "Unavailable"} />
+                  <Info label="Swap provider" value={detail.chain.swapProvider ?? "Not available on this chain"} />
+                  <Info label="Socials" value={detail.socials.length > 0 ? `${detail.socials.length} linked account(s)` : "None found"} />
+                  <Info label="Websites" value={detail.websites.length > 0 ? `${detail.websites.length} linked site(s)` : "None found"} />
+                </dl>
+                {detail.socials.length > 0 || detail.websites.length > 0 ? (
+                  <div className="flex flex-wrap gap-2 border-t border-line px-3 py-2">
+                    {detail.websites.map((site) => (
+                      <a key={site.url} href={site.url} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 rounded border border-line px-1.5 py-1 text-[10px] text-ink-2 hover:border-line-strong">
+                        {site.label ?? "Website"} <ExternalLink className="h-3 w-3" />
+                      </a>
+                    ))}
+                    {detail.socials.map((social) => (
+                      <a key={social.url} href={social.url} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 rounded border border-line px-1.5 py-1 text-[10px] text-ink-2 hover:border-line-strong">
+                        {social.type} <ExternalLink className="h-3 w-3" />
+                      </a>
+                    ))}
+                  </div>
+                ) : null}
+                {detail.description ? (
+                  <p className="border-t border-line p-3 text-[12px] leading-relaxed text-ink-2">{detail.description}</p>
+                ) : null}
+              </TabsContent>
+            </Tabs>
+          </div>
+        </div>
+
+        <aside className="min-w-0 space-y-3">
+          <TradePanel detail={detail} />
+          <SecurityPanel security={detail.security} />
+        </aside>
+      </div>
+
+      <Panel
+        title={`Token callouts · ${calloutsQuery.data?.callouts.length ?? 0}`}
+        action={<Button asChild variant="ghost" size="sm" className="h-7 text-[11px]"><Link href={`/social?token=${chain}:${address}`}>Open in Social</Link></Button>}
+        dense
+      >
+        {calloutsQuery.isLoading ? (
+          <div className="space-y-2 p-3">{Array.from({ length: 3 }).map((_, index) => <div key={index} className="h-12 animate-pulse rounded bg-elevated" />)}</div>
+        ) : calloutsQuery.error ? (
+          <p className="p-3 text-[12px] text-down">{errorMessage(calloutsQuery.error)}</p>
+        ) : (calloutsQuery.data?.callouts.length ?? 0) === 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 p-3 text-[12px] text-ink-3">
+            No public callout has been published for this token yet.
+            <Button asChild size="sm" variant="outline" className="h-7 text-[11px]"><Link href={`/social?token=${chain}:${address}`}>Publish the first callout</Link></Button>
+          </div>
+        ) : (
+          <ul className="divide-y divide-line">
+            {calloutsQuery.data?.callouts.slice(0, 8).map((callout) => (
+              <li key={callout.id}>
+                <Link href={`/social/${callout.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 hover:bg-hover/50">
+                  <span className={cn("text-[10px] font-medium uppercase", callout.direction === "bullish" ? "text-up" : callout.direction === "bearish" ? "text-down" : "text-ink-3")}>{callout.direction}</span>
+                  <span className="text-[12px] font-medium text-ink">@{callout.author.username}</span>
+                  <span className="min-w-0 flex-1 truncate text-[11px] text-ink-3">{callout.thesis}</span>
+                  <span className="num text-[10px] text-ink-3">{timeAgo(callout.createdAt)}</span>
+                  <span className={cn("num text-[11px]", (callout.performance.returnBps ?? 0) > 0 ? "text-up" : (callout.performance.returnBps ?? 0) < 0 ? "text-down" : "text-ink-3")}>{formatBps(callout.performance.returnBps)}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+function Info({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <div className="flex items-start justify-between gap-3 border-b border-line/60 pb-1.5">
+      <dt className="text-ink-3">{label}</dt>
+      <dd className={cn("break-all text-right text-ink-2", mono && "num text-[11px]")}>{value}</dd>
+    </div>
+  );
+}

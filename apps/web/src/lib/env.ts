@@ -1,0 +1,136 @@
+/**
+ * Server-side configuration. Only values explicitly marked public are returned
+ * by getPublicConfig(); secrets never cross to the browser.
+ */
+
+const bool = (v: string | undefined) => v === "true" || v === "1";
+
+export interface PublicConfig {
+  appUrl: string;
+  auth: {
+    supabaseConfigured: boolean;
+    supabaseUrl: string | null;
+    supabaseAnonKey: string | null;
+    localAuthAllowed: boolean;
+  };
+  wallets: {
+    walletConnectProjectId: string | null;
+    embeddedProvider: "privy" | "turnkey" | null;
+  };
+  trading: {
+    feeBps: number;
+    solana: {
+      quotes: boolean;
+      execution: boolean;
+      feeAccountConfigured: boolean;
+      jitoConfigured: boolean;
+    };
+    evm: {
+      quotes: boolean;
+      execution: boolean;
+      zeroExConfigured: boolean;
+      feeRecipientConfigured: boolean;
+    };
+  };
+  providers: {
+    market: string;
+    redis: boolean;
+    ai: boolean;
+    helius: boolean;
+    birdeye: boolean;
+    sentry: boolean;
+  };
+}
+
+export function isSupabaseConfigured(): boolean {
+  return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+}
+
+export function isLocalAuthAllowed(): boolean {
+  if (isSupabaseConfigured()) return false;
+  if (bool(process.env.ALLOW_LOCAL_AUTH)) return true;
+  return process.env.NODE_ENV !== "production";
+}
+
+export function getPublicConfig(): PublicConfig {
+  const zeroExConfigured = Boolean(process.env.ZEROEX_API_KEY);
+  const solanaFeeAccount = Boolean(process.env.SOLANA_FEE_ACCOUNT);
+  return {
+    appUrl: process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000",
+    auth: {
+      supabaseConfigured: isSupabaseConfigured(),
+      supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL ?? null,
+      supabaseAnonKey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? null,
+      localAuthAllowed: isLocalAuthAllowed(),
+    },
+    wallets: {
+      walletConnectProjectId: process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID ?? null,
+      embeddedProvider: process.env.PRIVY_APP_ID
+        ? "privy"
+        : process.env.TURNKEY_ORGANIZATION_ID
+          ? "turnkey"
+          : null,
+    },
+    trading: {
+      feeBps: 75,
+      solana: {
+        quotes: true,
+        execution: solanaFeeAccount,
+        feeAccountConfigured: solanaFeeAccount,
+        jitoConfigured: Boolean(process.env.JITO_UUID || process.env.JITO_AUTH_KEY),
+      },
+      evm: {
+        quotes: zeroExConfigured,
+        execution: zeroExConfigured && Boolean(process.env.EVM_FEE_RECIPIENT),
+        zeroExConfigured,
+        feeRecipientConfigured: Boolean(process.env.EVM_FEE_RECIPIENT),
+      },
+    },
+    providers: {
+      market: "GeckoTerminal + DexScreener",
+      redis: Boolean(process.env.UPSTASH_REDIS_REST_URL),
+      ai: Boolean(process.env.OPENAI_API_KEY),
+      helius: Boolean(process.env.HELIUS_API_KEY),
+      birdeye: Boolean(process.env.BIRDEYE_API_KEY),
+      sentry: Boolean(process.env.SENTRY_DSN),
+    },
+  };
+}
+
+export function sessionSecret(): string {
+  return process.env.SESSION_SECRET ?? "dev-only-insecure-session-secret-change-me";
+}
+
+export function adminEmails(): string[] {
+  return (process.env.ADMIN_EMAILS ?? "")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export function workerSecret(): string | null {
+  return process.env.WORKER_SECRET ?? null;
+}
+
+export function solanaRpcUrl(): string {
+  if (process.env.HELIUS_API_KEY) {
+    return `https://mainnet.helius-rpc.com/?api-key=${process.env.HELIUS_API_KEY}`;
+  }
+  return process.env.SOLANA_RPC_URL ?? "https://api.mainnet-beta.solana.com";
+}
+
+export function evmRpcUrl(chain: string): string | null {
+  const map: Record<string, string | undefined> = {
+    ethereum: process.env.ETHEREUM_RPC_URL,
+    base: process.env.BASE_RPC_URL,
+    bsc: process.env.BSC_RPC_URL,
+    arbitrum: process.env.ARBITRUM_RPC_URL,
+    polygon: process.env.POLYGON_RPC_URL,
+    optimism: process.env.OPTIMISM_RPC_URL,
+    avalanche: process.env.AVALANCHE_RPC_URL,
+    linea: process.env.LINEA_RPC_URL,
+    mantle: process.env.MANTLE_RPC_URL,
+    scroll: process.env.SCROLL_RPC_URL,
+  };
+  return map[chain] ?? null;
+}

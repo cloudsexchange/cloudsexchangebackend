@@ -1,0 +1,8 @@
+node_modules
+.next
+apps/web/.next
+.vercel
+.env*
+!.env.example
+Privy.txt
+apps/web/.data

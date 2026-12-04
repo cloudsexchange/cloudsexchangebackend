@@ -1,0 +1,63 @@
+import { withApi, json } from "@/lib/api";
+import { assertAdmin, requireSessionUser } from "@/lib/auth/session";
+import { getStore } from "@/lib/db";
+import { getPublicConfig } from "@/lib/env";
+
+export const dynamic = "force-dynamic";
+
+export const GET = withApi(async (_req, meta) => {
+  const user = await requireSessionUser();
+  assertAdmin(user);
+
+  const store = await getStore();
+  const [counts, profiles, reports, audit] = await Promise.all([
+    store.counts(),
+    store.listProfiles(200),
+    store.listReports(),
+    store.listAudit(50),
+  ]);
+
+  const feeEntries = await Promise.all(profiles.map((profile) => store.listFees(profile.id, 500)));
+  let feeCents = 0n;
+  let grossCents = 0n;
+  let feeCount = 0;
+  for (const entries of feeEntries) {
+    for (const fee of entries) {
+      feeCents += BigInt(fee.feeUsdCents || "0");
+      grossCents += BigInt(fee.grossNotionalUsdCents || "0");
+      feeCount += 1;
+    }
+  }
+
+  const config = getPublicConfig();
+  return json(
+    {
+      counts,
+      reports: {
+        open: reports.filter((report) => report.status === "open").length,
+        total: reports.length,
+        recent: reports.slice(0, 10),
+      },
+      fees: {
+        entries: feeCount,
+        feeUsdCents: feeCents.toString(),
+        grossNotionalUsdCents: grossCents.toString(),
+        feeUsd: Number(feeCents) / 100,
+        grossNotionalUsd: Number(grossCents) / 100,
+        feeBps: 75,
+        note: "Aggregated across the profiles visible to this store. Production should compute this with a database view.",
+      },
+      audit,
+      configuration: {
+        authMode: config.auth.supabaseConfigured ? "supabase" : config.auth.localAuthAllowed ? "local" : "none",
+        storeMode: store.mode,
+        redis: config.providers.redis,
+        ai: config.providers.ai,
+        solanaExecution: config.trading.solana.execution,
+        evmExecution: config.trading.evm.execution,
+        workerConfigured: Boolean(process.env.WORKER_SECRET),
+      },
+    },
+    meta,
+  );
+});

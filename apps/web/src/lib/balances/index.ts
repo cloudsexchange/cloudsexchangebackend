@@ -1,0 +1,270 @@
+import { Connection, PublicKey } from "@solana/web3.js";
+import {
+  createPublicClient,
+  http,
+  erc20Abi,
+  type Address,
+  type PublicClient,
+} from "viem";
+import {
+  arbitrum,
+  avalanche,
+  base,
+  bsc,
+  linea,
+  mainnet,
+  mantle,
+  optimism,
+  polygon,
+  scroll,
+} from "viem/chains";
+import { normalizeAddress, requireChain } from "@clouds/core";
+import { evmRpcUrl, solanaRpcUrl } from "@/lib/env";
+import { tokenPrices } from "@/lib/market/prices";
+
+export interface TokenBalance {
+  chain: string;
+  mint: string;
+  amount: string;
+  uiAmount: number;
+  decimals: number;
+  symbol: string | null;
+  name: string | null;
+  imageUrl: string | null;
+  priceUsd: number | null;
+  valueUsd: number | null;
+  isNative: boolean;
+}
+
+export interface WalletBalances {
+  chain: string;
+  address: string;
+  native: TokenBalance | null;
+  tokens: TokenBalance[];
+  totalUsd: number | null;
+  pricedTokens: number;
+  unpricedTokens: number;
+  source: string;
+  warning: string | null;
+}
+
+const VIEM_CHAINS = {
+  ethereum: mainnet,
+  base,
+  bsc,
+  arbitrum,
+  polygon,
+  optimism,
+  avalanche,
+  linea,
+  mantle,
+  scroll,
+} as const;
+
+const PUBLIC_RPC: Record<string, string> = {
+  ethereum: "https://ethereum-rpc.publicnode.com",
+  base: "https://base-rpc.publicnode.com",
+  bsc: "https://bsc-rpc.publicnode.com",
+  arbitrum: "https://arbitrum-one-rpc.publicnode.com",
+  polygon: "https://polygon-bor-rpc.publicnode.com",
+  optimism: "https://optimism-rpc.publicnode.com",
+  avalanche: "https://avalanche-c-chain-rpc.publicnode.com",
+  linea: "https://linea-rpc.publicnode.com",
+  mantle: "https://mantle-rpc.publicnode.com",
+  scroll: "https://scroll-rpc.publicnode.com",
+};
+
+function clientFor(chain: string): PublicClient | null {
+  const definition = VIEM_CHAINS[chain as keyof typeof VIEM_CHAINS];
+  if (!definition) return null;
+  const rpc = evmRpcUrl(chain) ?? PUBLIC_RPC[chain];
+  if (!rpc) return null;
+  const client = createPublicClient({ chain: definition, transport: http(rpc, { timeout: 10_000, retryCount: 1 }) });
+  return client as unknown as PublicClient;
+}
+
+const WRAPPED_NATIVE: Record<string, string> = {
+  ethereum: "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+  base: "0x4200000000000000000000000000000000000006",
+  bsc: "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c",
+  arbitrum: "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+  polygon: "0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270",
+  optimism: "0x4200000000000000000000000000000000000006",
+  avalanche: "0xB31f66AA3C1e785363F0875A1B74E27b85FD66c7",
+  linea: "0xe5D7C2a44FfDDf6b295A15c148167daaAf5Cf34f",
+  mantle: "0x78c1b0C915c4FAA5FffA6CAbf0219DA63d7f4cb8",
+  scroll: "0x5300000000000000000000000000000000000004",
+};
+
+async function enrich(balances: TokenBalance[], nativePriceAddress?: string): Promise<void> {
+  const addresses = balances.filter((b) => !b.isNative && b.uiAmount > 0).map((b) => b.mint);
+  const priceKeys = [...addresses, ...(nativePriceAddress ? [nativePriceAddress] : [])].slice(0, 30);
+  const prices = await tokenPrices(priceKeys);
+  for (const b of balances) {
+    const key = b.isNative ? (nativePriceAddress ?? b.mint) : b.mint;
+    const price = prices[key]?.usd;
+    b.priceUsd = price ?? null;
+    b.valueUsd = price != null ? price * b.uiAmount : null;
+    if (!b.symbol || b.isNative) b.symbol = b.isNative ? b.symbol : (prices[key]?.symbol ?? b.symbol);
+    if (!b.name) b.name = prices[key]?.name ?? null;
+    if (!b.imageUrl) b.imageUrl = prices[key]?.imageUrl ?? null;
+  }
+}
+
+export async function getSolanaBalances(address: string): Promise<WalletBalances> {
+  const chain = "solana";
+  const connection = new Connection(solanaRpcUrl(), "confirmed");
+  const owner = new PublicKey(address);
+  const lamports = await connection.getBalance(owner);
+  const nativeDef = requireChain("solana");
+  const balances: TokenBalance[] = [
+    {
+      chain,
+      mint: nativeDef.native.address,
+      amount: String(lamports),
+      uiAmount: Number(lamports) / 1e9,
+      decimals: 9,
+      symbol: "SOL",
+      name: "Solana",
+      imageUrl: null,
+      priceUsd: null,
+      valueUsd: null,
+      isNative: true,
+    },
+  ];
+
+  const legacyPromise = connection.getParsedTokenAccountsByOwner(owner, {
+    programId: new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"),
+  });
+  const token2022Promise = connection
+    .getParsedTokenAccountsByOwner(owner, { programId: new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb") })
+    .catch(() => ({ value: [] as Awaited<typeof legacyPromise>["value"] }));
+  const [legacy, token2022] = await Promise.all([legacyPromise, token2022Promise]);
+
+  for (const account of [...legacy.value, ...token2022.value]) {
+    const info = account.account.data.parsed?.info;
+    if (!info?.mint || !info?.tokenAmount) continue;
+    const ui = Number(info.tokenAmount.uiAmount ?? 0);
+    if (!Number.isFinite(ui) || ui <= 0) continue;
+    balances.push({
+      chain,
+      mint: info.mint,
+      amount: String(info.tokenAmount.amount),
+      uiAmount: ui,
+      decimals: Number(info.tokenAmount.decimals ?? 0),
+      symbol: null,
+      name: null,
+      imageUrl: null,
+      priceUsd: null,
+      valueUsd: null,
+      isNative: false,
+    });
+  }
+
+  await enrich(balances);
+  const priced = balances.filter((b) => b.valueUsd != null);
+  const total = priced.reduce((sum, b) => sum + (b.valueUsd ?? 0), 0);
+  return {
+    chain,
+    address,
+    native: balances[0],
+    tokens: balances.filter((b) => !b.isNative).sort((a, b) => (b.valueUsd ?? 0) - (a.valueUsd ?? 0)),
+    totalUsd: priced.length > 0 ? total : null,
+    pricedTokens: priced.length,
+    unpricedTokens: balances.length - priced.length,
+    source: "Solana RPC (token accounts) + DexScreener prices",
+    warning:
+      balances.some((b) => b.valueUsd == null)
+        ? "Some token balances have no reliable USD price and are excluded from the total."
+        : null,
+  };
+}
+
+export async function getEvmBalances(chainId: string, address: string, tokenAddresses: string[] = []): Promise<WalletBalances> {
+  const chain = requireChain(chainId);
+  const client = clientFor(chainId);
+  if (!client) throw new Error(`No RPC configured for ${chain.name}.`);
+  const owner = address as Address;
+
+  const nativeAmount = await client.getBalance({ address: owner });
+  const nativeBalance: TokenBalance = {
+    chain: chainId,
+    mint: chain.native.address === "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE" ? "native" : chain.native.address,
+    amount: nativeAmount.toString(),
+    uiAmount: Number(nativeAmount) / 10 ** chain.native.decimals,
+    decimals: chain.native.decimals,
+    symbol: chain.native.symbol,
+    name: chain.native.name,
+    imageUrl: null,
+    priceUsd: null,
+    valueUsd: null,
+    isNative: true,
+  };
+
+  const uniqueTokens = [...new Set(tokenAddresses.map((t) => normalizeAddress(chainId, t)))].slice(0, 25);
+  const tokens: TokenBalance[] = [];
+  for (const token of uniqueTokens) {
+    try {
+      const [balance, decimals] = await Promise.all([
+        client.readContract({ address: token as Address, abi: erc20Abi, functionName: "balanceOf", args: [owner] }),
+        client.readContract({ address: token as Address, abi: erc20Abi, functionName: "decimals" }),
+      ]);
+      if (balance === 0n) continue;
+      tokens.push({
+        chain: chainId,
+        mint: token,
+        amount: balance.toString(),
+        uiAmount: Number(balance) / 10 ** Number(decimals),
+        decimals: Number(decimals),
+        symbol: null,
+        name: null,
+        imageUrl: null,
+        priceUsd: null,
+        valueUsd: null,
+        isNative: false,
+      });
+    } catch {
+      // A token that reverts on balanceOf is not a valid holding.
+    }
+  }
+
+  // Native price lookup uses the wrapped native; for the table we price the
+  // native symbol via DexScreener's wrapped token pair when known.
+  await enrich([nativeBalance, ...tokens], WRAPPED_NATIVE[chainId]);
+  const priced = [nativeBalance, ...tokens].filter((b) => b.valueUsd != null);
+  const total = priced.reduce((sum, b) => sum + (b.valueUsd ?? 0), 0);
+  return {
+    chain: chainId,
+    address,
+    native: nativeBalance,
+    tokens: tokens.sort((a, b) => (b.valueUsd ?? 0) - (a.valueUsd ?? 0)),
+    totalUsd: priced.length > 0 ? total : null,
+    pricedTokens: priced.length,
+    unpricedTokens: tokens.length + 1 - priced.length,
+    source: "EVM RPC balances + DexScreener prices",
+    warning:
+      tokens.length === 0
+        ? "ERC-20 holdings require an indexer or known token addresses; only the native balance is shown."
+        : null,
+  };
+}
+
+export async function getEvmTokenBalance(chainId: string, token: string, owner: string): Promise<string> {
+  const chain = requireChain(chainId);
+  const client = clientFor(chainId);
+  if (!client) return "0";
+  if (token.toLowerCase() === chain.native.address.toLowerCase()) {
+    return (await client.getBalance({ address: owner as Address })).toString();
+  }
+  try {
+    const balance = await client.readContract({
+      address: token as Address,
+      abi: erc20Abi,
+      functionName: "balanceOf",
+      args: [owner as Address],
+    });
+    return balance.toString();
+  } catch {
+    return "0";
+  }
+}

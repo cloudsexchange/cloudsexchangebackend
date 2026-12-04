@@ -153,6 +153,7 @@ export const walletLinkSchema = z.object({
   chain: chainId,
   address,
   label: z.string().trim().max(40).optional(),
+  provider: z.enum(["external", "embedded"]).default("external"),
   makePrimary: z.boolean().default(false),
 });
 

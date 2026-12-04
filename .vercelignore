@@ -1,0 +1,7 @@
+node_modules
+.next
+apps/web/.next
+.git
+.env*
+Privy.txt
+apps/web/.data

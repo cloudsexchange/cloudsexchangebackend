@@ -96,6 +96,101 @@ const WRAPPED_NATIVE: Record<string, string> = {
   scroll: "0x5300000000000000000000000000000000000004",
 };
 
+const ALCHEMY_NETWORKS: Record<string, string> = {
+  ethereum: "eth-mainnet",
+  base: "base-mainnet",
+  bsc: "bnb-mainnet",
+  arbitrum: "arb-mainnet",
+  polygon: "polygon-mainnet",
+  optimism: "opt-mainnet",
+  avalanche: "avax-mainnet",
+  linea: "linea-mainnet",
+  mantle: "mantle-mainnet",
+  scroll: "scroll-mainnet",
+};
+
+interface AlchemyWalletToken {
+  network: string;
+  tokenAddress: string | null;
+  tokenBalance: string;
+  tokenMetadata?: { decimals?: number | null; logo?: string | null; name?: string | null; symbol?: string | null } | null;
+  tokenPrices?: Array<{ currency?: string; value?: string; lastUpdatedAt?: string }>;
+  error?: { message?: string } | null;
+}
+
+async function alchemyEvmBalances(chainId: string, address: string): Promise<WalletBalances> {
+  const chain = requireChain(chainId);
+  const network = ALCHEMY_NETWORKS[chainId];
+  const apiKey = process.env.ALCHEMY_API_KEY;
+  if (!apiKey || !network) throw new Error(`Alchemy is not configured for ${chain.name}.`);
+  const response = await fetch(`https://api.g.alchemy.com/data/v1/${encodeURIComponent(apiKey)}/assets/tokens/by-address`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      addresses: [{ address, networks: [network] }],
+      withMetadata: true,
+      withPrices: true,
+      includeNativeTokens: true,
+      includeErc20Tokens: true,
+      includeBlockMetadata: false,
+    }),
+    signal: AbortSignal.timeout(15_000),
+    cache: "no-store",
+  });
+  const payload = await response.json() as {
+    data?: { tokens?: AlchemyWalletToken[] };
+    error?: { message?: string; partialErrors?: Array<{ network?: string; message?: string }> };
+  };
+  if (!response.ok) throw new Error(payload.error?.message ?? `Alchemy balance request failed (${response.status}).`);
+
+  const rows = (payload.data?.tokens ?? []).filter((row) => row.network === network);
+  const tokens: TokenBalance[] = [];
+  const warnings: string[] = [];
+  for (const row of rows) {
+    if (row.error?.message) warnings.push(row.error.message);
+    let raw = 0n;
+    try { raw = BigInt(row.tokenBalance || "0"); } catch { warnings.push("Alchemy returned an unreadable token balance."); continue; }
+    if (raw <= 0n) continue;
+    const isNative = row.tokenAddress == null;
+    const metadata = row.tokenMetadata ?? {};
+    const decimals = Number.isInteger(metadata.decimals) && Number(metadata.decimals) >= 0 ? Number(metadata.decimals) : isNative ? chain.native.decimals : 0;
+    const uiAmount = Number(raw) / 10 ** decimals;
+    const priceRow = row.tokenPrices?.find((price) => price.currency?.toLowerCase() === "usd") ?? row.tokenPrices?.[0];
+    const priceUsd = priceRow?.value != null && Number.isFinite(Number(priceRow.value)) ? Number(priceRow.value) : null;
+    tokens.push({
+      chain: chainId,
+      mint: isNative ? chain.native.address : row.tokenAddress!,
+      amount: raw.toString(),
+      uiAmount,
+      decimals,
+      symbol: metadata.symbol ?? (isNative ? chain.native.symbol : null),
+      name: metadata.name ?? (isNative ? chain.native.name : null),
+      imageUrl: metadata.logo ?? null,
+      priceUsd,
+      valueUsd: priceUsd == null ? null : uiAmount * priceUsd,
+      isNative,
+    });
+  }
+
+  const native = tokens.find((token) => token.isNative) ?? null;
+  const holdings = tokens.filter((token) => !token.isNative).sort((a, b) => (b.valueUsd ?? 0) - (a.valueUsd ?? 0));
+  const priced = tokens.filter((token) => token.valueUsd != null);
+  const totalUsd = priced.length ? priced.reduce((sum, token) => sum + (token.valueUsd ?? 0), 0) : null;
+  if (payload.error?.partialErrors?.length) warnings.push("Alchemy returned partial results for this request.");
+  if (tokens.some((token) => token.priceUsd == null)) warnings.push("Some token prices are unavailable and are excluded from the total.");
+  return {
+    chain: chainId,
+    address,
+    native,
+    tokens: holdings,
+    totalUsd,
+    pricedTokens: priced.length,
+    unpricedTokens: tokens.length - priced.length,
+    source: "Alchemy Portfolio API",
+    warning: warnings.length ? [...new Set(warnings)].join(" ") : null,
+  };
+}
+
 async function enrich(balances: TokenBalance[], nativePriceAddress?: string): Promise<void> {
   const addresses = balances.filter((b) => !b.isNative && b.uiAmount > 0).map((b) => b.mint);
   const priceKeys = [...addresses, ...(nativePriceAddress ? [nativePriceAddress] : [])].slice(0, 30);
@@ -181,6 +276,7 @@ export async function getSolanaBalances(address: string): Promise<WalletBalances
 }
 
 export async function getEvmBalances(chainId: string, address: string, tokenAddresses: string[] = []): Promise<WalletBalances> {
+  if (process.env.ALCHEMY_API_KEY && ALCHEMY_NETWORKS[chainId]) return alchemyEvmBalances(chainId, address);
   const chain = requireChain(chainId);
   const client = clientFor(chainId);
   if (!client) throw new Error(`No RPC configured for ${chain.name}.`);

@@ -4,6 +4,21 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import { VersionedTransaction, Transaction } from "@solana/web3.js";
 import { toast } from "sonner";
 import { ClientApiError } from "@/lib/client";
+import { useSession } from "@/components/session-provider";
+import { api } from "@/lib/client";
+import {
+  usePrivy,
+  useWallets as usePrivyEvmWallets,
+  useSendTransaction as usePrivySendEvmTransaction,
+  useCreateWallet as useCreateEvmWallet,
+} from "@privy-io/react-auth";
+import {
+  useWallets as usePrivySolanaWallets,
+  useSignTransaction as usePrivySignSolanaTransaction,
+  useSignAndSendTransaction as usePrivySignAndSendSolanaTransaction,
+  useCreateWallet as useCreateSolanaWallet,
+} from "@privy-io/react-auth/solana";
+import bs58 from "bs58";
 
 type WalletProviderName = "phantom" | "injected" | "embedded";
 
@@ -29,7 +44,6 @@ declare global {
   interface Window {
     phantom?: { solana?: SolanaProvider };
     solana?: SolanaProvider;
-    ethereum?: EvmProvider;
   }
 }
 
@@ -46,8 +60,10 @@ interface WalletState {
   connectSolana: () => Promise<string | null>;
   connectEvm: () => Promise<string | null>;
   disconnect: () => Promise<void>;
+  connectEmbedded: () => Promise<string | null>;
   switchEvmChain: (chainId: number) => Promise<boolean>;
   signAndSendSolana: (base64: string) => Promise<string>;
+  signSolanaTransaction: (base64: string) => Promise<string>;
   sendEvmTransaction: (tx: { to: string; data: string; value: string; gas?: string }) => Promise<string>;
 }
 
@@ -248,6 +264,19 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     throw new Error("This wallet cannot sign Solana transactions.");
   }, []);
 
+  const signSolanaTransaction = useCallback(async (base64: string) => {
+    const provider = solanaProvider();
+    if (!provider?.signTransaction) throw new Error("This Solana wallet cannot return a signed transaction.");
+    const transaction = VersionedTransaction.deserialize(Uint8Array.from(Buffer.from(base64, "base64")));
+    const signed = await provider.signTransaction(transaction);
+    return Buffer.from(signed.serialize()).toString("base64");
+  }, []);
+
+  const connectEmbedded = useCallback(async () => {
+    toast.error("Embedded wallet is not configured", { description: "Set PRIVY_APP_ID in the deployment environment." });
+    return null;
+  }, []);
+
   const sendEvmTransaction = useCallback(
     async (tx: { to: string; data: string; value: string; gas?: string }) => {
       const provider = window.ethereum;
@@ -277,13 +306,167 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       connectSolana,
       connectEvm,
       disconnect,
+      connectEmbedded,
       switchEvmChain,
       signAndSendSolana,
+      signSolanaTransaction,
       sendEvmTransaction,
     }),
-    [wallet, connecting, connectSolana, connectEvm, disconnect, switchEvmChain, signAndSendSolana, sendEvmTransaction],
+    [wallet, connecting, connectSolana, connectEvm, disconnect, connectEmbedded, switchEvmChain, signAndSendSolana, signSolanaTransaction, sendEvmTransaction],
   );
 
+  return <WalletContext.Provider value={value}>{children}</WalletContext.Provider>;
+}
+
+/** Adds Privy's embedded wallets while keeping Supabase as the app identity. */
+export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
+  const base = useWallet();
+  const { authenticated, ready: privyReady, login, logout } = usePrivy();
+  const { user: appUser } = useSession();
+  const { wallets: evmWallets } = usePrivyEvmWallets();
+  const { wallets: solanaWallets, ready: solanaReady } = usePrivySolanaWallets();
+  const { sendTransaction: sendWithPrivy } = usePrivySendEvmTransaction();
+  const { signTransaction: signWithPrivy } = usePrivySignSolanaTransaction();
+  const { signAndSendTransaction: signAndSendWithPrivy } = usePrivySignAndSendSolanaTransaction();
+  const { createWallet: createEvmWallet } = useCreateEvmWallet();
+  const { createWallet: createSolanaWallet } = useCreateSolanaWallet();
+  const [embeddedSelected, setEmbeddedSelected] = useState(false);
+  const evmWallet = evmWallets.find((item) => item.walletClientType === "privy" || item.walletClientType === "privy-v2");
+  const solanaWallet = solanaWallets.find((item) => Boolean((item.standardWallet as { isPrivyWallet?: boolean }).isPrivyWallet));
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved && (JSON.parse(saved) as Partial<ConnectedWallet>).provider === "embedded") setEmbeddedSelected(true);
+    } catch { /* ignore invalid local state */ }
+  }, []);
+
+  const wallet = useMemo<ConnectedWallet>(() => embeddedSelected
+    ? {
+        ...base.wallet,
+        provider: "embedded",
+        evmAddress: authenticated ? evmWallet?.address ?? null : null,
+        evmChainId: authenticated && evmWallet ? Number(evmWallet.chainId.split(":").at(-1)) : null,
+        solanaAddress: authenticated ? solanaWallet?.address ?? null : null,
+      }
+    : base.wallet,
+  [base.wallet, embeddedSelected, authenticated, evmWallet, solanaWallet]);
+
+  useEffect(() => {
+    if (!embeddedSelected || !authenticated) return;
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(wallet)); } catch { /* private mode */ }
+  }, [embeddedSelected, authenticated, wallet]);
+
+  const linkEmbeddedWallets = useCallback(async () => {
+    if (!appUser || !authenticated) return;
+    const walletList = [
+      ...(evmWallet ? [{ chain: "ethereum", address: evmWallet.address }] : []),
+      ...(solanaWallet ? [{ chain: "solana", address: solanaWallet.address }] : []),
+    ];
+    for (const item of walletList) {
+      const key = `clouds.privy-linked.v1:${appUser.id}:${item.chain}:${item.address.toLowerCase()}`;
+      if (localStorage.getItem(key) === "1") continue;
+      try {
+        await api("/api/v1/wallets", {
+          method: "POST",
+          body: JSON.stringify({ chain: item.chain, address: item.address, label: "Clouds embedded wallet", provider: "embedded", makePrimary: true }),
+        });
+        localStorage.setItem(key, "1");
+      } catch {
+        // Linking is retried on the next render; wallet use never depends on this metadata.
+      }
+    }
+  }, [appUser, authenticated, evmWallet?.address, solanaWallet?.address]);
+
+  useEffect(() => { void linkEmbeddedWallets(); }, [linkEmbeddedWallets]);
+
+  const connectEmbedded = useCallback(async () => {
+    if (!appUser) {
+      toast.error("Sign in to Clouds first", { description: "Your embedded wallets are linked to your Clouds account." });
+      return null;
+    }
+    if (!privyReady || !solanaReady) return null;
+    try {
+      if (!authenticated) await login();
+      let evmAddress = evmWallet?.address ?? null;
+      let solanaAddress = solanaWallet?.address ?? null;
+      if (!evmAddress) evmAddress = (await createEvmWallet()).address;
+      if (!solanaAddress) solanaAddress = (await createSolanaWallet()).wallet.address;
+      setEmbeddedSelected(true);
+      const next: ConnectedWallet = { ...base.wallet, provider: "embedded", evmAddress, solanaAddress, evmChainId: evmWallet ? Number(evmWallet.chainId.split(":").at(-1)) : 1 };
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch { /* private mode */ }
+      return solanaAddress;
+    } catch (error) {
+      toast.error("Could not create embedded wallets", { description: error instanceof Error ? error.message : "Try again." });
+      return null;
+    }
+  }, [appUser, privyReady, solanaReady, authenticated, login, evmWallet?.address, evmWallet?.chainId, solanaWallet?.address, createEvmWallet, createSolanaWallet, base.wallet]);
+
+  const connectSolana = useCallback(async () => { setEmbeddedSelected(false); return base.connectSolana(); }, [base.connectSolana]);
+  const connectEvm = useCallback(async () => { setEmbeddedSelected(false); return base.connectEvm(); }, [base.connectEvm]);
+  const disconnect = useCallback(async () => {
+    setEmbeddedSelected(false);
+    await base.disconnect();
+    if (authenticated) await logout();
+  }, [base.disconnect, authenticated, logout]);
+
+  const switchEvmChain = useCallback(async (chainId: number) => {
+    if (!embeddedSelected || !evmWallet) return base.switchEvmChain(chainId);
+    try {
+      await evmWallet.switchChain(chainId);
+      return true;
+    } catch (error) {
+      toast.error("Could not switch embedded wallet network", { description: error instanceof Error ? error.message : "Try again." });
+      return false;
+    }
+  }, [embeddedSelected, evmWallet, base.switchEvmChain]);
+
+  const sendEvmTransaction = useCallback(async (tx: { to: string; data: string; value: string; gas?: string }) => {
+    if (!embeddedSelected || !evmWallet) return base.sendEvmTransaction(tx);
+    const result = await sendWithPrivy({
+      to: tx.to,
+      data: tx.data,
+      value: BigInt(tx.value || "0"),
+      chainId: Number(evmWallet.chainId.split(":").at(-1)),
+      ...(tx.gas ? { gasLimit: BigInt(tx.gas) } : {}),
+    }, { address: evmWallet.address });
+    return result.hash;
+  }, [embeddedSelected, evmWallet, base.sendEvmTransaction, sendWithPrivy]);
+
+  const signSolanaTransaction = useCallback(async (base64: string) => {
+    if (!embeddedSelected || !solanaWallet) return base.signSolanaTransaction(base64);
+    const result = await signWithPrivy({
+      transaction: Uint8Array.from(Buffer.from(base64, "base64")),
+      wallet: solanaWallet,
+      chain: "solana:mainnet",
+    });
+    return Buffer.from(result.signedTransaction).toString("base64");
+  }, [embeddedSelected, solanaWallet, base.signSolanaTransaction, signWithPrivy]);
+
+  const signAndSendSolana = useCallback(async (base64: string) => {
+    if (!embeddedSelected || !solanaWallet) return base.signAndSendSolana(base64);
+    const result = await signAndSendWithPrivy({
+      transaction: Uint8Array.from(Buffer.from(base64, "base64")),
+      wallet: solanaWallet,
+      chain: "solana:mainnet",
+    });
+    return bs58.encode(result.signature);
+  }, [embeddedSelected, solanaWallet, base.signAndSendSolana, signAndSendWithPrivy]);
+
+  const value = useMemo<WalletState>(() => ({
+    ...base,
+    wallet,
+    connectEmbedded,
+    connectSolana,
+    connectEvm,
+    disconnect,
+    switchEvmChain,
+    sendEvmTransaction,
+    signSolanaTransaction,
+    signAndSendSolana,
+  }), [base, wallet, connectEmbedded, connectSolana, connectEvm, disconnect, switchEvmChain, sendEvmTransaction, signSolanaTransaction, signAndSendSolana]);
+
+  if (!authenticated && !embeddedSelected) return <WalletContext.Provider value={value}>{children}</WalletContext.Provider>;
   return <WalletContext.Provider value={value}>{children}</WalletContext.Provider>;
 }
 

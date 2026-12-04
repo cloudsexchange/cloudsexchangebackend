@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { Analytics } from "@vercel/analytics/next";
 import { GeistSans } from "geist/font/sans";
 import { GeistMono } from "geist/font/mono";
 import { AppShell } from "@/components/shell/app-shell";
@@ -16,7 +17,7 @@ export const metadata: Metadata = {
     "Clouds is a multi-chain trading terminal with live market discovery, token risk data, smart-money tracking, social callouts, and non-custodial execution.",
   applicationName: "Clouds",
   robots: { index: false, follow: false },
-  icons: { icon: "/icon.svg" },
+  icons: { icon: "/clouds-exchange-mark.png" },
   openGraph: {
     title: "Clouds — Multi-chain trading terminal",
     description:
@@ -45,9 +46,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <meta name="site-kind" content="software" />
       </head>
       <body>
-        <Providers>
+        <Providers privyAppId={config.wallets.privyAppId}>
           <AppShell config={config}>{children}</AppShell>
         </Providers>
+        <Analytics />
       </body>
     </html>
   );

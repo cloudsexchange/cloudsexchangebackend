@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
+import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Activity,
@@ -14,6 +16,7 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  MoreHorizontal,
   PieChart,
   Search,
   Settings,
@@ -25,9 +28,12 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { formatUsd } from "@clouds/core";
+import { TokenAvatar } from "@/components/common/format";
 import type { PublicConfig } from "@/lib/env";
 import { useSession } from "@/components/session-provider";
 import { useWallet } from "@/components/wallet/wallet-provider";
+import { ChainIcon } from "@/components/common/chain-icon";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -38,7 +44,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { shortAddress } from "@clouds/core";
+import { CHAINS, getChain, shortAddress } from "@clouds/core";
+import { api } from "@/lib/client";
+import type { WalletBalances } from "@/lib/balances";
 import { SearchDialog } from "./search-dialog";
 import { NotificationsMenu } from "./notifications-menu";
 
@@ -85,6 +93,19 @@ const MOBILE_NAV = [
   { href: "/wallets", label: "Wallets", icon: Wallet },
 ];
 
+const DESKTOP_NAV = [
+  { href: "/discover", label: "Discover" },
+  { href: "/", label: "Pulse" },
+  { href: "/smart-money", label: "Trackers" },
+  { href: "/trade", label: "Trade" },
+  { href: "/social", label: "Callouts" },
+  { href: "/portfolio", label: "Portfolio" },
+];
+
+const WALLET_CHAINS = CHAINS.filter(
+  (chain) => chain.status !== "coming_soon" && chain.capabilities.includes("native_balance"),
+);
+
 function isActive(pathname: string, href: string) {
   if (href === "/") return pathname === "/";
   return pathname === href || pathname.startsWith(`${href}/`);
@@ -99,11 +120,20 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
   const [mobileOpen, setMobileOpen] = useState(false);
   const [sessionOpen, setSessionOpen] = useState(false);
   const [bridgeOpen, setBridgeOpen] = useState(false);
+  const [activeChain, setActiveChain] = useState("solana");
   const searchRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setMobileOpen(false);
   }, [pathname]);
+
+  useEffect(() => {
+    const saved = window.localStorage.getItem("clouds.active-chain.v1");
+    const savedChain = WALLET_CHAINS.find((chain) => chain.id === saved);
+    const connectedChain = WALLET_CHAINS.find((chain) => chain.evmChainId === wallet.wallet.evmChainId);
+    if (savedChain) setActiveChain(savedChain.id);
+    else if (connectedChain) setActiveChain(connectedChain.id);
+  }, [wallet.wallet.evmChainId]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -124,11 +154,29 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const walletLabel = useMemo(() => {
-    if (wallet.wallet.solanaAddress) return shortAddress(wallet.wallet.solanaAddress, 4, 4);
-    if (wallet.wallet.evmAddress) return shortAddress(wallet.wallet.evmAddress, 4, 4);
-    return null;
-  }, [wallet.wallet]);
+  const activeChainDefinition = getChain(activeChain) ?? WALLET_CHAINS[0];
+  const activeWalletAddress = activeChainDefinition.family === "solana"
+    ? wallet.wallet.solanaAddress
+    : wallet.wallet.evmAddress;
+  const walletLabel = activeWalletAddress ? shortAddress(activeWalletAddress, 4, 4) : null;
+  const balanceQuery = useQuery({
+    queryKey: ["header-balance", activeChain, activeWalletAddress],
+    queryFn: () => api<WalletBalances>(`/api/v1/balances?chain=${activeChain}&address=${activeWalletAddress}`),
+    enabled: Boolean(activeWalletAddress),
+    refetchInterval: 30_000,
+    retry: false,
+  });
+
+  const selectChain = useCallback(async (chainId: string) => {
+    const next = getChain(chainId);
+    if (!next || next.status === "coming_soon") return;
+    if (next.family === "evm" && wallet.wallet.evmAddress && next.evmChainId && wallet.wallet.evmChainId !== next.evmChainId) {
+      const switched = await wallet.switchEvmChain(next.evmChainId);
+      if (!switched) return;
+    }
+    setActiveChain(next.id);
+    window.localStorage.setItem("clouds.active-chain.v1", next.id);
+  }, [wallet]);
 
   const visibleNav = useMemo(() => {
     if (user?.role === "admin") {
@@ -145,7 +193,11 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
 
   const connect = useCallback(async (family: "solana" | "evm") => {
     const address = family === "solana" ? await wallet.connectSolana() : await wallet.connectEvm();
-    if (address) setBridgeOpen(false);
+    if (address) {
+      setActiveChain(family === "solana" ? "solana" : "ethereum");
+      window.localStorage.setItem("clouds.active-chain.v1", family === "solana" ? "solana" : "ethereum");
+      setBridgeOpen(false);
+    }
   }, [wallet]);
 
   return (
@@ -158,13 +210,10 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
       </a>
 
       <div className="mx-auto flex w-full max-w-[1800px]">
-        <aside className="sticky top-0 hidden h-dvh w-[208px] shrink-0 flex-col border-r border-line bg-surface lg:flex">
-          <Link href="/" className="flex h-[52px] shrink-0 items-center gap-2 border-b border-line px-4">
-            <span className="grid h-6 w-6 place-items-center rounded-md bg-brand text-[11px] font-bold text-white">
-              C
-            </span>
-            <span className="text-[15px] font-semibold tracking-tight text-ink">Clouds</span>
-            <span className="ml-auto text-[10px] font-medium text-ink-3">EXCHANGE</span>
+        <aside className="sticky top-0 hidden h-dvh w-[208px] shrink-0 flex-col border-r border-line bg-surface lg:flex xl:hidden">
+          <Link href="/" className="flex h-[52px] shrink-0 items-center border-b border-line px-4">
+            <Image src="/clouds-exchange-mark.png" alt="" width={34} height={24} className="mr-2 h-7 w-9 object-contain" />
+            <span className="text-[14px] font-semibold tracking-tight text-ink">Clouds<span className="text-ink-3">.exchange</span></span>
           </Link>
 
           <nav className="flex-1 space-y-4 overflow-y-auto px-2 py-3" aria-label="Primary">
@@ -223,7 +272,7 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="sticky top-0 z-40 flex h-[52px] shrink-0 items-center gap-2 border-b border-line bg-bg/95 px-3 backdrop-blur supports-[backdrop-filter]:bg-bg/80 sm:px-4">
+          <header className="sticky top-0 z-40 flex h-[56px] shrink-0 items-center gap-2 border-b border-line bg-bg/95 px-3 backdrop-blur supports-[backdrop-filter]:bg-bg/80 sm:px-4">
             <Button
               variant="ghost"
               size="icon-sm"
@@ -233,12 +282,42 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
             >
               <Menu className="h-4 w-4" />
             </Button>
-            <Link href="/" className="flex items-center gap-1.5 lg:hidden">
-              <span className="grid h-5 w-5 place-items-center rounded bg-brand text-[10px] font-bold text-primary-foreground">
-                C
-              </span>
-              <span className="text-sm font-semibold">Clouds</span>
+            <Link href="/" className="flex shrink-0 items-center lg:hidden xl:flex" aria-label="Clouds Exchange home">
+              <Image src="/clouds-exchange-mark.png" alt="" width={32} height={22} className="mr-1.5 h-6 w-8 object-contain" />
+              <span className="text-[14px] font-semibold tracking-tight text-ink">Clouds<span className="text-ink-3">.exchange</span></span>
             </Link>
+
+            <nav className="hidden items-center gap-0.5 xl:flex" aria-label="Primary">
+              {DESKTOP_NAV.map((item) => (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={cn(
+                    "rounded px-2.5 py-1.5 text-[12px] transition-colors",
+                    isActive(pathname, item.href) ? "font-medium text-brand-bright" : "text-ink-2 hover:bg-hover hover:text-ink",
+                  )}
+                >
+                  {item.label}
+                </Link>
+              ))}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button className={cn("flex items-center gap-1 rounded px-2.5 py-1.5 text-[12px] text-ink-2 hover:bg-hover hover:text-ink", isActive(pathname, "/intelligence") || isActive(pathname, "/copy-trading") || isActive(pathname, "/leaderboard") ? "text-brand-bright" : "")}>
+                    <MoreHorizontal className="h-3.5 w-3.5" /> More
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-48">
+                  <DropdownMenuItem onSelect={() => router.push("/copy-trading")}>Copy trading</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => router.push("/leaderboard")}>Leaderboard</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => router.push("/intelligence")}>Intelligence</DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => router.push("/wallets")}>Wallets</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => router.push("/referrals")}>Rewards &amp; referrals</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => router.push("/settings")}>Settings</DropdownMenuItem>
+                  {user?.role === "admin" ? <DropdownMenuItem onSelect={() => router.push("/admin")}>Admin</DropdownMenuItem> : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </nav>
 
             <button
               ref={searchRef}
@@ -254,10 +333,26 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
             </button>
 
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
-              <span className="hidden items-center gap-1.5 rounded-md border border-line px-2 py-1 text-[11px] text-ink-2 md:flex">
-                <span className="h-1.5 w-1.5 rounded-full bg-up" />
-                All systems live
-              </span>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button className="focus-ring flex h-8 items-center gap-1.5 rounded-md border border-line bg-panel px-2 text-[12px] text-ink-2 hover:border-line-strong" aria-label="Select network">
+                    <ChainIcon chain={activeChainDefinition.id} size={16} />
+                    <span className="hidden sm:inline">{activeChainDefinition.shortName}</span>
+                    <ChevronDown className="h-3 w-3 text-ink-3" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="max-h-[min(70vh,480px)] w-56 overflow-y-auto">
+                  <DropdownMenuLabel>Network</DropdownMenuLabel>
+                  {WALLET_CHAINS.map((chain) => (
+                    <DropdownMenuItem key={chain.id} onSelect={() => void selectChain(chain.id)}>
+                      <ChainIcon chain={chain.id} size={17} />
+                      <span className="flex-1">{chain.name}</span>
+                      {chain.status === "limited" ? <span className="text-[10px] text-warn">Limited</span> : null}
+                      {activeChain === chain.id ? <span className="text-brand-bright">✓</span> : null}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
               <NotificationsMenu />
               <Button
                 size="sm"
@@ -314,12 +409,33 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
                   <DropdownMenuTrigger asChild>
                     <button className="focus-ring flex h-8 items-center gap-1.5 rounded-md border border-brand/40 bg-brand-dim px-2.5 text-[12px] font-medium text-ink transition-colors hover:border-brand">
                       <Wallet className="h-3.5 w-3.5 text-brand-bright" />
-                      <span className="num hidden sm:block">{walletLabel}</span>
+                      <span className="num">{balanceQuery.data?.native ? `${Number(balanceQuery.data.native.uiAmount.toFixed(4))} ${balanceQuery.data.native.symbol ?? activeChainDefinition.native.symbol}` : walletLabel}</span>
                       <ChevronDown className="h-3 w-3 text-ink-3" />
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-64">
-                    <DropdownMenuLabel className="text-xs font-normal text-ink-3">Connected wallets</DropdownMenuLabel>
+                  <DropdownMenuContent align="end" className="max-h-[min(75vh,560px)] w-80 overflow-y-auto">
+                    <DropdownMenuLabel className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-normal text-ink-3">{activeChainDefinition.name} wallet</span>
+                      {balanceQuery.data?.totalUsd != null ? <span className="num text-ink">{formatUsd(balanceQuery.data.totalUsd)}</span> : null}
+                    </DropdownMenuLabel>
+                    {activeWalletAddress ? <div className="px-2 pb-2 text-[10px] text-ink-3">{shortAddress(activeWalletAddress, 8, 8)}</div> : null}
+                    {balanceQuery.isFetching && !balanceQuery.data ? <div className="px-2 py-2 text-xs text-ink-3">Loading on-chain balances…</div> : null}
+                    {balanceQuery.data?.native ? (
+                      <div className="flex items-center justify-between px-2 py-1.5 text-xs">
+                        <span className="flex items-center gap-2"><ChainIcon chain={activeChain} size={18} /><span>{balanceQuery.data.native.symbol ?? activeChainDefinition.native.symbol}</span></span>
+                        <span className="num text-ink">{balanceQuery.data.native.uiAmount.toLocaleString(undefined, { maximumFractionDigits: 6 })} <span className="text-ink-3">{balanceQuery.data.native.valueUsd != null ? `· ${formatUsd(balanceQuery.data.native.valueUsd)}` : ""}</span></span>
+                      </div>
+                    ) : null}
+                    {balanceQuery.data?.tokens.slice(0, 8).map((token) => (
+                      <div key={`${token.chain}:${token.mint}`} className="flex items-center justify-between gap-3 px-2 py-1.5 text-xs">
+                        <span className="flex min-w-0 items-center gap-2"><TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} chain={token.chain} size={20} /><span className="truncate">{token.symbol ?? shortAddress(token.mint, 4, 4)}</span></span>
+                        <span className="num shrink-0 text-ink">{token.uiAmount.toLocaleString(undefined, { maximumFractionDigits: 5 })}{token.valueUsd != null ? <span className="text-ink-3"> · {formatUsd(token.valueUsd)}</span> : null}</span>
+                      </div>
+                    ))}
+                    {balanceQuery.data?.warning ? <div className="px-2 py-1 text-[10px] leading-relaxed text-warn">{balanceQuery.data.warning}</div> : null}
+                    {balanceQuery.isError ? <div className="px-2 py-2 text-xs text-warn">Balance lookup failed. Try again from Wallets.</div> : null}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuLabel className="text-[10px] font-normal text-ink-3">Other connected addresses</DropdownMenuLabel>
                     {wallet.wallet.solanaAddress ? (
                       <div className="px-2 py-1.5 text-xs">
                         <div className="text-ink-3">Solana</div>
@@ -334,7 +450,7 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
                     ) : null}
                     <DropdownMenuSeparator />
                     <DropdownMenuItem onSelect={() => setBridgeOpen(true)}>Deposit &amp; manage</DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => router.push("/wallets")}>All wallets</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => router.push("/wallets")}>All wallets &amp; tokens</DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => void wallet.disconnect()}>Disconnect all</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
@@ -422,10 +538,8 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
           <div className="absolute inset-y-0 left-0 flex w-[280px] max-w-[85vw] flex-col border-r border-line bg-surface">
             <div className="flex h-[52px] items-center justify-between border-b border-line px-3">
               <span className="flex items-center gap-2 text-sm font-semibold">
-                <span className="grid h-6 w-6 place-items-center rounded-md bg-brand text-[11px] font-bold text-primary-foreground">
-                  C
-                </span>
-                Clouds
+                <Image src="/clouds-exchange-mark.png" alt="" width={28} height={20} className="h-6 w-8 object-contain" />
+                <span>Clouds.exchange</span>
               </span>
               <Button variant="ghost" size="icon-sm" onClick={() => setMobileOpen(false)} aria-label="Close navigation">
                 <X className="h-4 w-4" />
@@ -526,6 +640,20 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
               </div>
             ) : null}
             <div className="mt-4 space-y-2">
+              {config.wallets.privyAppId ? (
+                <button
+                  onClick={() => void wallet.connectEmbedded()}
+                  className="surface-hover flex w-full items-center justify-between rounded-md border border-brand/40 bg-brand-dim px-3 py-3 text-left"
+                >
+                  <span>
+                    <span className="block text-sm font-medium">Built-in multi-chain wallet</span>
+                    <span className="block text-xs text-ink-3">Privy wallet, linked to your signed-in Clouds account</span>
+                  </span>
+                  <Badge variant="outline" className="border-brand/40 text-[10px] text-brand-bright">
+                    {wallet.wallet.provider === "embedded" ? "Connected" : "Create"}
+                  </Badge>
+                </button>
+              ) : null}
               <button
                 onClick={() => void connect("solana")}
                 className="surface-hover flex w-full items-center justify-between rounded-md border border-line bg-surface px-3 py-3 text-left"
@@ -550,13 +678,13 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
                 <span>
                   <span className="block text-sm font-medium text-ink-2">Embedded wallet</span>
                   <span className="block text-xs text-ink-3">
-                    {config.wallets.embeddedProvider
-                      ? `${config.wallets.embeddedProvider} configured`
+                    {config.wallets.privyAppId
+                      ? "Sign in to Clouds, then create or connect your Privy embedded wallets."
                       : "Requires PRIVY_APP_ID or TURNKEY_ORGANIZATION_ID"}
                   </span>
                 </span>
                 <Badge variant="secondary" className="text-[10px]">
-                  {config.wallets.embeddedProvider ? "Ready" : "Not configured"}
+                  {config.wallets.privyAppId ? "Integrated" : "Not configured"}
                 </Badge>
               </div>
             </div>

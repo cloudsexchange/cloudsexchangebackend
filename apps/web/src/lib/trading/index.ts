@@ -12,7 +12,7 @@ import { tokenPrices } from "@/lib/market/prices";
 import { ApiError } from "@/lib/api";
 import { tokenDecimals } from "./decimals";
 import { encodeExactApproval, needsApproval, zeroExAvailable, zeroExQuote, type ZeroExQuote } from "./evm";
-import { feeAccountMint, jupiterQuote, jupiterSwapTransaction, type JupiterQuoteResponse } from "./jupiter";
+import { feeAccountMint, jupiterBuild, jupiterSwapTransaction, type JupiterBuildResponse } from "./jupiter";
 
 export interface RouteHop {
   label: string;
@@ -59,7 +59,7 @@ export interface QuoteView {
 
 interface StoredQuote {
   view: QuoteView;
-  raw: JupiterQuoteResponse | ZeroExQuote;
+  raw: JupiterBuildResponse | ZeroExQuote;
   walletAddress: string | null;
 }
 
@@ -126,8 +126,31 @@ export async function createQuote(input: {
   const expiresAt = new Date(createdAt.getTime() + QUOTE_TTL_SECONDS * 1000);
 
   if (input.chain === "solana") {
-    const quote = await jupiterQuote(inputMint, outputMint, amountBase.toString(), input.slippageBps);
-    const feeAmount = quote.platformFee?.amount ?? platformFee(BigInt(quote.outAmount), CLOUDS_FEE_BPS).toString();
+    if (!input.walletAddress) {
+      throw new ApiError(422, "wallet_required", "Connect a Solana wallet before requesting a quote.");
+    }
+    const feeAccount = process.env.SOLANA_FEE_ACCOUNT ?? null;
+    const configuredFeeMint = feeAccount ? await feeAccountMint(solanaRpcUrl(), feeAccount) : null;
+    const feeAccountMatchesOutput = configuredFeeMint === outputMint;
+    const solanaExecutionState = !feeAccount
+      ? state
+      : feeAccountMatchesOutput
+        ? state
+        : {
+            enabled: false,
+            reason: configuredFeeMint
+              ? "Live Solana execution is disabled for this output token: SOLANA_FEE_ACCOUNT must hold the output token to collect the Clouds fee."
+              : "Live Solana execution is disabled: SOLANA_FEE_ACCOUNT could not be verified on Solana mainnet.",
+          };
+    const quote = await jupiterBuild(
+      inputMint,
+      outputMint,
+      amountBase.toString(),
+      input.slippageBps,
+      input.walletAddress,
+      feeAccountMatchesOutput ? feeAccount : null,
+    );
+    const feeAmount = platformFee(BigInt(quote.outAmount), CLOUDS_FEE_BPS).toString();
     const route = (quote.routePlan ?? []).map((hop) => ({
       label: hop.swapInfo?.label ?? "AMM",
       percent: hop.percent ?? 0,
@@ -165,12 +188,12 @@ export async function createQuote(input: {
       networkFeeUsd: null,
       createdAt: createdAt.toISOString(),
       expiresAt: expiresAt.toISOString(),
-      executionEnabled: state.enabled,
-      executionBlockReason: state.reason,
+      executionEnabled: solanaExecutionState.enabled,
+      executionBlockReason: solanaExecutionState.reason,
       warnings: [
         "Quotes move with the market. Execution re-validates the route and minimum received amount before signing.",
-        ...(quote.platformFee == null
-          ? ["The aggregator did not include the platform fee in this quote; the displayed fee is calculated separately."]
+        ...(!feeAccountMatchesOutput
+          ? ["The displayed 0.75% fee is calculated separately and this quote cannot execute until a fee account for its output token is configured."]
           : []),
       ],
     };
@@ -307,12 +330,7 @@ export async function prepareSwap(quoteId: string, walletAddress: string): Promi
         `The configured fee account holds a different mint than this route's output. Cloud fee collection requires a fee token account for the output mint (${stored.view.outputMint.slice(0, 8)}…).`,
       );
     }
-    const swap = await jupiterSwapTransaction(
-      stored.raw as JupiterQuoteResponse,
-      walletAddress,
-      feeAccount,
-      process.env.SOLANA_REFERRAL_ACCOUNT ?? null,
-    );
+    const swap = await jupiterSwapTransaction(stored.raw as JupiterBuildResponse, walletAddress, solanaRpcUrl());
     if (swap.simulationError) {
       throw new ApiError(422, "simulation_failed", `Jupiter simulation failed: ${swap.simulationError}`);
     }

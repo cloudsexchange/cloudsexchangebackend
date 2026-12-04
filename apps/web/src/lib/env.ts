@@ -16,6 +16,7 @@ export interface PublicConfig {
   wallets: {
     walletConnectProjectId: string | null;
     embeddedProvider: "privy" | "turnkey" | null;
+    privyAppId: string | null;
   };
   trading: {
     feeBps: number;
@@ -38,6 +39,8 @@ export interface PublicConfig {
     ai: boolean;
     helius: boolean;
     birdeye: boolean;
+    alchemy: boolean;
+    jupiter: boolean;
     sentry: boolean;
   };
 }
@@ -70,6 +73,7 @@ export function getPublicConfig(): PublicConfig {
         : process.env.TURNKEY_ORGANIZATION_ID
           ? "turnkey"
           : null,
+      privyAppId: process.env.PRIVY_APP_ID ?? null,
     },
     trading: {
       feeBps: 75,
@@ -92,6 +96,8 @@ export function getPublicConfig(): PublicConfig {
       ai: Boolean(process.env.OPENAI_API_KEY),
       helius: Boolean(process.env.HELIUS_API_KEY),
       birdeye: Boolean(process.env.BIRDEYE_API_KEY),
+      alchemy: Boolean(process.env.ALCHEMY_API_KEY),
+      jupiter: Boolean(process.env.JUPITER_API_KEY),
       sentry: Boolean(process.env.SENTRY_DSN),
     },
   };

@@ -21,7 +21,7 @@ export const POST = withApi(async (req, meta) => {
     chain: input.chain,
     address: input.address,
     label: input.label ?? null,
-    provider: "external",
+    provider: input.provider,
     isPrimary: input.makePrimary,
   });
   await store.appendAudit({
@@ -29,7 +29,7 @@ export const POST = withApi(async (req, meta) => {
     action: "wallet.linked",
     targetType: "wallet",
     targetId: wallet.id,
-    metadata: { chain: wallet.chain, address: wallet.address, verification: "unverified" },
+    metadata: { chain: wallet.chain, address: wallet.address, provider: wallet.provider, verification: "unverified" },
   });
   return json({ wallet }, meta, 201);
 });

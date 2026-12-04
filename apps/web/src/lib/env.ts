@@ -68,12 +68,12 @@ export function getPublicConfig(): PublicConfig {
     },
     wallets: {
       walletConnectProjectId: process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID ?? null,
-      embeddedProvider: process.env.PRIVY_APP_ID
+      embeddedProvider: process.env.PRIVY_APP_ID || process.env.NEXT_PUBLIC_PRIVY_APP_ID
         ? "privy"
         : process.env.TURNKEY_ORGANIZATION_ID
           ? "turnkey"
           : null,
-      privyAppId: process.env.PRIVY_APP_ID ?? null,
+      privyAppId: process.env.PRIVY_APP_ID ?? process.env.NEXT_PUBLIC_PRIVY_APP_ID ?? null,
     },
     trading: {
       feeBps: 75,

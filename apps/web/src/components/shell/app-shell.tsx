@@ -200,6 +200,28 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
     }
   }, [wallet]);
 
+  const connectBuiltInWallet = useCallback(async () => {
+    if (!user) {
+      router.push("/login");
+      return;
+    }
+    const address = await wallet.connectEmbedded();
+    if (address) {
+      setActiveChain("solana");
+      window.localStorage.setItem("clouds.active-chain.v1", "solana");
+      setBridgeOpen(false);
+    }
+  }, [user, router, wallet]);
+
+  useEffect(() => {
+    if (wallet.wallet.provider !== "embedded") return;
+    const preferredChain = wallet.wallet.solanaAddress ? "solana" : wallet.wallet.evmAddress ? "ethereum" : null;
+    if (!preferredChain) return;
+    setActiveChain(preferredChain);
+    window.localStorage.setItem("clouds.active-chain.v1", preferredChain);
+    setBridgeOpen(false);
+  }, [wallet.wallet.provider, wallet.wallet.solanaAddress, wallet.wallet.evmAddress]);
+
   return (
     <div className="min-h-dvh bg-bg">
       <a
@@ -457,11 +479,12 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
               ) : (
                 <Button
                   size="sm"
-                  onClick={() => setBridgeOpen(true)}
+                onClick={() => config.wallets.privyAppId ? void connectBuiltInWallet() : setBridgeOpen(true)}
+                disabled={wallet.connecting === "embedded"}
                   className="gap-1.5 bg-brand font-medium text-white hover:bg-brand-bright"
                 >
-                  <Wallet className="h-3.5 w-3.5" />
-                  <span className="hidden sm:block">Connect</span>
+                <Wallet className="h-3.5 w-3.5" />
+                <span className="hidden sm:block">{wallet.connecting === "embedded" ? "Connecting…" : config.wallets.privyAppId ? "Clouds wallet" : "Connect"}</span>
                 </Button>
               )}
             </div>
@@ -642,51 +665,51 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
             <div className="mt-4 space-y-2">
               {config.wallets.privyAppId ? (
                 <button
-                  onClick={() => void wallet.connectEmbedded()}
-                  className="surface-hover flex w-full items-center justify-between rounded-md border border-brand/40 bg-brand-dim px-3 py-3 text-left"
+                  onClick={() => void connectBuiltInWallet()}
+                  className="surface-hover flex w-full items-center justify-between rounded-md border border-brand/50 bg-brand-dim px-3 py-3 text-left disabled:cursor-wait disabled:opacity-70"
+                  disabled={wallet.connecting !== null}
                 >
                   <span>
-                    <span className="block text-sm font-medium">Built-in multi-chain wallet</span>
-                    <span className="block text-xs text-ink-3">Privy wallet, linked to your signed-in Clouds account</span>
+                    <span className="block text-sm font-medium">Clouds built-in wallet</span>
+                    <span className="block text-xs text-ink-3">Create or connect your Solana and EVM wallets with Privy</span>
                   </span>
                   <Badge variant="outline" className="border-brand/40 text-[10px] text-brand-bright">
-                    {wallet.wallet.provider === "embedded" ? "Connected" : "Create"}
+                    {wallet.connecting === "embedded"
+                      ? "Connecting…"
+                      : wallet.wallet.provider === "embedded" && (wallet.wallet.solanaAddress || wallet.wallet.evmAddress)
+                        ? "Connected"
+                        : "Default"}
                   </Badge>
                 </button>
               ) : null}
-              <button
-                onClick={() => void connect("solana")}
-                className="surface-hover flex w-full items-center justify-between rounded-md border border-line bg-surface px-3 py-3 text-left"
-              >
-                <span>
-                  <span className="block text-sm font-medium">Solana wallet</span>
-                  <span className="block text-xs text-ink-3">Phantom or any injected Solana wallet</span>
-                </span>
-                <Badge variant="outline" className="text-[10px]">Live</Badge>
-              </button>
-              <button
-                onClick={() => void connect("evm")}
-                className="surface-hover flex w-full items-center justify-between rounded-md border border-line bg-surface px-3 py-3 text-left"
-              >
-                <span>
-                  <span className="block text-sm font-medium">EVM wallet</span>
-                  <span className="block text-xs text-ink-3">MetaMask, Rabby, or any EIP-1193 wallet</span>
-                </span>
-                <Badge variant="outline" className="text-[10px]">Live</Badge>
-              </button>
-              <div className="flex items-center justify-between rounded-md border border-dashed border-line px-3 py-3">
-                <span>
-                  <span className="block text-sm font-medium text-ink-2">Embedded wallet</span>
-                  <span className="block text-xs text-ink-3">
-                    {config.wallets.privyAppId
-                      ? "Sign in to Clouds, then create or connect your Privy embedded wallets."
-                      : "Requires PRIVY_APP_ID or TURNKEY_ORGANIZATION_ID"}
-                  </span>
-                </span>
-                <Badge variant="secondary" className="text-[10px]">
-                  {config.wallets.privyAppId ? "Integrated" : "Not configured"}
-                </Badge>
-              </div>
+              <details className="group rounded-md border border-line bg-surface">
+                <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2.5 text-sm text-ink-2">
+                  <span>Other wallets</span>
+                  <ChevronDown className="h-3.5 w-3.5 text-ink-3 transition-transform group-open:rotate-180" />
+                </summary>
+                <div className="space-y-2 border-t border-line p-2">
+                  <button
+                    onClick={() => void connect("solana")}
+                    className="surface-hover flex w-full items-center justify-between rounded-md border border-line bg-panel px-3 py-2.5 text-left"
+                  >
+                    <span>
+                      <span className="block text-sm font-medium">External Solana wallet</span>
+                      <span className="block text-xs text-ink-3">Phantom or another injected Solana wallet</span>
+                    </span>
+                    <Badge variant="outline" className="text-[10px]">Connect</Badge>
+                  </button>
+                  <button
+                    onClick={() => void connect("evm")}
+                    className="surface-hover flex w-full items-center justify-between rounded-md border border-line bg-panel px-3 py-2.5 text-left"
+                  >
+                    <span>
+                      <span className="block text-sm font-medium">External EVM wallet</span>
+                      <span className="block text-xs text-ink-3">MetaMask, Rabby, or another injected wallet</span>
+                    </span>
+                    <Badge variant="outline" className="text-[10px]">Connect</Badge>
+                  </button>
+                </div>
+              </details>
             </div>
             <p className="mt-3 text-[11px] leading-relaxed text-ink-3">
               {config.trading.solana.execution

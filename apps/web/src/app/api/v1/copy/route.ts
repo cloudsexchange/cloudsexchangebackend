@@ -22,7 +22,7 @@ export const GET = withApi(async (_req, meta) => {
       strategies,
       events,
       executionNote:
-        "Copy trading in non-custodial mode detects qualifying swaps and notifies you with a pre-filled order. Automated signing requires an embedded wallet provider (Privy/Turnkey) with delegated session keys, which is not configured here.",
+        "Privy embedded wallets are integrated for user-approved trades. Background copy execution is still gated until delegated signing is implemented and enabled; strategies currently monitor activity and prepare orders without signing automatically.",
     },
     meta,
   );

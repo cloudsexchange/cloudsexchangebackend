@@ -24,6 +24,7 @@ export function createPrivyAuthToken(userId: string) {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const unsigned = `${encode({ alg: "RS256", typ: "JWT", kid: KEY_ID })}.${encode({
     sub: userId,
+    aud: "cloudsexchange-privy",
     iat: now,
     exp: now + 5 * 60,
   })}`;

@@ -423,15 +423,18 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
       toast.error("Sign in to Clouds first", { description: "Your embedded wallets are linked to your Clouds account." });
       return null;
     }
-    if (!privyReady || !evmReady || !solanaReady) {
-      toast.error("Wallet provider is still loading", { description: "Wait a moment and try again." });
-      return null;
-    }
     try {
       if (!authenticated) {
         setPendingEmbeddedConnect(true);
         setEmbeddedConnecting(true);
         await login();
+        return null;
+      }
+      if (!privyReady || !evmReady || !solanaReady) {
+        // Keep the user action pending; the readiness effect will finish setup
+        // as soon as Privy has restored both wallet adapters.
+        setPendingEmbeddedConnect(true);
+        setEmbeddedConnecting(true);
         return null;
       }
       setEmbeddedConnecting(true);

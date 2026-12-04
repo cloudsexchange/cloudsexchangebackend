@@ -39,8 +39,7 @@ export function Providers({ children, privyAppId }: { children: React.ReactNode;
     <PrivyProvider
       appId={privyAppId}
       config={{
-        // Email auth keeps the Privy sign-in flow independent of an existing wallet.
-        loginMethods: ["email"],
+        // Privy authentication is synchronized with the signed-in Clouds account.
         appearance: { walletChainType: "ethereum-and-solana" },
         embeddedWallets: {
           ethereum: { createOnLogin: "off" },

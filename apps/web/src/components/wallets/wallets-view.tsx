@@ -1,10 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { Copy, Loader2, Plus, Trash2, TriangleAlert, Wallet } from "lucide-react";
-import { CHAINS, getChain, isAddressForChain, shortAddress } from "@clouds/core";
+import { CHAINS, formatUnits, getChain, isAddressForChain, parseUnits, shortAddress } from "@clouds/core";
 import { api, errorMessage } from "@/lib/client";
 import { useWallet } from "@/components/wallet/wallet-provider";
 import { Panel } from "@/components/common/format";
@@ -15,6 +15,9 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { Connection, PublicKey, SystemProgram, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { encodeFunctionData, erc20Abi } from "viem";
+import type { WalletBalances, TokenBalance } from "@/lib/balances";
 
 interface LinkedWallet {
   id: string;
@@ -27,6 +30,12 @@ interface LinkedWallet {
 }
 
 const LINK_CHAINS = CHAINS.filter((chain) => chain.family === "solana" || chain.family === "evm");
+const SEND_CHAINS = CHAINS.filter((chain) => chain.status !== "coming_soon" && chain.capabilities.includes("native_balance"));
+const ASSOCIATED_TOKEN_PROGRAM = new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+const TOKEN_PROGRAM = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+const TOKEN_2022_PROGRAM = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
+const SYSTEM_PROGRAM = new PublicKey("11111111111111111111111111111111");
+const SOLANA_RPC = "https://api.mainnet-beta.solana.com";
 
 export function WalletsView() {
   const wallet = useWallet();
@@ -36,6 +45,13 @@ export function WalletsView() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [sendChain, setSendChain] = useState("solana");
+  const [sendAssetMint, setSendAssetMint] = useState("native");
+  const [sendAmount, setSendAmount] = useState("");
+  const [sendDestination, setSendDestination] = useState("");
+  const [sendReview, setSendReview] = useState(false);
+  const [sendBusy, setSendBusy] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
 
   const query = useQuery({
     queryKey: ["wallets"],
@@ -43,6 +59,19 @@ export function WalletsView() {
   });
 
   const connectedAddress = chain === "solana" ? wallet.wallet.solanaAddress : wallet.wallet.evmAddress;
+  const sendAddress = sendChain === "solana" ? wallet.wallet.solanaAddress : wallet.wallet.evmAddress;
+  const sendBalances = useQuery({
+    queryKey: ["wallet-send-balances", sendChain, sendAddress],
+    queryFn: () => api<WalletBalances>(`/api/v1/balances?chain=${sendChain}&address=${sendAddress}`),
+    enabled: Boolean(sendAddress),
+    refetchInterval: 20_000,
+    retry: false,
+  });
+  const sendAssets = useMemo(
+    () => [...(sendBalances.data?.native ? [sendBalances.data.native] : []), ...(sendBalances.data?.tokens ?? [])],
+    [sendBalances.data],
+  );
+  const selectedSendAsset = sendAssets.find((asset) => asset.isNative ? sendAssetMint === "native" : asset.mint === sendAssetMint) ?? sendAssets[0] ?? null;
 
   const connect = async () => {
     await (chain === "solana" ? wallet.connectSolana() : wallet.connectEvm());
@@ -94,6 +123,112 @@ export function WalletsView() {
     }
   };
 
+  const reviewSend = () => {
+    setSendError(null);
+    if (!sendAddress) return setSendError("Connect your Clouds wallet first.");
+    if (!selectedSendAsset) return setSendError("No funded asset is available on this network.");
+    if (!isAddressForChain(sendChain, sendDestination.trim())) return setSendError("Enter a valid destination address for this network.");
+    let atomicAmount: bigint;
+    try { atomicAmount = parseUnits(sendAmount, selectedSendAsset.decimals); }
+    catch { return setSendError("Enter a valid amount."); }
+    if (atomicAmount <= 0n) return setSendError("Amount must be greater than zero.");
+    if (atomicAmount > BigInt(selectedSendAsset.amount)) return setSendError("Amount exceeds the available balance.");
+    setSendReview(true);
+  };
+
+  const sendAsset = async () => {
+    if (!sendAddress || !selectedSendAsset) return;
+    setSendError(null);
+    setSendBusy(true);
+    try {
+      const amount = parseUnits(sendAmount, selectedSendAsset.decimals);
+      let txId: string;
+      if (sendChain === "solana") {
+        const connection = new Connection(SOLANA_RPC, "confirmed");
+        const payer = new PublicKey(sendAddress);
+        const destination = new PublicKey(sendDestination.trim());
+        const latest = await connection.getLatestBlockhash("confirmed");
+        let instructions: TransactionInstruction[];
+        if (selectedSendAsset.isNative) {
+          if (amount > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("That SOL amount is too large to send in one transfer.");
+          instructions = [SystemProgram.transfer({ fromPubkey: payer, toPubkey: destination, lamports: Number(amount) })];
+        } else {
+          const mint = new PublicKey(selectedSendAsset.mint);
+          const mintInfo = await connection.getAccountInfo(mint, "confirmed");
+          const tokenProgram = mintInfo?.owner.equals(TOKEN_2022_PROGRAM) ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM;
+          if (!mintInfo || (!mintInfo.owner.equals(TOKEN_PROGRAM) && !mintInfo.owner.equals(TOKEN_2022_PROGRAM))) {
+            throw new Error("This token mint is not supported for direct transfer.");
+          }
+          const [sourceAta] = await PublicKey.findProgramAddress(
+            [payer.toBytes(), tokenProgram.toBytes(), mint.toBytes()], ASSOCIATED_TOKEN_PROGRAM,
+          );
+          const [destinationAta] = await PublicKey.findProgramAddress(
+            [destination.toBytes(), tokenProgram.toBytes(), mint.toBytes()], ASSOCIATED_TOKEN_PROGRAM,
+          );
+          const createAta = new TransactionInstruction({
+            programId: ASSOCIATED_TOKEN_PROGRAM,
+            keys: [
+              { pubkey: payer, isSigner: true, isWritable: true },
+              { pubkey: destinationAta, isSigner: false, isWritable: true },
+              { pubkey: destination, isSigner: false, isWritable: false },
+              { pubkey: mint, isSigner: false, isWritable: false },
+              { pubkey: SYSTEM_PROGRAM, isSigner: false, isWritable: false },
+              { pubkey: tokenProgram, isSigner: false, isWritable: false },
+            ],
+            data: Buffer.from([1]),
+          });
+          const transferData = Buffer.alloc(10);
+          transferData.writeUInt8(12, 0);
+          transferData.writeBigUInt64LE(amount, 1);
+          transferData.writeUInt8(selectedSendAsset.decimals, 9);
+          const transfer = new TransactionInstruction({
+            programId: tokenProgram,
+            keys: [
+              { pubkey: sourceAta, isSigner: false, isWritable: true },
+              { pubkey: mint, isSigner: false, isWritable: false },
+              { pubkey: destinationAta, isSigner: false, isWritable: true },
+              { pubkey: payer, isSigner: true, isWritable: false },
+            ],
+            data: transferData,
+          });
+          instructions = [createAta, transfer];
+        }
+        const transaction = new VersionedTransaction(new TransactionMessage({
+          payerKey: payer,
+          recentBlockhash: latest.blockhash,
+          instructions,
+        }).compileToV0Message());
+        txId = await wallet.signAndSendSolana(Buffer.from(transaction.serialize()).toString("base64"));
+        const confirmation = await connection.confirmTransaction({ signature: txId, ...latest }, "confirmed");
+        if (confirmation.value.err) throw new Error("The Solana transfer failed on-chain.");
+      } else {
+        const network = getChain(sendChain);
+        if (!network?.evmChainId) throw new Error("This EVM network is not available for transfers.");
+        const switched = await wallet.switchEvmChain(network.evmChainId);
+        if (!switched) throw new Error("Approve the network switch in your wallet and retry.");
+        txId = await wallet.sendEvmTransaction({
+          to: selectedSendAsset.isNative ? sendDestination.trim() : selectedSendAsset.mint,
+          data: selectedSendAsset.isNative ? "0x" : encodeFunctionData({
+            abi: erc20Abi,
+            functionName: "transfer",
+            args: [sendDestination.trim() as `0x${string}`, amount],
+          }),
+          value: selectedSendAsset.isNative ? amount.toString() : "0",
+          chainId: network.evmChainId,
+        });
+      }
+      toast.success("Transfer sent", { description: `${shortAddress(txId, 8, 8)} · ${getChain(sendChain)?.name ?? sendChain}` });
+      setSendAmount("");
+      setSendDestination("");
+      setSendReview(false);
+      void sendBalances.refetch();
+    } catch (requestError) {
+      setSendError(errorMessage(requestError));
+    } finally {
+      setSendBusy(false);
+    }
+  };
+
   return (
     <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
       <div className="min-w-0 space-y-3">
@@ -141,6 +276,91 @@ export function WalletsView() {
           <div className="border-t border-line px-3 py-2 text-[10px] leading-relaxed text-ink-3">
             Linked addresses are public keys only. Clouds never asks for a seed phrase or private key. Address ownership is
             labelled unverified until a signature challenge is implemented and passed.
+          </div>
+        </Panel>
+
+        <Panel title="Clouds wallet · Send & receive" dense>
+          <div className="space-y-3 p-3">
+            <div className="rounded-md border border-line bg-surface p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] uppercase tracking-wide text-ink-3">Receive · {getChain(sendChain)?.name ?? sendChain}</div>
+                  {sendAddress ? (
+                    <div className="num mt-1 break-all font-mono text-[11px] text-ink">{sendAddress}</div>
+                  ) : (
+                    <div className="mt-1 text-[11px] text-ink-3">Create your Privy wallet to get a deposit address.</div>
+                  )}
+                </div>
+                {sendAddress ? (
+                  <Button size="xs" variant="outline" onClick={() => void copy(sendAddress)}><Copy className="h-3 w-3" /> Copy</Button>
+                ) : (
+                  <Button size="xs" onClick={() => void wallet.connectEmbedded()} disabled={wallet.connecting !== null}>
+                    {wallet.connecting === "embedded" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wallet className="h-3 w-3" />}
+                    {wallet.connecting === "embedded" ? "Creating…" : "Create wallet"}
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div className="grid gap-1.5">
+                <Label htmlFor="send-chain">Network</Label>
+                <Select value={sendChain} onValueChange={(value) => { setSendChain(value); setSendAssetMint("native"); setSendReview(false); setSendError(null); }}>
+                  <SelectTrigger id="send-chain"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {SEND_CHAINS.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="send-asset">Asset</Label>
+                <Select value={selectedSendAsset ? (selectedSendAsset.isNative ? "native" : selectedSendAsset.mint) : "native"} onValueChange={(value) => { setSendAssetMint(value); setSendReview(false); }}>
+                  <SelectTrigger id="send-asset"><SelectValue placeholder="Select asset" /></SelectTrigger>
+                  <SelectContent>
+                    {sendAssets.map((asset) => (
+                      <SelectItem key={asset.mint} value={asset.isNative ? "native" : asset.mint}>
+                        {asset.symbol ?? (asset.isNative ? getChain(sendChain)?.native.symbol : shortAddress(asset.mint, 5, 5))} · {asset.uiAmount.toLocaleString(undefined, { maximumFractionDigits: 6 })}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="grid gap-1.5">
+              <Label htmlFor="send-destination">Destination address</Label>
+              <Input id="send-destination" className="num font-mono" value={sendDestination} onChange={(event) => { setSendDestination(event.target.value.trim()); setSendReview(false); }} placeholder={sendChain === "solana" ? "Solana address" : "0x…"} />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="send-amount">Amount</Label>
+              <div className="flex gap-2">
+                <Input id="send-amount" inputMode="decimal" value={sendAmount} onChange={(event) => { setSendAmount(event.target.value); setSendReview(false); }} placeholder="0.00" />
+                <Button type="button" size="sm" variant="outline" disabled={!selectedSendAsset} onClick={() => selectedSendAsset && setSendAmount(formatUnits(BigInt(selectedSendAsset.amount), selectedSendAsset.decimals))}>Max</Button>
+              </div>
+              {selectedSendAsset ? <p className="text-[10px] text-ink-3">Available {selectedSendAsset.uiAmount.toLocaleString(undefined, { maximumFractionDigits: 8 })} {selectedSendAsset.symbol ?? "tokens"}</p> : null}
+            </div>
+
+            {sendBalances.isLoading ? <p className="text-[10px] text-ink-3">Loading on-chain balances…</p> : null}
+            {sendBalances.isError ? <p className="text-[10px] text-warn">Balance lookup failed. Check your RPC configuration and retry.</p> : null}
+            {sendError ? <p className="rounded border border-down/30 bg-down/10 px-2 py-1.5 text-[11px] text-down">{sendError}</p> : null}
+
+            {sendReview && selectedSendAsset ? (
+              <div className="space-y-2 rounded-md border border-warn/30 bg-warn/5 p-2.5 text-[11px]">
+                <div className="font-medium text-warn">Review this transfer</div>
+                <p className="break-all text-ink-2">Send {sendAmount} {selectedSendAsset.symbol ?? "tokens"} on {getChain(sendChain)?.name ?? sendChain} to {sendDestination.trim()}?</p>
+                <p className="text-ink-3">On-chain transfers can’t be reversed. Network fees are paid separately in the network’s native coin.</p>
+                <div className="flex gap-2">
+                  <Button size="sm" className="h-7" onClick={() => void sendAsset()} disabled={sendBusy}>
+                    {sendBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} Confirm and send
+                  </Button>
+                  <Button size="sm" variant="outline" className="h-7" onClick={() => setSendReview(false)} disabled={sendBusy}>Edit</Button>
+                </div>
+              </div>
+            ) : (
+              <Button className="w-full" onClick={reviewSend} disabled={!sendAddress || !selectedSendAsset || sendBalances.isLoading || sendBusy}>
+                Review transfer
+              </Button>
+            )}
           </div>
         </Panel>
 

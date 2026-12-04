@@ -620,7 +620,7 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
               <div>
                 <h2 className="text-[15px] font-semibold">Wallets &amp; Deposit</h2>
                 <p className="mt-1 text-xs leading-relaxed text-ink-3">
-                  Clouds never stores private keys. Deposit to your connected address or connect a wallet to sign swaps.
+                  Create a Privy wallet to receive funds and approve trades. You can still choose an external wallet below.
                 </p>
               </div>
               <Button variant="ghost" size="icon-sm" onClick={() => setBridgeOpen(false)} aria-label="Close">

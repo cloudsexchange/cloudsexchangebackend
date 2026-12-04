@@ -64,7 +64,7 @@ interface WalletState {
   switchEvmChain: (chainId: number) => Promise<boolean>;
   signAndSendSolana: (base64: string) => Promise<string>;
   signSolanaTransaction: (base64: string) => Promise<string>;
-  sendEvmTransaction: (tx: { to: string; data: string; value: string; gas?: string }) => Promise<string>;
+  sendEvmTransaction: (tx: { to: string; data: string; value: string; gas?: string; chainId?: number }) => Promise<string>;
 }
 
 const EMPTY: ConnectedWallet = { solanaAddress: null, evmAddress: null, evmChainId: null, provider: "phantom" };
@@ -278,7 +278,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const sendEvmTransaction = useCallback(
-    async (tx: { to: string; data: string; value: string; gas?: string }) => {
+    async (tx: { to: string; data: string; value: string; gas?: string; chainId?: number }) => {
       const provider = window.ethereum;
       if (!provider) throw new Error("EVM wallet is not connected.");
       if (!wallet.evmAddress) throw new Error("Connect an EVM wallet first.");
@@ -468,13 +468,13 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
     }
   }, [embeddedSelected, evmWallet, base.switchEvmChain]);
 
-  const sendEvmTransaction = useCallback(async (tx: { to: string; data: string; value: string; gas?: string }) => {
+  const sendEvmTransaction = useCallback(async (tx: { to: string; data: string; value: string; gas?: string; chainId?: number }) => {
     if (!embeddedSelected || !evmWallet) return base.sendEvmTransaction(tx);
     const result = await sendWithPrivy({
       to: tx.to,
       data: tx.data,
       value: BigInt(tx.value || "0"),
-      chainId: Number(evmWallet.chainId.split(":").at(-1)),
+      chainId: tx.chainId ?? Number(evmWallet.chainId.split(":").at(-1)),
       ...(tx.gas ? { gasLimit: BigInt(tx.gas) } : {}),
     }, { address: evmWallet.address });
     return result.hash;

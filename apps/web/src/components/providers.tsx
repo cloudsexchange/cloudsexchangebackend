@@ -7,7 +7,6 @@ import { Toaster } from "@/components/ui/sonner";
 import { SessionProvider } from "@/components/session-provider";
 import { PrivyWalletBridge, WalletProvider } from "@/components/wallet/wallet-provider";
 import { PrivyProvider } from "@privy-io/react-auth";
-import { toSolanaWalletConnectors } from "@privy-io/react-auth/solana";
 
 export function Providers({ children, privyAppId }: { children: React.ReactNode; privyAppId: string | null }) {
   const [client] = useState(
@@ -40,12 +39,13 @@ export function Providers({ children, privyAppId }: { children: React.ReactNode;
     <PrivyProvider
       appId={privyAppId}
       config={{
+        // Email auth keeps the Privy sign-in flow independent of an existing wallet.
+        loginMethods: ["email"],
         appearance: { walletChainType: "ethereum-and-solana" },
         embeddedWallets: {
           ethereum: { createOnLogin: "off" },
           solana: { createOnLogin: "off" },
         },
-        externalWallets: { solana: { connectors: toSolanaWalletConnectors({ shouldAutoConnect: false }) } },
       }}
     >
       {app}

@@ -11,7 +11,7 @@ export default function WalletsPage() {
       <PageHeader
         eyebrow="Account"
         title="Wallets"
-        description="Link public addresses for balances and orders. Non-custodial: the platform never holds keys or funds."
+        description="Create a standalone Privy wallet to receive, trade, and send crypto. External wallets remain available under Other wallets."
       />
       <AuthGate><WalletsView /></AuthGate>
     </div>

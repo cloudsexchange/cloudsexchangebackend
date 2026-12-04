@@ -11,7 +11,7 @@ export default function WalletsPage() {
       <PageHeader
         eyebrow="Account"
         title="Wallets"
-        description="Create a standalone Privy wallet to receive, trade, and send crypto. External wallets remain available under Other wallets."
+        description="Your embedded wallets are prepared automatically when you sign in. Receive, trade, and send crypto, with external wallets available under Other wallets."
       />
       <AuthGate><WalletsView /></AuthGate>
     </div>

@@ -287,18 +287,23 @@ export function WalletsView() {
                   <div className="text-[10px] uppercase tracking-wide text-ink-3">Receive · {getChain(sendChain)?.name ?? sendChain}</div>
                   {sendAddress ? (
                     <div className="num mt-1 break-all font-mono text-[11px] text-ink">{sendAddress}</div>
+                  ) : wallet.connecting === "embedded" ? (
+                    <div className="mt-1 flex items-center gap-1.5 text-[11px] text-ink-3">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      Preparing your wallet automatically…
+                    </div>
                   ) : (
-                    <div className="mt-1 text-[11px] text-ink-3">Create your Privy wallet to get a deposit address.</div>
+                    <div className="mt-1 flex items-center gap-2 text-[11px] text-ink-3">
+                      <span>Wallet setup needs a retry.</span>
+                      <Button size="xs" variant="outline" onClick={() => void wallet.connectEmbedded()}>
+                        <Wallet className="h-3 w-3" /> Retry
+                      </Button>
+                    </div>
                   )}
                 </div>
                 {sendAddress ? (
                   <Button size="xs" variant="outline" onClick={() => void copy(sendAddress)}><Copy className="h-3 w-3" /> Copy</Button>
-                ) : (
-                  <Button size="xs" onClick={() => void wallet.connectEmbedded()} disabled={wallet.connecting !== null}>
-                    {wallet.connecting === "embedded" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wallet className="h-3 w-3" />}
-                    {wallet.connecting === "embedded" ? "Creating…" : "Create wallet"}
-                  </Button>
-                )}
+                ) : null}
               </div>
             </div>
 

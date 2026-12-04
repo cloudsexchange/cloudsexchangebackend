@@ -347,9 +347,9 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
   const { createWallet: createEvmWallet } = useCreateEvmWallet();
   const { createWallet: createSolanaWallet } = useCreateSolanaWallet();
   const [embeddedSelected, setEmbeddedSelected] = useState(false);
-  const [pendingEmbeddedConnect, setPendingEmbeddedConnect] = useState(false);
   const [embeddedConnecting, setEmbeddedConnecting] = useState(false);
   const embeddedSetupInFlight = useRef(false);
+  const embeddedSetupForUser = useRef<string | null>(null);
   const evmWallet = evmWallets.find((item) => item.walletClientType === "privy" || item.walletClientType === "privy-v2");
   const solanaWallet = solanaWallets.find((item) => Boolean((item.standardWallet as { isPrivyWallet?: boolean }).isPrivyWallet));
 
@@ -405,7 +405,6 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
     if (!evmAddress) evmAddress = (await createEvmWallet()).address;
     if (!solanaAddress) solanaAddress = (await createSolanaWallet()).wallet.address;
     setEmbeddedSelected(true);
-    setPendingEmbeddedConnect(false);
     setEmbeddedConnecting(false);
     const next: ConnectedWallet = {
       ...base.wallet,
@@ -415,24 +414,32 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
       evmChainId: evmWallet ? Number(evmWallet.chainId.split(":").at(-1)) : 1,
     };
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch { /* private mode */ }
-    toast.success("Clouds wallet connected", { description: "Your Solana and EVM wallets are ready." });
     return solanaAddress;
   }, [evmWallet, solanaWallet, createEvmWallet, createSolanaWallet, base.wallet]);
 
   useEffect(() => {
-    if (!pendingEmbeddedConnect || !authenticated || !privyReady || !evmReady || !solanaReady) return;
+    if (appSessionLoading) return;
+    if (!appUser || appUser.authMode !== "supabase") {
+      embeddedSetupForUser.current = null;
+      setEmbeddedConnecting(false);
+      return;
+    }
+    if (embeddedSetupForUser.current === appUser.id) return;
+    setEmbeddedConnecting(true);
+    if (!authenticated || !privyReady || !evmReady || !solanaReady) return;
     if (embeddedSetupInFlight.current) return;
+    embeddedSetupForUser.current = appUser.id;
     embeddedSetupInFlight.current = true;
     void activateEmbeddedWallet()
       .catch((error: unknown) => {
-        setPendingEmbeddedConnect(false);
+        embeddedSetupForUser.current = null;
         setEmbeddedConnecting(false);
         toast.error("Could not create embedded wallets", {
           description: error instanceof Error ? error.message : "Try again.",
         });
       })
       .finally(() => { embeddedSetupInFlight.current = false; });
-  }, [pendingEmbeddedConnect, authenticated, privyReady, evmReady, solanaReady, activateEmbeddedWallet]);
+  }, [appSessionLoading, appUser, authenticated, privyReady, evmReady, solanaReady, activateEmbeddedWallet]);
 
   const connectEmbedded = useCallback(async () => {
     if (!appUser) {
@@ -441,32 +448,31 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
     }
     try {
       if (!authenticated) {
-        setPendingEmbeddedConnect(true);
         setEmbeddedConnecting(true);
-        toast.message("Connecting your Clouds account", { description: "Your embedded wallet will be ready shortly." });
         return null;
       }
       if (!privyReady || !evmReady || !solanaReady) {
-        // Keep the user action pending; the readiness effect will finish setup
-        // as soon as Privy has restored both wallet adapters.
-        setPendingEmbeddedConnect(true);
         setEmbeddedConnecting(true);
         return null;
       }
+      if (embeddedSetupInFlight.current) return solanaWallet?.address ?? null;
+      embeddedSetupForUser.current = appUser.id;
+      embeddedSetupInFlight.current = true;
       setEmbeddedConnecting(true);
       return await activateEmbeddedWallet();
     } catch (error) {
-      setPendingEmbeddedConnect(false);
+      embeddedSetupForUser.current = null;
       setEmbeddedConnecting(false);
       toast.error("Could not create embedded wallets", { description: error instanceof Error ? error.message : "Try again." });
       return null;
+    } finally {
+      embeddedSetupInFlight.current = false;
     }
-  }, [appUser, privyReady, evmReady, solanaReady, authenticated, activateEmbeddedWallet]);
+  }, [appUser, privyReady, evmReady, solanaReady, authenticated, activateEmbeddedWallet, solanaWallet?.address]);
 
-  const connectSolana = useCallback(async () => { setPendingEmbeddedConnect(false); setEmbeddedConnecting(false); setEmbeddedSelected(false); return base.connectSolana(); }, [base.connectSolana]);
-  const connectEvm = useCallback(async () => { setPendingEmbeddedConnect(false); setEmbeddedConnecting(false); setEmbeddedSelected(false); return base.connectEvm(); }, [base.connectEvm]);
+  const connectSolana = useCallback(async () => { setEmbeddedConnecting(false); setEmbeddedSelected(false); return base.connectSolana(); }, [base.connectSolana]);
+  const connectEvm = useCallback(async () => { setEmbeddedConnecting(false); setEmbeddedSelected(false); return base.connectEvm(); }, [base.connectEvm]);
   const disconnect = useCallback(async () => {
-    setPendingEmbeddedConnect(false);
     setEmbeddedConnecting(false);
     setEmbeddedSelected(false);
     await base.disconnect();

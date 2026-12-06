@@ -5,12 +5,15 @@ import {
   ColorType,
   CrosshairMode,
   createChart,
+  PriceScaleMode,
   type CandlestickData,
   type HistogramData,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
   type LineData,
   type MouseEventParams,
+  type SeriesMarker,
   type UTCTimestamp,
 } from "lightweight-charts";
 import {
@@ -26,8 +29,11 @@ import {
   Minus,
   MousePointer2,
   Infinity as InfiniteIcon,
+  Lock,
+  Magnet,
   MoveUpRight,
   PenLine,
+  Pin,
   Redo2,
   Ruler,
   Settings2,
@@ -38,6 +44,13 @@ import {
 } from "lucide-react";
 import type { Candle, Timeframe } from "@/lib/market/types";
 import { TIMEFRAMES, timeframeSeconds } from "@/lib/market/types";
+import {
+  computeIndicators,
+  defaultIndicatorConfigs,
+  INDICATOR_DEFS,
+  type IndicatorConfig,
+  type IndicatorId,
+} from "@/lib/chart/indicators";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
@@ -61,13 +74,18 @@ const FIB_COLOR = "#f5a524";
 type ChartPoint = { time: number; price: number };
 type DrawingTool =
   | "cursor" | "move" | "trend" | "ray" | "xline" | "hline" | "vline"
-  | "rect" | "fib" | "text" | "measure" | "long" | "short" | "eraser";
+  | "channel" | "rect" | "circle" | "brush" | "fib" | "fibext" | "text"
+  | "measure" | "long" | "short" | "eraser";
 
 interface Drawing {
   id: string;
   tool: Exclude<DrawingTool, "cursor" | "move" | "eraser">;
   p1: ChartPoint;
   p2?: ChartPoint;
+  /** Third anchor for 3-point tools (parallel channel offset). */
+  p3?: ChartPoint;
+  /** Freehand stroke points for the brush tool. */
+  points?: ChartPoint[];
   text?: string;
 }
 
@@ -80,10 +98,13 @@ const FIB_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
 const FIB_EXTENSIONS = [1.272, 1.618, 2.618];
 
 const SECOND_POINT_TOOLS = new Set<DrawingTool>([
-  "trend", "ray", "xline", "rect", "fib", "measure", "long", "short",
+  "trend", "ray", "xline", "rect", "circle", "fib", "fibext", "measure", "long", "short",
 ]);
+const THIRD_POINT_TOOLS = new Set<DrawingTool>(["channel"]);
 const needsSecondPointTool = (t: DrawingTool | null | undefined) =>
   t != null && SECOND_POINT_TOOLS.has(t);
+const needsThirdPointTool = (t: DrawingTool | null | undefined) =>
+  t != null && THIRD_POINT_TOOLS.has(t);
 
 const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -159,18 +180,24 @@ const TOOL_GROUPS: { label: string; tools: ToolDef[] }[] = [
       { id: "trend", label: "Trend line", icon: PenLine },
       { id: "ray", label: "Ray", icon: MoveUpRight },
       { id: "xline", label: "Extended line", icon: InfiniteIcon },
+      { id: "channel", label: "Parallel channel", icon: ChannelIcon },
       { id: "hline", label: "Horizontal line", icon: Minus },
       { id: "vline", label: "Vertical line", icon: BetweenVerticalStart },
     ],
   },
   {
     label: "Fibonacci",
-    tools: [{ id: "fib", label: "Fibonacci retracement", icon: TrendingFibIcon }],
+    tools: [
+      { id: "fib", label: "Fibonacci retracement", icon: TrendingFibIcon },
+      { id: "fibext", label: "Fibonacci extension", icon: FibExtIcon },
+    ],
   },
   {
     label: "Shapes & measure",
     tools: [
       { id: "rect", label: "Rectangle / zone", icon: Square },
+      { id: "circle", label: "Circle / ellipse", icon: CircleIcon },
+      { id: "brush", label: "Brush — freehand draw", icon: BrushIcon },
       { id: "measure", label: "Measure — price & time distance", icon: Ruler },
       { id: "text", label: "Text annotation", icon: Type },
     ],
@@ -183,6 +210,41 @@ const TOOL_GROUPS: { label: string; tools: ToolDef[] }[] = [
     ],
   },
 ];
+
+function ChannelIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className={className} aria-hidden>
+      <path d="M3 7l14-3 4 3-14 3z" />
+      <path d="M3 13l14-3 4 3-14 3z" opacity="0.55" />
+    </svg>
+  );
+}
+
+function FibExtIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className={className} aria-hidden>
+      <path d="M3 18c5-8 8-2 12-6s4-4 6-6" />
+      <path d="M3 14h18M3 10h18M3 6h18" strokeDasharray="2 3" opacity="0.6" />
+    </svg>
+  );
+}
+
+function CircleIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden>
+      <ellipse cx="12" cy="12" rx="8" ry="5" />
+    </svg>
+  );
+}
+
+function BrushIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden>
+      <path d="M4 20c1-4 4-6 8-6s6 1 8-2c1-2 0-5-2-6-3-1-7 1-9 4-1 2-1 5 1 7" />
+      <path d="M14 4l5 5" opacity="0.6" />
+    </svg>
+  );
+}
 
 function TrendingFibIcon({ className }: { className?: string }) {
   return (
@@ -224,6 +286,16 @@ function ToolButton({
 /* Chart                                                               */
 /* ------------------------------------------------------------------ */
 
+export interface TradeMarkerInput {
+  /** Epoch seconds of the trade. */
+  time: number;
+  side: "buy" | "sell";
+  volumeUsd: number | null;
+  priceUsd: number | null;
+  txHash: string;
+  wallet: string | null;
+}
+
 export function CandleChart({
   candles,
   timeframe,
@@ -232,6 +304,8 @@ export function CandleChart({
   error,
   emptyReason,
   storageKey,
+  tradeMarkers,
+  intervalSeconds,
 }: {
   candles: Candle[];
   timeframe: Timeframe;
@@ -240,6 +314,10 @@ export function CandleChart({
   error?: string | null;
   emptyReason?: string | null;
   storageKey?: string;
+  /** Real swap prints rendered as buy/sell markers on the candles. */
+  tradeMarkers?: TradeMarkerInput[];
+  /** Candle interval in seconds — used to bucket marker timestamps. */
+  intervalSeconds?: number | null;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
@@ -248,10 +326,35 @@ export function CandleChart({
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const lineRef = useRef<ISeriesApi<"Line"> | null>(null);
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const areaRef = useRef<ISeriesApi<"Area"> | null>(null);
+  const priceLineRef = useRef<IPriceLine | null>(null);
+  /** key -> live indicator series (created/destroyed as configs change). */
+  const indicatorSeriesRef = useRef<Map<string, ISeriesApi<"Line" | "Histogram">>>(new Map());
   const candlesRef = useRef<Candle[]>([]);
-  const modeRef = useRef<"candles" | "line">("candles");
+  const modeRef = useRef<"candles" | "line" | "area">("candles");
 
-  const [mode, setMode] = useState<"candles" | "line">("candles");
+  const [mode, setMode] = useState<"candles" | "line" | "area">("candles");
+  const [volumeVisible, setVolumeVisible] = useState(true);
+  const [gridVisible, setGridVisible] = useState(true);
+  const [logScale, setLogScale] = useState(false);
+  const [indicatorsOpen, setIndicatorsOpen] = useState(false);
+  const [indicatorConfigs, setIndicatorConfigs] = useState<IndicatorConfig[]>(() => defaultIndicatorConfigs());
+  const [magnet, setMagnet] = useState(false);
+  const [stayInMode, setStayInMode] = useState(false);
+  const [lockDrawings, setLockDrawings] = useState(false);
+  const [markerInfo, setMarkerInfo] = useState<{ side: "buy" | "sell"; volumeUsd: number | null; priceUsd: number | null; txHash: string; wallet: string | null; time: number } | null>(null);
+  const magnetRef = useRef(false);
+  magnetRef.current = magnet;
+  const stayRef = useRef(false);
+  stayRef.current = stayInMode;
+  const lockRef = useRef(false);
+  lockRef.current = lockDrawings;
+  /** In-progress brush stroke / potential drag anchor (native pointer path). */
+  const strokeRef = useRef<{ points: ChartPoint[] } | null>(null);
+  const dragCreateRef = useRef<{ start: ChartPoint; current: ChartPoint | null; moved: boolean; startClient: { x: number; y: number } } | null>(null);
+  const markerMetaRef = useRef<Map<string, TradeMarkerInput>>(new Map());
+  const suppressClickRef = useRef(0);
+  const resolveClientPointRef = useRef<((clientX: number, clientY: number) => { point: ChartPoint; px: number; py: number } | null) | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [legend, setLegend] = useState<Candle | null>(null);
 
@@ -327,6 +430,14 @@ export function CandleChart({
       priceLineColor: "#3b82f6",
       visible: false,
     });
+    const areaSeries = chart.addAreaSeries({
+      lineColor: "#3b82f6",
+      topColor: "rgba(59, 130, 246, 0.28)",
+      bottomColor: "rgba(59, 130, 246, 0.02)",
+      lineWidth: 2,
+      priceLineVisible: false,
+      visible: false,
+    });
     const volumeSeries = chart.addHistogramSeries({
       priceFormat: { type: "volume" },
       priceScaleId: "volume",
@@ -334,11 +445,15 @@ export function CandleChart({
       lastValueVisible: false,
     });
     chart.priceScale("volume").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+    // Sub-panes for oscillator indicators — created once, series attach lazily.
+    chart.priceScale("rsi").applyOptions({ scaleMargins: { top: 0.78, bottom: 0.52 }, visible: false });
+    chart.priceScale("macd").applyOptions({ scaleMargins: { top: 0.5, bottom: 0.26 }, visible: false });
 
     chart.subscribeCrosshairMove((param) => {
-      // Live preview for the second anchor of two-point drawing tools.
+      // Live preview for the pending anchor of multi-point drawing tools.
       const draft = draftRef.current;
-      if (draft && needsSecondPointTool(toolRef.current) && param.point) {
+      const armed = toolRef.current;
+      if (draft && (needsSecondPointTool(armed) || needsThirdPointTool(armed)) && param.point) {
         const resolved = paramPointRef.current?.(param);
         if (resolved) {
           draft.point = resolved.point;
@@ -351,23 +466,16 @@ export function CandleChart({
       }
       const data = param.seriesData.get(candleSeries) as CandlestickData | undefined;
       const lineData = param.seriesData.get(lineSeries) as LineData | undefined;
+      const areaData = param.seriesData.get(areaSeries) as LineData | undefined;
       const volume = param.seriesData.get(volumeSeries) as HistogramData | undefined;
-      if (data) {
+      const close = data?.close ?? lineData?.value ?? areaData?.value;
+      if (data || lineData || areaData) {
         setLegend({
           time: Number(param.time),
-          open: data.open,
-          high: data.high,
-          low: data.low,
-          close: data.close,
-          volume: volume?.value ?? 0,
-        });
-      } else if (lineData) {
-        setLegend({
-          time: Number(param.time),
-          open: lineData.value,
-          high: lineData.value,
-          low: lineData.value,
-          close: lineData.value,
+          open: data?.open ?? close ?? 0,
+          high: data?.high ?? close ?? 0,
+          low: data?.low ?? close ?? 0,
+          close: close ?? 0,
           volume: volume?.value ?? 0,
         });
       }
@@ -383,14 +491,20 @@ export function CandleChart({
     chartRef.current = chart;
     candleRef.current = candleSeries;
     lineRef.current = lineSeries;
+    areaRef.current = areaSeries;
     volumeRef.current = volumeSeries;
+    // The current-price line is created lazily on the first candle so a "0"
+    // placeholder never flashes on the axis.
 
     return () => {
       chart.remove();
       chartRef.current = null;
       candleRef.current = null;
       lineRef.current = null;
+      areaRef.current = null;
       volumeRef.current = null;
+      priceLineRef.current = null;
+      indicatorSeriesRef.current.clear();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -402,8 +516,9 @@ export function CandleChart({
   useEffect(() => {
     const candleSeries = candleRef.current;
     const lineSeries = lineRef.current;
+    const areaSeries = areaRef.current;
     const volumeSeries = volumeRef.current;
-    if (!candleSeries || !lineSeries || !volumeSeries) return;
+    if (!candleSeries || !lineSeries || !areaSeries || !volumeSeries) return;
     const sorted = [...candles]
       .filter((candle) => Number.isFinite(candle.time) && Number.isFinite(candle.close))
       .sort((a, b) => a.time - b.time);
@@ -432,11 +547,29 @@ export function CandleChart({
       close: c.close,
     });
     const toLine = (c: Candle): LineData<UTCTimestamp> => ({ time: c.time as UTCTimestamp, value: c.close });
+    const toArea = (c: Candle): LineData<UTCTimestamp> => ({ time: c.time as UTCTimestamp, value: c.close });
     const toVolume = (c: Candle): HistogramData<UTCTimestamp> => ({
       time: c.time as UTCTimestamp,
       value: c.volume,
       color: c.close >= c.open ? "rgba(65, 211, 154, 0.28)" : "rgba(255, 95, 115, 0.28)",
     });
+
+    // Current-price line tracks the last close (or live-ticked close).
+    const lastClose = connected[connected.length - 1]?.close;
+    if (lastClose != null && Number.isFinite(lastClose)) {
+      if (!priceLineRef.current) {
+        priceLineRef.current = candleSeries.createPriceLine({
+          price: lastClose,
+          color: "#e8ecf4",
+          lineWidth: 1,
+          lineStyle: 2,
+          axisLabelVisible: true,
+          title: "",
+        });
+      } else {
+        priceLineRef.current.applyOptions({ price: lastClose });
+      }
+    }
 
     if (prev && prev !== "empty" && signature !== "empty" && deduped.length >= Number(prev.split(":")[0])) {
       const last = deduped[deduped.length - 1];
@@ -446,6 +579,7 @@ export function CandleChart({
         // Same candle count and same last timestamp: incremental update only.
         candleSeries.update(toCandle(last));
         lineSeries.update(toLine(last));
+        areaSeries.update(toArea(last));
         volumeSeries.update(toVolume(last));
         return;
       }
@@ -453,15 +587,137 @@ export function CandleChart({
 
     candleSeries.setData(connected.map(toCandle));
     lineSeries.setData(connected.map(toLine));
+    areaSeries.setData(connected.map(toArea));
     volumeSeries.setData(connected.map(toVolume));
     if (connected.length > 0) chartRef.current?.timeScale().fitContent();
   }, [candles, timeframe]);
+
+  /* ---------------- indicators ---------------- */
+
+  // Recompute and rebind indicator series whenever candles or configs change.
+  // Series are created lazily per pane and destroyed when disabled.
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const data = candlesRef.current;
+    const result = computeIndicators(data, indicatorConfigs);
+    const wanted = new Map<string, { pane: string; kind: "line" | "histogram" }>();
+    for (const line of result.lines) wanted.set(line.key, { pane: line.pane, kind: "line" });
+    for (const h of result.histograms) wanted.set(h.key, { pane: h.pane, kind: "histogram" });
+
+    const live = indicatorSeriesRef.current;
+    // Drop series that are no longer wanted.
+    for (const [key, series] of live) {
+      if (!wanted.has(key)) {
+        try { chart.removeSeries(series); } catch { /* already removed */ }
+        live.delete(key);
+      }
+    }
+    // Create missing series.
+    for (const [key, meta] of wanted) {
+      if (live.has(key)) continue;
+      const paneScale = meta.pane === "right" ? "right" : meta.pane;
+      const series =
+        meta.kind === "histogram"
+          ? chart.addHistogramSeries({
+              priceScaleId: paneScale,
+              priceLineVisible: false,
+              lastValueVisible: false,
+            })
+          : chart.addLineSeries({
+              color: "#888",
+              lineWidth: 1,
+              priceScaleId: paneScale,
+              priceLineVisible: false,
+              lastValueVisible: false,
+              crosshairMarkerVisible: false,
+            });
+      live.set(key, series);
+    }
+    // Push data.
+    for (const line of result.lines) {
+      const s = live.get(line.key);
+      if (!s) continue;
+      s.applyOptions({ color: line.color });
+      s.setData(
+        line.points.map((p) =>
+          p.value == null ? { time: p.time as UTCTimestamp } : { time: p.time as UTCTimestamp, value: p.value },
+        ) as never,
+      );
+    }
+    for (const h of result.histograms) {
+      const s = live.get(h.key);
+      if (!s) continue;
+      s.setData(h.points.map((p) => ({ time: p.time as UTCTimestamp, value: p.value, color: p.color })) as never);
+    }
+    // Show/hide sub-panes based on whether anything uses them.
+    const panes = new Set([...wanted.values()].map((w) => w.pane));
+    for (const id of ["rsi", "macd"] as const) {
+      chart.priceScale(id).applyOptions({ visible: panes.has(id) });
+    }
+  }, [candles, indicatorConfigs, timeframe]);
+
+  /* ---------------- trade markers ---------------- */
+
+  // Buy/sell markers derived from real swap prints, bucketed to candle times.
+  // Marker size scales with USD size; ids let clicks resolve back to the trade.
+  useEffect(() => {
+    const candleSeries = candleRef.current;
+    if (!candleSeries) return;
+    const interval = intervalSeconds && intervalSeconds > 0 ? intervalSeconds : 60;
+    const candleTimes = new Set(candlesRef.current.map((c) => c.time));
+    const markers: SeriesMarker<UTCTimestamp>[] = [];
+    const meta = new Map<string, TradeMarkerInput>();
+    const sorted = [...(tradeMarkers ?? [])]
+      .filter((m) => Number.isFinite(m.time))
+      .sort((a, b) => a.time - b.time)
+      .slice(-400);
+    for (const m of sorted) {
+      const bucket = Math.floor(m.time / interval) * interval;
+      if (!candleTimes.has(bucket)) continue;
+      const size = m.volumeUsd == null ? 1 : m.volumeUsd >= 50_000 ? 3 : m.volumeUsd >= 10_000 ? 2 : 1;
+      const id = `${m.txHash}:${m.side}:${m.time}`;
+      meta.set(id, m);
+      markers.push({
+        time: bucket as UTCTimestamp,
+        position: m.side === "buy" ? "belowBar" : "aboveBar",
+        color: m.side === "buy" ? UP : DOWN,
+        shape: m.side === "buy" ? "arrowUp" : "arrowDown",
+        id,
+        size,
+      });
+    }
+    markerMetaRef.current = meta;
+    candleSeries.setMarkers(markers);
+  }, [tradeMarkers, intervalSeconds, candles]);
 
   useEffect(() => {
     modeRef.current = mode;
     candleRef.current?.applyOptions({ visible: mode === "candles" });
     lineRef.current?.applyOptions({ visible: mode === "line" });
+    areaRef.current?.applyOptions({ visible: mode === "area" });
   }, [mode]);
+
+  useEffect(() => {
+    volumeRef.current?.applyOptions({ visible: volumeVisible });
+  }, [volumeVisible]);
+
+  useEffect(() => {
+    chartRef.current?.applyOptions({
+      grid: {
+        vertLines: { visible: gridVisible, color: "rgba(29, 33, 41, 0.55)" },
+        horzLines: { visible: gridVisible, color: "rgba(29, 33, 41, 0.55)" },
+      },
+    });
+  }, [gridVisible]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    for (const id of ["right", "volume", "rsi", "macd"] as const) {
+      chart.priceScale(id).applyOptions({ mode: logScale && id === "right" ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal });
+    }
+  }, [logScale]);
 
   useEffect(() => {
     chartRef.current?.timeScale().applyOptions({
@@ -564,7 +820,8 @@ export function CandleChart({
 
   /* ---------------- overlay rendering ---------------- */
 
-  const series = () => modeRef.current === "line" ? lineRef.current : candleRef.current;
+  const series = () =>
+    modeRef.current === "line" ? lineRef.current : modeRef.current === "area" ? areaRef.current : candleRef.current;
 
   const toX = useCallback((time: number): number | null => {
     const ts = chartRef.current?.timeScale();
@@ -609,6 +866,10 @@ export function CandleChart({
       const p2 = d.p2 ?? (draft && d.id === draft.drawing.id ? draft.point : undefined);
       const p2x = p2 ? toX(p2.time) : null;
       const p2y = p2 ? toY(p2.price) : null;
+      // Third anchor (channel offset) — draft.point previews the pending click.
+      const p3 = d.p3 ?? (draft && d.id === draft.drawing.id && d.p2 ? draft.point : undefined);
+      const p3x = p3 ? toX(p3.time) : null;
+      const p3y = p3 ? toY(p3.price) : null;
 
       ctx.save();
       ctx.globalAlpha = alpha;
@@ -680,6 +941,108 @@ export function CandleChart({
           if (p2x == null || p2y == null) break;
           stroke(ACCENT);
           ctx.strokeRect(Math.min(p1x, p2x), Math.min(p1y, p2y), Math.abs(p2x - p1x), Math.abs(p2y - p1y));
+          break;
+        }
+        case "circle": {
+          if (p2x == null || p2y == null) break;
+          // Ellipse inscribed in the p1–p2 bounding box.
+          stroke(ACCENT);
+          ctx.beginPath();
+          ctx.ellipse(
+            (p1x + p2x) / 2,
+            (p1y + p2y) / 2,
+            Math.max(1, Math.abs(p2x - p1x) / 2),
+            Math.max(1, Math.abs(p2y - p1y) / 2),
+            0, 0, Math.PI * 2,
+          );
+          ctx.stroke();
+          break;
+        }
+        case "channel": {
+          // p1→p2 is the base rail; p3 (or draft point) sets the parallel rail.
+          if (p2x == null || p2y == null) break;
+          const dx = p2x - p1x;
+          const dy = p2y - p1y;
+          stroke(ACCENT);
+          ctx.beginPath();
+          ctx.moveTo(p1x, p1y);
+          ctx.lineTo(p2x, p2y);
+          ctx.stroke();
+          if (p3x == null || p3y == null || !p3) break;
+          // Offset vector from the rail midpoint to p3, applied in pixels.
+          const midX = (p1x + p2x) / 2;
+          const midY = (p1y + p2y) / 2;
+          const ox = p3x - midX;
+          const oy = p3y - midY;
+          // Extend both rails to canvas edges like the xline math.
+          const rails: [number, number, number, number][] = [
+            [p1x, p1y, p2x, p2y],
+            [p1x + ox, p1y + oy, p2x + ox, p2y + oy],
+          ];
+          for (const [ax, ay, bx, by] of rails) {
+            const rdx = bx - ax;
+            const rdy = by - ay;
+            if (Math.abs(rdx) < 0.001 && Math.abs(rdy) < 0.001) continue;
+            const ts: number[] = [];
+            if (Math.abs(rdx) > 0.001) ts.push((0 - ax) / rdx, (rect.width - ax) / rdx);
+            if (Math.abs(rdy) > 0.001) ts.push((0 - ay) / rdy, (rect.height - ay) / rdy);
+            if (ts.length === 0) continue;
+            const tMin = Math.min(...ts);
+            const tMax = Math.max(...ts);
+            ctx.beginPath();
+            ctx.moveTo(ax + rdx * tMin, ay + rdy * tMin);
+            ctx.lineTo(ax + rdx * tMax, ay + rdy * tMax);
+            ctx.stroke();
+          }
+          break;
+        }
+        case "fibext": {
+          // Extension levels projected from p1 through p2 (levels >1 extend past p2).
+          if (p2x == null || p2y == null || !p2) break;
+          const levels = [...FIB_LEVELS.slice(1), ...FIB_EXTENSIONS];
+          for (const l of levels) {
+            const price = d.p1.price + (p2.price - d.p1.price) * l;
+            const y = toY(price);
+            if (y == null) continue;
+            const beyond = l > 1;
+            ctx.strokeStyle = FIB_COLOR;
+            ctx.lineWidth = 1;
+            ctx.setLineDash(beyond ? [6, 4] : [2, 3]);
+            ctx.beginPath();
+            ctx.moveTo(Math.min(p1x, p2x), y);
+            ctx.lineTo(rect.width, y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillStyle = FIB_COLOR;
+            ctx.font = "10px ui-monospace, monospace";
+            ctx.fillText(`${(l * 100).toFixed(l === Math.floor(l) ? 0 : 1)}%`, Math.min(p1x, p2x) + 4, y - 3);
+          }
+          stroke(ACCENT);
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(p1x, p1y);
+          ctx.lineTo(p2x, p2y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          break;
+        }
+        case "brush": {
+          const pts = d.points;
+          if (!pts || pts.length < 2) break;
+          stroke(ACCENT);
+          ctx.lineWidth = 1.5;
+          ctx.lineJoin = "round";
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          let started = false;
+          for (const p of pts) {
+            const x = toX(p.time);
+            const y = toY(p.price);
+            if (x == null || y == null) continue;
+            if (!started) { ctx.moveTo(x, y); started = true; }
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
           break;
         }
         case "fib": {
@@ -823,11 +1186,14 @@ export function CandleChart({
         }
       }
 
-      // Anchor handles for two-point drawings.
-      if (p2x != null && p2y != null && (d.tool === "trend" || d.tool === "ray" || d.tool === "xline" || d.tool === "rect" || d.tool === "fib" || d.tool === "measure" || d.tool === "long" || d.tool === "short")) {
+      // Anchor handles for multi-point drawings.
+      if (p2x != null && p2y != null && (d.tool === "trend" || d.tool === "ray" || d.tool === "xline" || d.tool === "channel" || d.tool === "rect" || d.tool === "circle" || d.tool === "fib" || d.tool === "fibext" || d.tool === "measure" || d.tool === "long" || d.tool === "short")) {
         ctx.fillStyle = ACCENT;
         ctx.beginPath(); ctx.arc(p1x, p1y, 3, 0, Math.PI * 2); ctx.fill();
         ctx.beginPath(); ctx.arc(p2x, p2y, 3, 0, Math.PI * 2); ctx.fill();
+        if (d.tool === "channel" && p3x != null && p3y != null) {
+          ctx.beginPath(); ctx.arc(p3x, p3y, 3, 0, Math.PI * 2); ctx.fill();
+        }
       }
       if (d.tool === "hline" || d.tool === "vline" || d.tool === "text") {
         ctx.fillStyle = ACCENT;
@@ -839,6 +1205,32 @@ export function CandleChart({
 
     for (const d of drawings) drawOne(d, false, d.id === selectedId);
     if (draftRef.current) drawOne(draftRef.current.drawing, true, false);
+
+    // Press-drag preview for two-point tools (native pointer path).
+    const dragCreate = dragCreateRef.current;
+    if (dragCreate?.current && dragCreate.moved) {
+      drawOne({ id: "__drag__", tool: "trend", p1: dragCreate.start, p2: dragCreate.current }, true, false);
+    }
+    // In-progress brush stroke.
+    const stroke = strokeRef.current;
+    if (stroke && stroke.points.length > 1) {
+      ctx.save();
+      ctx.strokeStyle = ACCENT;
+      ctx.lineWidth = 1.5;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      let started = false;
+      for (const p of stroke.points) {
+        const x = toX(p.time);
+        const y = toY(p.price);
+        if (x == null || y == null) continue;
+        if (!started) { ctx.moveTo(x, y); started = true; }
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
     void hover;
   }, [state.hidden, state.drawings, selectedId, toX, toY]);
 
@@ -863,7 +1255,30 @@ export function CandleChart({
 
   /* ---------------- pointer interaction ---------------- */
 
-  const resolveEventPoint = useCallback((event: React.PointerEvent): { point: ChartPoint; px: number; py: number } | null => {
+  /** Magnet mode: snap a resolved price to the nearest OHLC of the candle at that time. */
+  const snapMagnet = useCallback((point: ChartPoint): ChartPoint => {
+    if (!magnetRef.current) return point;
+    const candles = candlesRef.current;
+    if (candles.length === 0) return point;
+    // Binary-search-ish: candles are time-sorted.
+    let lo = 0, hi = candles.length - 1, best = candles[0];
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const c = candles[mid];
+      if (Math.abs(c.time - point.time) < Math.abs(best.time - point.time)) best = c;
+      if (c.time < point.time) lo = mid + 1; else hi = mid - 1;
+    }
+    const candidates = [best.open, best.high, best.low, best.close];
+    let snapped = point.price;
+    let bestDiff = Infinity;
+    for (const c of candidates) {
+      const d = Math.abs(c - point.price);
+      if (d < bestDiff) { bestDiff = d; snapped = c; }
+    }
+    return { time: point.time, price: snapped };
+  }, []);
+
+  const resolveClientPoint = useCallback((clientX: number, clientY: number): { point: ChartPoint; px: number; py: number } | null => {
     const chart = chartRef.current;
     const s = series();
     if (!chart || !s) return null;
@@ -883,8 +1298,8 @@ export function CandleChart({
       scaleW = 0;
     }
     const paneW = Math.max(1, rect.width - scaleW);
-    const px = Math.min(Math.max(event.clientX - rect.left, 0), paneW);
-    const py = Math.min(Math.max(event.clientY - rect.top, 0), paneH - 1);
+    const px = Math.min(Math.max(clientX - rect.left, 0), paneW);
+    const py = Math.min(Math.max(clientY - rect.top, 0), paneH - 1);
 
     // coordinateToTime returns a UTCTimestamp number intraday but a
     // BusinessDay object on daily+ timeframes — both must become epoch
@@ -949,12 +1364,12 @@ export function CandleChart({
     }
     if (price == null || !Number.isFinite(price)) return null;
 
-    return { point: { time, price }, px, py };
-  }, []);
+    return { point: snapMagnet({ time, price }), px, py };
+  }, [snapMagnet]);
 
   const eventPoint = useCallback((event: React.PointerEvent): { point: ChartPoint; px: number; py: number } | null => {
     try {
-      return resolveEventPoint(event);
+      return resolveClientPoint(event.clientX, event.clientY);
     } catch (error) {
       // A throw here used to kill the click silently — surface it once per
       // minute so broken coordinate math is diagnosable from the console.
@@ -965,7 +1380,7 @@ export function CandleChart({
       }
       return null;
     }
-  }, [resolveEventPoint]);
+  }, [resolveClientPoint]);
 
   /**
    * Resolve a lightweight-charts mouse param into a ChartPoint. The library
@@ -1018,18 +1433,40 @@ export function CandleChart({
     }
     if (price == null || !Number.isFinite(price)) return null;
 
-    return { point: { time, price }, px: x, py: y };
-  }, []);
+    return { point: snapMagnet({ time, price }), px: x, py: y };
+  }, [snapMagnet]);
 
   paramPointRef.current = paramPoint;
   redrawRef.current = redraw;
+  resolveClientPointRef.current = resolveClientPoint;
 
   // Drawing tools act on chart clicks (subscribeClick). Move/eraser stay on
   // the overlay canvas because they need press-drag, and cursor leaves the
   // chart's native pan/zoom untouched.
   chartClickRef.current = (param: MouseEventParams) => {
+    // A completed press-drag already committed its drawing — swallow the
+    // trailing click so it doesn't open a stray draft.
+    if (Date.now() - suppressClickRef.current < 400) return;
     const active = toolRef.current;
-    if (!active || active === "cursor" || active === "move" || active === "eraser") return;
+
+    // Marker clicks surface trade details regardless of the armed tool.
+    const hovered = param.hoveredObjectId;
+    if (typeof hovered === "string") {
+      const meta = markerMetaRef.current.get(hovered);
+      if (meta) {
+        setMarkerInfo({
+          side: meta.side,
+          volumeUsd: meta.volumeUsd,
+          priceUsd: meta.priceUsd,
+          txHash: meta.txHash,
+          wallet: meta.wallet,
+          time: meta.time,
+        });
+        return;
+      }
+    }
+
+    if (!active || active === "cursor" || active === "move" || active === "eraser" || active === "brush") return;
     const hit0 = paramPoint(param);
     if (!hit0) return;
     const { point, px, py } = hit0;
@@ -1037,6 +1474,33 @@ export function CandleChart({
     if (active === "text") {
       const text = textDraftRef.current.trim() || "Note";
       commit([...drawingsRef.current, { id: uid(), tool: "text", p1: point, text }]);
+      return;
+    }
+
+    const finish = () => {
+      if (!stayRef.current) setTool("cursor");
+      redraw();
+    };
+
+    // Parallel channel is a 3-click tool: rail p1→p2, then p3 sets the offset.
+    if (needsThirdPointTool(active)) {
+      const existing = draftRef.current;
+      if (!existing) {
+        draftRef.current = { drawing: { id: uid(), tool: active as Drawing["tool"], p1: point }, point, startX: px, startY: py };
+        setSelectedId(null);
+        redraw();
+        return;
+      }
+      if (!existing.drawing.p2) {
+        existing.drawing = { ...existing.drawing, p2: point };
+        existing.point = point;
+        redraw();
+        return;
+      }
+      const completed: Drawing = { ...existing.drawing, p3: point };
+      draftRef.current = null;
+      commit([...drawingsRef.current, completed]);
+      finish();
       return;
     }
 
@@ -1050,8 +1514,7 @@ export function CandleChart({
       const completed: Drawing = { ...existing.drawing, p2: point };
       draftRef.current = null;
       commit([...drawingsRef.current, completed]);
-      setTool("cursor");
-      redraw();
+      finish();
       return;
     }
     draftRef.current = { drawing: { id: uid(), tool: active as Drawing["tool"], p1: point }, point, startX: px, startY: py };
@@ -1089,6 +1552,12 @@ export function CandleChart({
     if (tool === "cursor") return;
 
     if (tool === "move" || tool === "eraser") {
+      if (lockRef.current) {
+        // Locked drawings can't be moved or erased — selection still works.
+        const hit = hitAt(px, py);
+        setSelectedId(hit?.id ?? null);
+        return;
+      }
       const hit = hitAt(px, py);
       if (tool === "eraser") {
         if (hit) {
@@ -1218,6 +1687,118 @@ export function CandleChart({
     }
   }, [tool, commit]);
 
+  /* ---------------- native pointer: brush + drag-create ---------------- */
+
+  // The overlay canvas is pointer-events-none for draw tools so clicks reach
+  // the chart (subscribeClick). Brush and press-drag creation need raw pointer
+  // streams, so they listen on the chart container directly — the chart's own
+  // pan/zoom is already suspended while a tool is armed.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const isDrawTool = (t: DrawingTool) =>
+      t !== "cursor" && t !== "move" && t !== "eraser";
+
+    const onDown = (event: PointerEvent) => {
+      const t = toolRef.current;
+      if (!isDrawTool(t) || event.button !== 0) return;
+      const hit0 = (() => {
+        try { return resolveClientPointRef.current?.(event.clientX, event.clientY) ?? null; }
+        catch { return null; }
+      })();
+      if (!hit0) return;
+      el.setPointerCapture?.(event.pointerId);
+      if (t === "brush") {
+        strokeRef.current = { points: [hit0.point] };
+        redrawRef.current();
+        return;
+      }
+      if (needsSecondPointTool(t)) {
+        dragCreateRef.current = { start: hit0.point, current: hit0.point, moved: false, startClient: { x: event.clientX, y: event.clientY } };
+      }
+    };
+
+    const onMove = (event: PointerEvent) => {
+      const stroke = strokeRef.current;
+      if (stroke) {
+        const hit0 = (() => {
+          try { return resolveClientPointRef.current?.(event.clientX, event.clientY) ?? null; }
+          catch { return null; }
+        })();
+        if (hit0) {
+          const last = stroke.points[stroke.points.length - 1];
+          // Thin the stroke: keep every point but skip sub-pixel duplicates.
+          if (!last || Math.abs(hit0.point.time - last.time) > 0 || Math.abs(hit0.point.price - last.price) > 0) {
+            stroke.points.push(hit0.point);
+            if (stroke.points.length > 600) stroke.points.splice(0, stroke.points.length - 600);
+          }
+          redrawRef.current();
+        }
+        return;
+      }
+      const drag = dragCreateRef.current;
+      if (drag) {
+        const hit0 = (() => {
+          try { return resolveClientPointRef.current?.(event.clientX, event.clientY) ?? null; }
+          catch { return null; }
+        })();
+        if (hit0) {
+          drag.current = hit0.point;
+          if (Math.hypot(event.clientX - drag.startClient.x, event.clientY - drag.startClient.y) > 8) {
+            drag.moved = true;
+          }
+          redrawRef.current();
+        }
+      }
+    };
+
+    const onUp = (event: PointerEvent) => {
+      const stroke = strokeRef.current;
+      if (stroke) {
+        strokeRef.current = null;
+        if (stroke.points.length >= 2) {
+          commit([...drawingsRef.current, {
+            id: uid(),
+            tool: "brush",
+            p1: stroke.points[0],
+            points: stroke.points,
+          }]);
+        }
+        redrawRef.current();
+        return;
+      }
+      const drag = dragCreateRef.current;
+      dragCreateRef.current = null;
+      if (!drag || !drag.moved || !drag.current) return;
+      const t = toolRef.current;
+      if (!needsSecondPointTool(t)) return;
+      suppressClickRef.current = Date.now();
+      const completed: Drawing = {
+        id: uid(),
+        tool: t as Drawing["tool"],
+        p1: drag.start,
+        p2: drag.current,
+      };
+      commit([...drawingsRef.current, completed]);
+      if (!stayRef.current) setTool("cursor");
+      redrawRef.current();
+      void event;
+    };
+
+    el.addEventListener("pointerdown", onDown);
+    el.addEventListener("pointermove", onMove);
+    el.addEventListener("pointerup", onUp);
+    el.addEventListener("pointercancel", onUp);
+    return () => {
+      el.removeEventListener("pointerdown", onDown);
+      el.removeEventListener("pointermove", onMove);
+      el.removeEventListener("pointerup", onUp);
+      el.removeEventListener("pointercancel", onUp);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tool]);
+
   /* ---------------- keyboard ---------------- */
 
   useEffect(() => {
@@ -1243,6 +1824,8 @@ export function CandleChart({
       }
       if (event.key === "Escape") {
         draftRef.current = null;
+        strokeRef.current = null;
+        dragCreateRef.current = null;
         setSelectedId(null);
         setTool("cursor");
         redraw();
@@ -1307,9 +1890,48 @@ export function CandleChart({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        <button
+          type="button"
+          onClick={() => setMagnet((v) => !v)}
+          title="Magnet — snap anchors to OHLC"
+          aria-label="Magnet mode"
+          aria-pressed={magnet}
+          className={cn(
+            "focus-ring mt-1 grid h-8 w-8 place-items-center rounded-md transition-colors",
+            magnet ? "bg-brand text-white" : "text-ink-2 hover:bg-hover hover:text-ink",
+          )}
+        >
+          <Magnet className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => setStayInMode((v) => !v)}
+          title="Stay in drawing mode after each drawing"
+          aria-label="Stay in drawing mode"
+          aria-pressed={stayInMode}
+          className={cn(
+            "focus-ring grid h-8 w-8 place-items-center rounded-md transition-colors",
+            stayInMode ? "bg-brand text-white" : "text-ink-2 hover:bg-hover hover:text-ink",
+          )}
+        >
+          <Pin className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => setLockDrawings((v) => !v)}
+          title={lockDrawings ? "Unlock drawings" : "Lock drawings"}
+          aria-label="Lock drawings"
+          aria-pressed={lockDrawings}
+          className={cn(
+            "focus-ring grid h-8 w-8 place-items-center rounded-md transition-colors",
+            lockDrawings ? "bg-brand text-white" : "text-ink-2 hover:bg-hover hover:text-ink",
+          )}
+        >
+          <Lock className="h-4 w-4" />
+        </button>
       </div>
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="relative flex min-w-0 flex-1 flex-col">
         <div className="flex flex-wrap items-center gap-1 border-b border-line px-2 py-1.5">
           <div className="flex items-center gap-px overflow-x-auto" role="group" aria-label="Chart timeframe">
             {TIMEFRAMES.map((item) => (
@@ -1327,19 +1949,50 @@ export function CandleChart({
             ))}
           </div>
           <div className="ml-2 flex items-center gap-px border-l border-line pl-2">
+            {(["candles", "line", "area"] as const).map((m) => (
+              <button
+                key={m}
+                onClick={() => setMode(m)}
+                className={cn("focus-ring h-6 rounded px-2 text-[11px] capitalize", mode === m ? "bg-hover text-ink" : "text-ink-3 hover:text-ink-2")}
+                aria-pressed={mode === m}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+          <div className="ml-2 flex items-center gap-px border-l border-line pl-2">
             <button
-              onClick={() => setMode("candles")}
-              className={cn("focus-ring h-6 rounded px-2 text-[11px]", mode === "candles" ? "bg-hover text-ink" : "text-ink-3 hover:text-ink-2")}
-              aria-pressed={mode === "candles"}
+              onClick={() => setIndicatorsOpen((v) => !v)}
+              className={cn("focus-ring h-6 rounded px-2 text-[11px]", indicatorsOpen || indicatorConfigs.some((c) => c.enabled) ? "bg-hover text-ink" : "text-ink-3 hover:text-ink-2")}
+              aria-pressed={indicatorsOpen}
             >
-              Candles
+              Indicators
             </button>
+            {([
+              { key: "volume" as const, label: "Vol", active: volumeVisible, toggle: () => setVolumeVisible((v) => !v) },
+              { key: "grid" as const, label: "Grid", active: gridVisible, toggle: () => setGridVisible((v) => !v) },
+              { key: "log" as const, label: "Log", active: logScale, toggle: () => setLogScale((v) => !v) },
+            ]).map((ctl) => (
+              <button
+                key={ctl.key}
+                onClick={ctl.toggle}
+                className={cn("focus-ring h-6 rounded px-1.5 text-[10px]", ctl.active ? "text-ink" : "text-ink-3/60 hover:text-ink-2")}
+                aria-pressed={ctl.active}
+                title={`${ctl.label} ${ctl.active ? "on" : "off"}`}
+              >
+                {ctl.label}
+              </button>
+            ))}
             <button
-              onClick={() => setMode("line")}
-              className={cn("focus-ring h-6 rounded px-2 text-[11px]", mode === "line" ? "bg-hover text-ink" : "text-ink-3 hover:text-ink-2")}
-              aria-pressed={mode === "line"}
+              onClick={() => {
+                const ts = chartRef.current?.timeScale();
+                ts?.fitContent();
+                ts?.scrollToRealTime();
+              }}
+              className="focus-ring h-6 rounded px-1.5 text-[10px] text-ink-3 hover:text-ink-2"
+              title="Reset chart view"
             >
-              Line
+              Reset
             </button>
           </div>
           <div className="ml-auto flex items-center gap-2">
@@ -1368,6 +2021,65 @@ export function CandleChart({
             </Button>
           </div>
         </div>
+
+        {indicatorsOpen ? (
+          <div className="absolute left-2 top-11 z-40 w-64 rounded-md border border-line bg-panel p-2 shadow-xl">
+            <div className="mb-1 flex items-center justify-between px-1">
+              <span className="text-[10px] font-medium uppercase tracking-wide text-ink-3">Indicators</span>
+              <button
+                className="text-[10px] text-brand hover:underline"
+                onClick={() => setIndicatorConfigs(defaultIndicatorConfigs().map((c) => ({ ...c, enabled: false })))}
+              >
+                Clear all
+              </button>
+            </div>
+            <div className="space-y-0.5">
+              {INDICATOR_DEFS.map((def) => {
+                const cfg = indicatorConfigs.find((c) => c.id === def.id);
+                const enabled = cfg?.enabled ?? false;
+                return (
+                  <div key={def.id} className="flex items-center gap-2 rounded px-1 py-1 hover:bg-hover/60">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setIndicatorConfigs((prev) =>
+                          prev.map((c) => (c.id === def.id ? { ...c, enabled: !c.enabled } : c)),
+                        )
+                      }
+                      className={cn(
+                        "flex h-4 w-4 items-center justify-center rounded border text-[9px]",
+                        enabled ? "border-brand bg-brand text-white" : "border-line-strong text-transparent",
+                      )}
+                      aria-pressed={enabled}
+                      aria-label={`Toggle ${def.label}`}
+                    >
+                      ✓
+                    </button>
+                    <span className="flex-1 text-[11px] text-ink-2" title={def.description}>{def.label}</span>
+                    <span className="text-[9px] uppercase text-ink-3">{def.pane === "right" ? "price" : def.pane}</span>
+                    {enabled && (def.id === "sma" || def.id === "ema" || def.id === "bollinger" || def.id === "rsi" || def.id === "volma") ? (
+                      <input
+                        type="number"
+                        min={2}
+                        max={500}
+                        value={cfg?.period ?? 20}
+                        onChange={(e) => {
+                          const v = Math.max(2, Math.min(500, Number(e.target.value) || 20));
+                          setIndicatorConfigs((prev) => prev.map((c) => (c.id === def.id ? { ...c, period: v } : c)));
+                        }}
+                        className="num h-5 w-12 rounded border border-line bg-elevated px-1 text-[10px] text-ink outline-none"
+                        aria-label={`${def.label} period`}
+                      />
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+            <p className="mt-1.5 border-t border-line px-1 pt-1.5 text-[9px] leading-snug text-ink-3">
+              Calculated from the loaded OHLCV candles. Sub-pane indicators share the lower panes.
+            </p>
+          </div>
+        ) : null}
 
         <div className="relative min-h-[340px] flex-1">
           <div ref={containerRef} className="absolute inset-0" />
@@ -1399,6 +2111,31 @@ export function CandleChart({
           {loading ? (
             <div className="pointer-events-none absolute inset-0 grid place-items-center bg-panel/50">
               <span className="text-[11px] text-ink-3">Loading candles…</span>
+            </div>
+          ) : null}
+          {markerInfo ? (
+            <div className="absolute bottom-3 right-3 z-30 w-56 rounded-md border border-line bg-panel/95 p-2.5 text-[11px] shadow-xl backdrop-blur">
+              <div className="flex items-center justify-between">
+                <span className={cn("font-medium uppercase", markerInfo.side === "buy" ? "text-up" : "text-down")}>
+                  {markerInfo.side}
+                </span>
+                <button
+                  className="text-ink-3 hover:text-ink"
+                  onClick={() => setMarkerInfo(null)}
+                  aria-label="Close trade details"
+                >
+                  ×
+                </button>
+              </div>
+              <dl className="num mt-1.5 space-y-0.5 text-ink-2">
+                {markerInfo.priceUsd != null ? <div className="flex justify-between"><dt className="text-ink-3">Price</dt><dd>${markerInfo.priceUsd.toPrecision(6)}</dd></div> : null}
+                {markerInfo.volumeUsd != null ? <div className="flex justify-between"><dt className="text-ink-3">Value</dt><dd>${markerInfo.volumeUsd.toLocaleString("en-US", { maximumFractionDigits: 0 })}</dd></div> : null}
+                <div className="flex justify-between"><dt className="text-ink-3">Time</dt><dd>{new Date(markerInfo.time * 1000).toLocaleTimeString("en-US", { hour12: false })}</dd></div>
+                {markerInfo.wallet ? <div className="flex justify-between gap-2"><dt className="text-ink-3">Wallet</dt><dd className="truncate">{markerInfo.wallet.slice(0, 4)}…{markerInfo.wallet.slice(-4)}</dd></div> : null}
+              </dl>
+              {markerInfo.txHash ? (
+                <div className="num mt-1 truncate text-[9px] text-ink-3" title={markerInfo.txHash}>{markerInfo.txHash}</div>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -1444,6 +2181,18 @@ function hitTestPixels(
     const y2 = p2 ? toY(p2.price) : null;
     const near = (x: number | null, y: number | null) => x != null && y != null && Math.hypot(px - x, py - y) < 8;
 
+    if (d.tool === "brush" && d.points && d.points.length > 1) {
+      for (let i = 1; i < d.points.length; i++) {
+        const ax = toX(d.points[i - 1].time);
+        const ay = toY(d.points[i - 1].price);
+        const bx = toX(d.points[i].time);
+        const by = toY(d.points[i].price);
+        if (ax == null || ay == null || bx == null || by == null) continue;
+        if (distToSegment(px, py, ax, ay, bx, by) < 6) return d;
+      }
+      continue;
+    }
+
     switch (d.tool) {
       case "hline":
         if (Math.abs(py - y1) < 5) return d;
@@ -1457,11 +2206,14 @@ function hitTestPixels(
       case "trend":
       case "ray":
       case "xline":
+      case "channel":
       case "rect":
+      case "circle":
       case "measure":
       case "long":
       case "short":
-      case "fib": {
+      case "fib":
+      case "fibext": {
         if (x2 == null || y2 == null) {
           if (near(x1, y1)) return d;
           break;
@@ -1475,7 +2227,28 @@ function hitTestPixels(
             (Math.abs(px - rx) < 5 && py >= ry - 4 && py <= ry + rh + 4) ||
             (Math.abs(px - (rx + rw)) < 5 && py >= ry - 4 && py <= ry + rh + 4);
           if (onEdge) return d;
-        } else if (d.tool === "fib") {
+        } else if (d.tool === "circle") {
+          // Approximate: hit the ellipse outline via bounding-box distance.
+          const cx = (x1 + x2) / 2;
+          const cy = (y1 + y2) / 2;
+          const rx = Math.max(1, Math.abs(x2 - x1) / 2);
+          const ry = Math.max(1, Math.abs(y2 - y1) / 2);
+          const dx = (px - cx) / rx;
+          const dy = (py - cy) / ry;
+          const r = Math.sqrt(dx * dx + dy * dy);
+          if (Math.abs(r - 1) * Math.min(rx, ry) < 7) return d;
+        } else if (d.tool === "channel") {
+          if (d.p3) {
+            const x3 = toX(d.p3.time);
+            const y3 = toY(d.p3.price);
+            if (x3 != null && y3 != null) {
+              const ox = x3 - (x1 + x2) / 2;
+              const oy = y3 - (y1 + y2) / 2;
+              if (distToInfiniteLine(px, py, x1 + ox, y1 + oy, x2 + ox, y2 + oy) < 6) return d;
+            }
+          }
+          if (distToInfiniteLine(px, py, x1, y1, x2, y2) < 6) return d;
+        } else if (d.tool === "fib" || d.tool === "fibext") {
           if (distToSegment(px, py, x1, y1, x2, y2) < 6) return d;
           const lo = Math.min(d.p1.price, p2!.price);
           const hi = Math.max(d.p1.price, p2!.price);

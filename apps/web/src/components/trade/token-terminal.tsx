@@ -11,6 +11,7 @@ import { SECOND_TIMEFRAMES, timeframeSeconds } from "@/lib/market/types";
 import type { LiveToken, LiveTrade } from "@/lib/market/live";
 import { api, errorMessage } from "@/lib/client";
 import { subscribeLiveStream } from "@/lib/client/live-stream";
+import { useSession } from "@/components/session-provider";
 import { Change, Panel, Price, TokenAvatar } from "@/components/common/format";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -93,6 +94,27 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
       ),
     enabled: detailQuery.isSuccess,
   });
+
+  const { user } = useSession();
+  // User's own orders filtered to this token — auth-gated endpoint.
+  const ordersQuery = useQuery({
+    queryKey: ["token-orders", user?.id],
+    queryFn: () =>
+      api<{ orders: {
+        id: string; chain: string; tokenAddress: string; side: "buy" | "sell"; type: string;
+        triggerPriceUsd: number; amount: string; amountKind: string; status: string;
+        slippageBps: number; txHash: string | null; createdAt: string; failureReason: string | null;
+      }[] }>("/api/v1/orders"),
+    enabled: Boolean(user?.id),
+    staleTime: 15_000,
+  });
+  const tokenOrders = useMemo(
+    () =>
+      (ordersQuery.data?.orders ?? []).filter(
+        (o) => o.chain === chain && o.tokenAddress.toLowerCase() === address.toLowerCase(),
+      ),
+    [ordersQuery.data, chain, address],
+  );
 
   // Live token stream: instant price ticks + throttled candle refreshes when
   // this specific token is updated by the ingestion engine.
@@ -329,9 +351,20 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
             error={candlesQuery.error ? errorMessage(candlesQuery.error) : null}
             emptyReason={candlesQuery.data?.reason ?? null}
             storageKey={`chart:${chain}:${address}`}
+            intervalSeconds={intervalSec}
+            tradeMarkers={trades
+              .filter((t) => t.priceUsd != null)
+              .map((t) => ({
+                time: Math.floor(new Date(t.timestamp).getTime() / 1000),
+                side: t.side,
+                volumeUsd: t.volumeUsd,
+                priceUsd: t.priceUsd,
+                txHash: t.txHash,
+                wallet: t.wallet,
+              }))}
           />
 
-          <div className="panel grid grid-cols-2 divide-x divide-line border-b-0 sm:grid-cols-4">
+          <div className="panel grid grid-cols-2 divide-x divide-line border-b-0 sm:grid-cols-4 lg:grid-cols-8">
             {[
               { label: "Market cap", value: compact(token.marketCapUsd) },
               { label: "FDV", value: compact(token.fdvUsd) },
@@ -341,6 +374,16 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
               { label: "Buy ratio", value: buyRatio == null ? "—" : `${buyRatio}%` },
               { label: "Holders", value: num(detail.security.holderCount) },
               { label: "Total supply", value: token.totalSupply ?? "—" },
+              { label: "Age", value: primaryPool?.createdAt ? timeAgo(primaryPool.createdAt) : "—" },
+              { label: "DEX", value: primaryPool?.dex ?? "—" },
+              {
+                label: "Risk",
+                value: detail.security.risk ? `${detail.security.risk.level} (${detail.security.risk.score})` : detail.security.available ? "Scored" : "—",
+              },
+              {
+                label: "LP locked",
+                value: detail.security.lpLockedBps == null ? "—" : `${(detail.security.lpLockedBps / 100).toFixed(0)}%`,
+              },
             ].map((item) => (
               <div key={item.label} className="px-3 py-2">
                 <div className="text-[10px] uppercase tracking-wide text-ink-3">{item.label}</div>
@@ -353,9 +396,11 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
             <Tabs defaultValue="trades">
               <div className="flex items-center justify-between border-b border-line px-2">
                 <TabsList className="h-9 bg-transparent p-0">
-                  <TabsTrigger value="trades" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Recent trades</TabsTrigger>
+                  <TabsTrigger value="trades" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Trades</TabsTrigger>
+                  <TabsTrigger value="holders" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Holders</TabsTrigger>
+                  <TabsTrigger value="orders" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Orders</TabsTrigger>
                   <TabsTrigger value="pools" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Pools ({detail.pools.length})</TabsTrigger>
-                  <TabsTrigger value="info" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Token info</TabsTrigger>
+                  <TabsTrigger value="info" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Info</TabsTrigger>
                 </TabsList>
                 <Button variant="ghost" size="icon-sm" onClick={() => void tradesQuery.refetch()} aria-label="Refresh trades">
                   <RefreshCw className={cn("h-3 w-3", tradesQuery.isFetching && "animate-spin")} />
@@ -407,6 +452,100 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
                     </tbody>
                   </table>
                 </div>
+              </TabsContent>
+
+              <TabsContent value="holders" className="m-0">
+                {!detail.security.available ? (
+                  <p className="p-3 text-[12px] text-ink-3">
+                    Holder data is unavailable — the security provider did not return a report for this token ({detail.security.reason ?? "no reason given"}).
+                  </p>
+                ) : detail.security.holders.length === 0 ? (
+                  <p className="p-3 text-[12px] text-ink-3">No holder distribution was returned by the security provider.</p>
+                ) : (
+                  <div className="max-h-[360px] overflow-y-auto">
+                    <table className="dt">
+                      <thead>
+                        <tr>
+                          <th className="pl-3">#</th>
+                          <th>Wallet</th>
+                          <th className="text-right">Balance</th>
+                          <th className="pr-3 text-right">Tags</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {detail.security.holders.slice(0, 50).map((holder, index) => (
+                          <tr key={holder.address}>
+                            <td className="num pl-3 text-[11px] text-ink-3">{index + 1}</td>
+                            <td className="num text-[11px] text-ink-2">
+                              {shortAddress(holder.address, 6, 4)}
+                              {holder.isContract ? <span className="ml-1 text-[9px] text-ink-3">contract</span> : null}
+                            </td>
+                            <td className="num text-right text-[11px]">{(holder.percentBps / 100).toFixed(2)}%</td>
+                            <td className="pr-3 text-right text-[10px] text-ink-3">
+                              {[holder.tag, holder.isLocked ? "locked" : null].filter(Boolean).join(" · ") || "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {explorer ? (
+                      <div className="border-t border-line px-3 py-2 text-[10px] text-ink-3">
+                        Source: {detail.security.provider ?? (detail.security.sources.length > 0 ? detail.security.sources.join(", ") : "security provider")} · fetched {timeAgo(detail.security.fetchedAt)}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </TabsContent>
+
+              <TabsContent value="orders" className="m-0">
+                {!user ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-3 text-[12px] text-ink-3">
+                    Sign in to view your orders for this token.
+                    <Link href={`/trade/${chain}/${address}`} className="text-brand hover:underline">Open trade panel</Link>
+                  </div>
+                ) : ordersQuery.isLoading ? (
+                  <p className="p-3 text-[12px] text-ink-3">Loading orders…</p>
+                ) : ordersQuery.error ? (
+                  <p className="p-3 text-[12px] text-down">{errorMessage(ordersQuery.error)}</p>
+                ) : tokenOrders.length === 0 ? (
+                  <p className="p-3 text-[12px] text-ink-3">No orders for this token. Create one from the trade panel.</p>
+                ) : (
+                  <div className="max-h-[360px] overflow-y-auto">
+                    <table className="dt">
+                      <thead>
+                        <tr>
+                          <th className="pl-3">Side</th>
+                          <th>Type</th>
+                          <th className="text-right">Trigger</th>
+                          <th className="text-right">Amount</th>
+                          <th>Status</th>
+                          <th className="pr-3 text-right">Created</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {tokenOrders.map((order) => (
+                          <tr key={order.id}>
+                            <td className={cn("pl-3 text-[11px] font-medium uppercase", order.side === "buy" ? "text-up" : "text-down")}>{order.side}</td>
+                            <td className="text-[11px] text-ink-2">{order.type.replace(/_/g, " ")}</td>
+                            <td className="num text-right text-[11px]"><Price value={order.triggerPriceUsd} /></td>
+                            <td className="num text-right text-[11px] text-ink-2">
+                              {order.amountKind === "usd" ? `$${Number(order.amount).toLocaleString("en-US", { maximumFractionDigits: 2 })}` : order.amount}
+                            </td>
+                            <td className="text-[11px]">
+                              <span className={cn(
+                                order.status === "active" ? "text-up" : order.status === "filled" ? "text-brand" : order.status === "cancelled" ? "text-ink-3" : "text-down",
+                              )}>
+                                {order.status}
+                              </span>
+                              {order.failureReason ? <span className="ml-1 text-[9px] text-ink-3" title={order.failureReason}>!</span> : null}
+                            </td>
+                            <td className="num pr-3 text-right text-[10px] text-ink-3" suppressHydrationWarning>{timeAgo(order.createdAt)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </TabsContent>
 
               <TabsContent value="pools" className="m-0">

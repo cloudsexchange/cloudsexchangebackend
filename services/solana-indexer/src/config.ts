@@ -38,6 +38,11 @@ export interface WorkerConfig {
   txMaxAttempts: number;
   /** Hard ceiling on getTransaction calls started per second. */
   maxRps: number;
+  /**
+   * Optional allowlist of programs to logsSubscribe, matched by label or kind
+   * (e.g. "pumpfun,pumpfun-amm,launchpad"). Empty means subscribe to all.
+   */
+  subscribePrograms: string[];
 }
 
 export class ConfigError extends Error {
@@ -163,6 +168,10 @@ export function readConfig(env: Env = process.env): WorkerConfig {
   const queueMax = integer(env, "SOLANA_INDEXER_QUEUE_MAX", 2_000, 50, 20_000, problems);
   const txMaxAttempts = integer(env, "SOLANA_INDEXER_TX_ATTEMPTS", 3, 1, 10, problems);
   const maxRps = integer(env, "SOLANA_INDEXER_MAX_RPS", 5, 1, 100, problems);
+  const subscribePrograms = (env.SOLANA_INDEXER_PROGRAMS ?? "")
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
 
   if (problems.length > 0) {
     throw new ConfigError(`Invalid environment configuration: ${problems.join(" ")}`, [], problems);
@@ -189,5 +198,6 @@ export function readConfig(env: Env = process.env): WorkerConfig {
     queueMax,
     txMaxAttempts,
     maxRps,
+    subscribePrograms,
   };
 }

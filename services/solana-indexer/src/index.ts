@@ -85,6 +85,28 @@ const subscriptionToProgram = new Map<number, string>();
 /** Launchpad traffic jumps the fetch queue — new-token discovery is the feed. */
 const PROGRAM_KIND_BY_ID = new Map(SOLANA_WATCH_PROGRAMS.map((program) => [program.id, program.kind]));
 
+/**
+ * Programs actually subscribed over logsSubscribe. SOLANA_INDEXER_PROGRAMS
+ * narrows this to an allowlist (labels like "pumpfun" or kinds like
+ * "launchpad") so the bounded getTransaction budget goes to the programs
+ * that matter instead of being drowned by the busiest DEX programs.
+ */
+const SUBSCRIBE_PROGRAMS = (() => {
+  const wanted = config.subscribePrograms;
+  if (wanted.length === 0) return SOLANA_SUBSCRIBE_PROGRAMS;
+  const set = new Set(wanted);
+  const filtered = SOLANA_SUBSCRIBE_PROGRAMS.filter(
+    (program) => set.has(program.label) || set.has(program.kind),
+  );
+  if (filtered.length === 0) {
+    log("warn", "SOLANA_INDEXER_PROGRAMS matched no subscribed programs; subscribing to all", {
+      requested: wanted,
+    });
+    return SOLANA_SUBSCRIBE_PROGRAMS;
+  }
+  return filtered;
+})();
+
 let ws: WebSocket | null = null;
 let connected = false;
 let connectedAt: string | null = null;
@@ -199,7 +221,7 @@ function connect(): void {
     attempt: reconnectAttempt,
     host: hostOf(config.heliusWsUrl),
     method: "logsSubscribe",
-    programs: SOLANA_SUBSCRIBE_PROGRAMS.length,
+    programs: SUBSCRIBE_PROGRAMS.length,
   });
 
   let socket: WebSocket;
@@ -222,13 +244,13 @@ function connect(): void {
     subscriptionsAcked = 0;
     requestIdToProgram.clear();
     subscriptionToProgram.clear();
-    subscriptionsRequested = SOLANA_SUBSCRIBE_PROGRAMS.length;
+    subscriptionsRequested = SUBSCRIBE_PROGRAMS.length;
     log("info", "Helius WebSocket open", {
       subscriptions: subscriptionsRequested,
-      programs: SOLANA_SUBSCRIBE_PROGRAMS.map((program) => program.label),
+      programs: SUBSCRIBE_PROGRAMS.map((program) => program.label),
     });
 
-    for (const program of SOLANA_SUBSCRIBE_PROGRAMS) {
+    for (const program of SUBSCRIBE_PROGRAMS) {
       requestId += 1;
       requestIdToProgram.set(requestId, program.id);
       try {
@@ -340,7 +362,7 @@ function handleMessage(data: unknown): void {
       if (subscriptionsAcked === subscriptionsRequested) {
         log("info", "all Helius subscriptions acknowledged", {
           acknowledged: subscriptionsAcked,
-          programs: SOLANA_SUBSCRIBE_PROGRAMS.map((program) => program.label),
+          programs: SUBSCRIBE_PROGRAMS.map((program) => program.label),
         });
       }
     }
@@ -733,7 +755,7 @@ async function main(): Promise<void> {
     subscriptionMethod: "logsSubscribe",
     redis: sink ? "configured" : "disabled",
     port: config.port,
-    programs: SOLANA_SUBSCRIBE_PROGRAMS.map((program) => program.label),
+    programs: SUBSCRIBE_PROGRAMS.map((program) => program.label),
     rpcConcurrency: config.rpcConcurrency,
     queueMax: config.queueMax,
     maxRps: config.maxRps,

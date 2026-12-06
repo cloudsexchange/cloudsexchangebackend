@@ -85,11 +85,15 @@ export function readConfig(env: Env = process.env): WorkerConfig {
   const redisUrl = env.UPSTASH_REDIS_REST_URL?.trim() ?? "";
   const redisToken = env.UPSTASH_REDIS_REST_TOKEN?.trim() ?? "";
   const allowLocalOnly = truthy(env.SOLANA_INDEXER_ALLOW_LOCAL_ONLY);
+  // $0 mode: when both endpoints are set explicitly (e.g. the public Solana
+  // RPC), no provider API key is needed — logsSubscribe/getTransaction are
+  // standard JSON-RPC methods.
+  const explicitEndpoints = Boolean(env.HELIUS_RPC_URL?.trim() && env.HELIUS_WS_URL?.trim());
 
   const missing: string[] = [];
   const problems: string[] = [];
 
-  if (!heliusApiKey) missing.push("HELIUS_API_KEY");
+  if (!heliusApiKey && !explicitEndpoints) missing.push("HELIUS_API_KEY");
 
   // The worker's job is to feed the Vercel app. Without a public Redis REST
   // endpoint the events are stranded inside Railway, so both Upstash variables
@@ -120,8 +124,16 @@ export function readConfig(env: Env = process.env): WorkerConfig {
     );
   }
 
-  const rpcUrl = text(env, "HELIUS_RPC_URL", defaultUrl("https", heliusApiKey));
-  const wsUrl = text(env, "HELIUS_WS_URL", defaultUrl("wss", heliusApiKey));
+  const rpcUrl = text(
+    env,
+    "HELIUS_RPC_URL",
+    heliusApiKey ? defaultUrl("https", heliusApiKey) : "https://api.mainnet.solana.com",
+  );
+  const wsUrl = text(
+    env,
+    "HELIUS_WS_URL",
+    heliusApiKey ? defaultUrl("wss", heliusApiKey) : "wss://api.mainnet.solana.com",
+  );
   const allowNonMainnet = truthy(env.SOLANA_ALLOW_NON_MAINNET);
 
   if (!/^https?:\/\//i.test(rpcUrl)) {

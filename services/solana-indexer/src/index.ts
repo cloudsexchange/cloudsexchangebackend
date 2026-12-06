@@ -6,12 +6,14 @@ import {
   decodeSolanaTransaction,
   SOLANA_SUBSCRIBE_PROGRAMS,
   SOLANA_WATCH_PROGRAMS,
+  type DecodedSolanaEvent,
   type HeliusTransaction,
 } from "@clouds/core/solana";
 import { ConfigError, readConfig, type WorkerConfig } from "./config";
 import { createLogger } from "./logger";
 import { LatencyTracker } from "./latency";
 import { fetchSolPriceUsd } from "./price";
+import { PumpPortalFeed } from "./pumpportal";
 import { RedisSink, type HealthSnapshot } from "./redis";
 import { getVersion } from "./rpc";
 import { TransactionQueue, type QueueJob } from "./txqueue";
@@ -102,6 +104,8 @@ let healthServer: Server | null = null;
 let shuttingDown = false;
 let requestId = 0;
 let txQueue: TransactionQueue | null = null;
+let pumpPortal: PumpPortalFeed | null = null;
+let pumpPortalStatus = "disabled";
 
 function hostOf(url: string): string {
   try {
@@ -467,6 +471,38 @@ async function handleTransaction(tx: HeliusTransaction, job: QueueJob): Promise<
   }
 }
 
+/** PumpPortal discovery events take the same outbox path as decoded txs. */
+function publishPumpPortalEvent(event: DecodedSolanaEvent): void {
+  counters.events += 1;
+  counters.discoveries += 1;
+  if (counters.discoveries <= 10 || counters.discoveries % 100 === 0) {
+    log("info", "PumpPortal discovery event", {
+      type: event.type,
+      tokenMint: event.tokenMint,
+      signature: event.signature,
+    });
+  }
+
+  const publishedAt = new Date().toISOString();
+  const record = {
+    v: 2,
+    workerId,
+    publishedAt,
+    receivedAt: event.observedAt,
+    enqueuedAt: Date.now(),
+    event: {
+      ...event,
+      volumeUsd: null,
+      baseAmount: null,
+      quoteAmount: null,
+    },
+  };
+  outboxEvents.push(JSON.stringify(record));
+  if (outboxEvents.length > config.maxListLength) {
+    outboxEvents.splice(0, outboxEvents.length - config.maxListLength);
+  }
+}
+
 function startPing(socket: WebSocket): void {
   if (pingTimer) clearInterval(pingTimer);
   pingTimer = setInterval(() => {
@@ -614,6 +650,7 @@ function startTimers(): void {
       lastEventAt,
       lastTradeAt,
       solPriceUsd,
+      pumpportal: pumpPortalStatus,
       outbox: { events: outboxEvents.length, trades: outboxTrades.length },
     });
   }, 60_000));
@@ -632,6 +669,7 @@ function shutdown(signal: string, exitCode = 0): void {
   if (pingTimer) clearInterval(pingTimer);
   if (reconnectTimer) clearTimeout(reconnectTimer);
   txQueue?.stop();
+  pumpPortal?.stop();
 
   try {
     ws?.close(1000, "shutdown");
@@ -689,7 +727,7 @@ async function main(): Promise<void> {
     pid: process.pid,
     node: process.version,
     mode: sink ? "distributed" : "local-only",
-    helius: "configured",
+    helius: config.heliusApiKey ? "configured" : "public-rpc",
     rpcHost: hostOf(config.heliusRpcUrl),
     wsHost: hostOf(config.heliusWsUrl),
     subscriptionMethod: "logsSubscribe",
@@ -713,6 +751,26 @@ async function main(): Promise<void> {
   startHealthServer();
   startTimers();
   void refreshSolPrice();
+
+  if (config.pumpportalEnabled) {
+    pumpPortal = new PumpPortalFeed(
+      {
+        url: config.pumpportalWsUrl,
+        apiKey: config.pumpportalApiKey,
+        enabled: true,
+      },
+      {
+        onEvent: publishPumpPortalEvent,
+        onStatus: (status, detail) => {
+          pumpPortalStatus = detail ? `${status}:${detail}` : status;
+          if (status !== "open") {
+            log("warn", "PumpPortal feed status", { status, detail: detail ?? null });
+          }
+        },
+      },
+    );
+    pumpPortal.start();
+  }
 
   // Startup probe: prove the RPC endpoint and key work before the socket
   // does all the work. A failure here is loud in the logs but not fatal —

@@ -16,6 +16,10 @@ export interface WorkerConfig {
   heliusRpcUrl: string;
   /** WebSocket endpoint used for logsSubscribe. */
   heliusWsUrl: string;
+  /** Free PumpPortal data feed for pump.fun launch/migration discovery. */
+  pumpportalEnabled: boolean;
+  pumpportalWsUrl: string;
+  pumpportalApiKey: string | null;
   redis: RedisConfig | null;
   allowLocalOnly: boolean;
   port: number;
@@ -168,6 +172,9 @@ export function readConfig(env: Env = process.env): WorkerConfig {
     heliusApiKey,
     heliusRpcUrl: rpcUrl,
     heliusWsUrl: wsUrl,
+    pumpportalEnabled: env.PUMPPORTAL_ENABLED !== "false",
+    pumpportalWsUrl: text(env, "PUMPPORTAL_WS_URL", "wss://pumpportal.fun/api/data"),
+    pumpportalApiKey: env.PUMPPORTAL_API_KEY?.trim() || null,
     redis: redisUrl && redisToken ? { url: redisUrl, token: redisToken } : null,
     allowLocalOnly,
     port,

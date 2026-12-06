@@ -13,7 +13,7 @@ optional overlays.
 apps/web/          Next.js 16 App Router application (UI + API routes)
 packages/core/     Shared domain logic: chains, fees, orders, risk, social, schemas
 services/worker/   Background worker: limit orders, copy signals, referrals
-services/solana-indexer/  Standalone Helius Solana swap indexer for Railway
+services/solana-indexer/  Standalone Helius Solana indexer for Railway (free-tier logsSubscribe)
 supabase/          SQL migrations for the production database
 docs/              Architecture, API, trading, security, and deployment reference
 ```
@@ -59,8 +59,9 @@ See `.env.example` for the complete reference. Important groups:
   RPC keys for reliability.
 - **Infrastructure**: `UPSTASH_REDIS_REST_URL` for shared cache/rate limits,
   `WORKER_SECRET` for worker authentication. `SOLANA_INDEXER_MODE=external`
-  makes the app consume the Railway worker's Redis feed instead of opening its
-  own Helius socket.
+  makes the app consume the Railway worker's Redis event feed instead of
+  opening its own Helius socket. The worker uses `logsSubscribe` +
+  `getTransaction`, which the free Helius plan supports.
 
 Anything unconfigured degrades explicitly: the UI names the missing capability
 instead of inventing data or silently failing.

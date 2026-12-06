@@ -24,7 +24,29 @@ describe("readConfig", () => {
     expect(config.redis).toEqual({ url: base.UPSTASH_REDIS_REST_URL, token: base.UPSTASH_REDIS_REST_TOKEN });
     expect(config.port).toBe(8080);
     expect(config.tradesKey).toBe("clouds:solana:trades");
+    expect(config.eventsKey).toBe("clouds:solana:events");
     expect(config.healthKey).toBe("clouds:worker:solana:health");
+    expect(config.heliusRpcUrl).toContain("mainnet.helius-rpc.com");
+    expect(config.heliusWsUrl).toContain("wss://mainnet.helius-rpc.com");
+    expect(config.rpcConcurrency).toBe(4);
+  });
+
+  it("honours explicit RPC and WebSocket endpoints", () => {
+    const config = readConfig({
+      ...base,
+      HELIUS_RPC_URL: "https://rpc.example.com",
+      HELIUS_WS_URL: "wss://ws.example.com",
+    });
+    expect(config.heliusRpcUrl).toBe("https://rpc.example.com");
+    expect(config.heliusWsUrl).toBe("wss://ws.example.com");
+  });
+
+  it("rejects a non-mainnet endpoint unless explicitly allowed", () => {
+    expect(() => readConfig({ ...base, HELIUS_RPC_URL: "https://api.devnet.solana.com" })).toThrow(ConfigError);
+    expect(
+      readConfig({ ...base, HELIUS_RPC_URL: "https://api.devnet.solana.com", SOLANA_ALLOW_NON_MAINNET: "true" })
+        .heliusRpcUrl,
+    ).toBe("https://api.devnet.solana.com");
   });
 
   it("lists every missing required variable at once", () => {

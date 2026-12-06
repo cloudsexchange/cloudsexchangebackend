@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Check, ChevronRight, Copy, ExternalLink, Loader2, RefreshCw, Share2 } from "lucide-react";
 import { getChain, shortAddress } from "@clouds/core";
 import type { CalloutView, TokenDetailView } from "@/lib/view-types";
@@ -10,6 +10,7 @@ import type { Candle, MarketTrade, Timeframe } from "@/lib/market/types";
 import { SECOND_TIMEFRAMES, timeframeSeconds } from "@/lib/market/types";
 import type { LiveToken, LiveTrade } from "@/lib/market/live";
 import { api, errorMessage } from "@/lib/client";
+import { subscribeLiveStream } from "@/lib/client/live-stream";
 import { Change, Panel, Price, TokenAvatar } from "@/components/common/format";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -62,6 +63,11 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
       ),
     enabled: detailQuery.isSuccess,
     staleTime: subMinute ? 2_000 : 5_000,
+    // Keep the previous timeframe's candles on screen while the new fetch is
+    // in flight — otherwise every timeframe switch blanks the chart, which
+    // reads as "candles don't load".
+    placeholderData: keepPreviousData,
+    retry: 2,
     // Poll tightly on every timeframe — the forming candle and latest trades
     // keep moving without a page reload.
     refetchInterval: subMinute ? 3_000 : 6_000,
@@ -92,39 +98,33 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
   // this specific token is updated by the ingestion engine.
   useEffect(() => {
     const key = `${chain}:${address}`.toLowerCase();
-    const es = new EventSource("/api/v1/market/live/stream");
-    es.onmessage = (message) => {
-      try {
-        const event = JSON.parse(message.data) as { type: string; token?: LiveToken; trade?: LiveTrade };
-        // Chain-level swap prints arrive ahead of provider polls — prepend
-        // them instantly; the polled feed reconciles duplicates by key.
-        if (event.type === "trade" && event.trade) {
-          const t = event.trade;
-          if (`${t.chain}:${t.tokenAddress}`.toLowerCase() === key) {
-            setLiveTrades((prev) => [t, ...prev.filter((p) => !(p.txHash === t.txHash && p.side === t.side))].slice(0, 50));
-          }
-          return;
+    const unsubscribe = subscribeLiveStream((event) => {
+      // Chain-level swap prints arrive ahead of provider polls — prepend
+      // them instantly; the polled feed reconciles duplicates by key.
+      if (event.type === "trade" && event.trade) {
+        const t = event.trade;
+        if (`${t.chain}:${t.tokenAddress}`.toLowerCase() === key) {
+          setLiveTrades((prev) => [t, ...prev.filter((p) => !(p.txHash === t.txHash && p.side === t.side))].slice(0, 50));
         }
-        if (event.type !== "upsert" || !event.token) return;
-        const t = event.token;
-        if (`${t.chain}:${t.tokenAddress}`.toLowerCase() !== key) return;
-        if (t.priceUsd != null && Number.isFinite(t.priceUsd)) {
-          setLiveTick({ priceUsd: t.priceUsd, at: Date.now() });
-        }
-        const now = Date.now();
-        if (now - lastCandlesRefetch.current > 2_500) {
-          lastCandlesRefetch.current = now;
-          candlesRefetchRef.current?.();
-        }
-        if (now - lastTradesRefetch.current > 1_200) {
-          lastTradesRefetch.current = now;
-          tradesRefetchRef.current?.();
-        }
-      } catch {
-        // ignore malformed frames
+        return;
       }
-    };
-    return () => es.close();
+      if (event.type !== "upsert" || !event.token) return;
+      const t = event.token;
+      if (`${t.chain}:${t.tokenAddress}`.toLowerCase() !== key) return;
+      if (t.priceUsd != null && Number.isFinite(t.priceUsd)) {
+        setLiveTick({ priceUsd: t.priceUsd, at: Date.now() });
+      }
+      const now = Date.now();
+      if (now - lastCandlesRefetch.current > 2_500) {
+        lastCandlesRefetch.current = now;
+        candlesRefetchRef.current?.();
+      }
+      if (now - lastTradesRefetch.current > 1_200) {
+        lastTradesRefetch.current = now;
+        tradesRefetchRef.current?.();
+      }
+    });
+    return unsubscribe;
   }, [chain, address]);
 
   // Reset streamed prints when navigating between tokens.

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { subscribeLiveStream } from "@/lib/client/live-stream";
 import {
   ArrowDown,
   ArrowUp,
@@ -220,44 +221,32 @@ export function TrenchesFeed({ limit = 400 }: { limit?: number }) {
     setProviders(snapshot.data.providers);
   }, [snapshot.data]);
 
-  // SSE live updates.
+  // SSE live updates (one shared EventSource per tab).
   useEffect(() => {
-    const es = new EventSource("/api/v1/market/live/stream");
-    es.onopen = () => setConnected(true);
-    es.onerror = () => setConnected(false);
-    es.onmessage = (message) => {
-      try {
-        const event = JSON.parse(message.data) as {
-          type: string;
-          token?: LiveToken;
-          stats?: { tokens: number; providers: Record<string, string> };
-        };
-        if (event.type === "upsert" && event.token) {
-          setLastEventAt(Date.now());
-          if (pausedRef.current) return;
-          const token = event.token;
-          setTokens((prev) => {
-            const next = new Map(prev);
-            next.set(`${token.chain}:${token.tokenAddress}`, token);
-            if (next.size > 4000) {
-              const entries = [...next.entries()].sort((a, b) => a[1].updatedAt.localeCompare(b[1].updatedAt));
-              for (const [key] of entries.slice(0, next.size - 4000)) next.delete(key);
-            }
-            return next;
-          });
-        } else if (event.type === "stats" && event.stats) {
-          setProviders((prev) =>
-            prev.map((p) => ({
-              ...p,
-              status: event.stats!.providers[p.name.toLowerCase()]?.split(":")[0] ?? p.status,
-            })),
-          );
-        }
-      } catch {
-        // ignore malformed frames
+    const unsubscribe = subscribeLiveStream((event) => {
+      if (event.type === "upsert" && event.token) {
+        setLastEventAt(Date.now());
+        if (pausedRef.current) return;
+        const token = event.token;
+        setTokens((prev) => {
+          const next = new Map(prev);
+          next.set(`${token.chain}:${token.tokenAddress}`, token);
+          if (next.size > 4000) {
+            const entries = [...next.entries()].sort((a, b) => a[1].updatedAt.localeCompare(b[1].updatedAt));
+            for (const [key] of entries.slice(0, next.size - 4000)) next.delete(key);
+          }
+          return next;
+        });
+      } else if (event.type === "stats" && event.stats) {
+        setProviders((prev) =>
+          prev.map((p) => ({
+            ...p,
+            status: event.stats!.providers[p.name.toLowerCase()]?.split(":")[0] ?? p.status,
+          })),
+        );
       }
-    };
-    return () => es.close();
+    }, setConnected);
+    return unsubscribe;
   }, []);
 
   // 1s ticker for ages and "last event" display. Starts at 0 so the server

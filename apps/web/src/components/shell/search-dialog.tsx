@@ -16,6 +16,15 @@ interface SearchResponse {
   query: string;
 }
 
+/** Stub tokens carry no metadata yet — show the mint, never "?". */
+function liveLabel(token: LiveToken): { symbol: string; name: string } {
+  const raw = token.symbol.trim();
+  const symbol = !raw || raw === "?" ? shortAddress(token.tokenAddress, 4, 4) : raw;
+  const name = token.name.trim();
+  const looksLikeAddress = name.length <= 12 && /^[a-zA-Z0-9]+$/.test(name) && name === token.tokenAddress.slice(0, name.length);
+  return { symbol, name: !name || name === "?" || looksLikeAddress ? "Unnamed token" : name };
+}
+
 export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const router = useRouter();
   const [query, setQuery] = useState("");
@@ -137,17 +146,18 @@ export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               <CommandGroup heading="Just discovered">
                 {live.map((token) => {
                   const chain = getChain(token.chain);
+                  const { symbol, name } = liveLabel(token);
                   return (
                     <CommandItem
                       key={`live:${token.chain}:${token.tokenAddress}`}
-                      value={`${token.symbol} ${token.name} ${token.tokenAddress} live ${token.chain}`}
+                      value={`${symbol} ${name} ${token.tokenAddress} live ${token.chain}`}
                       onSelect={() => go(token.chain, token.tokenAddress)}
                       className="gap-2.5 py-2"
                     >
-                      <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} address={token.tokenAddress} chain={token.chain} size={26} />
+                      <TokenAvatar symbol={symbol} imageUrl={token.imageUrl} address={token.tokenAddress} chain={token.chain} size={26} />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="truncate text-[13px] font-medium">{token.symbol}</span>
+                          <span className="truncate text-[13px] font-medium">{symbol}</span>
                           <span className="rounded border border-line px-1 text-[9px] uppercase text-ink-3">
                             {chain?.shortName ?? token.chain}
                           </span>
@@ -156,7 +166,7 @@ export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                           </span>
                         </div>
                         <div className="truncate text-[11px] text-ink-3">
-                          {token.name} · {shortAddress(token.tokenAddress, 4, 4)}
+                          {name} · {shortAddress(token.tokenAddress, 4, 4)}
                         </div>
                       </div>
                       <div className="text-right">

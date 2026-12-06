@@ -37,8 +37,24 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
     pool = detail?.primaryPool?.poolAddress ?? null;
   }
   if (!pool && !isSubMinute(timeframe) && !preferBirdeye) {
-    noteCandles(timeframe, 0);
-    return json({ candles: [], timeframe, pool: null, reason: "No pool exists for this token yet." }, meta);
+    // No indexed pool yet — the live trade buffer may still hold real swap
+    // prints for this mint (fresh launches before providers catch up).
+    const seconds = timeframeSeconds(timeframe);
+    const liveCandles = seconds != null
+      ? await tradeCandles(chain, address, null, seconds, `${timeframe}:live:${address}`)
+      : [];
+    noteCandles(timeframe, liveCandles.length);
+    return json(
+      {
+        candles: liveCandles,
+        timeframe,
+        pool: null,
+        count: liveCandles.length,
+        reason: liveCandles.length === 0 ? "No pool exists for this token yet." : "Aggregated from live on-chain swaps.",
+        source: liveCandles.length > 0 ? "Live trade aggregation" : null,
+      },
+      meta,
+    );
   }
 
   if (preferBirdeye) {
@@ -92,8 +108,24 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
     pool = detail?.primaryPool?.poolAddress ?? null;
   }
   if (!pool) {
-    noteCandles(timeframe, 0);
-    return json({ candles: [], timeframe, pool: null, reason: "No pool exists for this token yet." }, meta);
+    // Last resort before the empty state: aggregate whatever real trades the
+    // indexer has buffered for this mint, even without a resolved pool.
+    const seconds = timeframeSeconds(timeframe);
+    const liveCandles = seconds != null
+      ? await tradeCandles(chain, address, null, seconds, `${timeframe}:live:${address}`)
+      : [];
+    noteCandles(timeframe, liveCandles.length);
+    return json(
+      {
+        candles: liveCandles,
+        timeframe,
+        pool: null,
+        count: liveCandles.length,
+        reason: liveCandles.length === 0 ? "No pool exists for this token yet." : "Aggregated from live on-chain swaps.",
+        source: liveCandles.length > 0 ? "Live trade aggregation" : null,
+      },
+      meta,
+    );
   }
 
   let candles = await getCandles(chain, pool, timeframe);

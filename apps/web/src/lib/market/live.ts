@@ -1,4 +1,4 @@
-import { CHAINS } from "@clouds/core";
+import { CHAINS, shortAddress } from "@clouds/core";
 import { birdeyeConfigured, birdeyeTokenOverview, birdeyeTrending, connectBirdeyeWs, type BirdeyeWsEvent } from "@/lib/birdeye";
 import { startSolanaIndexer } from "@/lib/indexer/solana";
 import { startRemoteSolanaIndexer } from "@/lib/market/remote-solana";
@@ -8,7 +8,7 @@ import { dexDiscoveryPools, dexPairsForToken, dexTokenImages } from "@/lib/marke
 import { geckoPools } from "@/lib/market/gecko";
 import { displayMarketCap } from "@/lib/market/plausible";
 import type { IntervalStats, DiscoveryInterval } from "@/lib/market/intervals";
-import type { MarketPool } from "@/lib/market/types";
+import type { MarketPool, MarketToken, TokenDetail } from "@/lib/market/types";
 
 /**
  * Live market ingestion engine.
@@ -306,27 +306,63 @@ export function recordLiveTrade(trade: LiveTrade): LiveTrade | null {
   // Keep the aggregate token state roughly in sync with observed flow.
   const existing = store.get(key);
   if (existing) {
+    // Every observed swap counts toward each trailing window the provider
+    // reports. Provider polls overwrite these windows with authoritative
+    // values; between polls the counters reflect real on-chain activity.
+    const inc = (window: { buys: number; sells: number }) => ({
+      buys: window.buys + (trade.side === "buy" ? 1 : 0),
+      sells: window.sells + (trade.side === "sell" ? 1 : 0),
+    });
     const txns = {
-      ...existing.txns,
-      m5: {
-        buys: existing.txns.m5.buys + (trade.side === "buy" ? 1 : 0),
-        sells: existing.txns.m5.sells + (trade.side === "sell" ? 1 : 0),
-      },
+      m5: inc(existing.txns.m5),
+      h1: inc(existing.txns.h1),
+      h24: inc(existing.txns.h24),
     };
+    const vol = trade.volumeUsd;
+    const volume = vol != null && Number.isFinite(vol)
+      ? {
+          m5: (existing.volume.m5 ?? 0) + vol,
+          h1: (existing.volume.h1 ?? 0) + vol,
+          h6: (existing.volume.h6 ?? 0) + vol,
+          h24: (existing.volume.h24 ?? 0) + vol,
+        }
+      : existing.volume;
+    // Market cap and FDV move with price. The supply is implied by the last
+    // provider snapshot (marketCap / price); applying the observed on-chain
+    // price keeps the value real without inventing a supply.
+    const nextPrice = trade.priceUsd ?? existing.priceUsd;
+    const impliedSupply =
+      existing.marketCapUsd != null && existing.priceUsd != null && existing.priceUsd > 0
+        ? existing.marketCapUsd / existing.priceUsd
+        : null;
+    const impliedFdvSupply =
+      existing.fdvUsd != null && existing.priceUsd != null && existing.priceUsd > 0
+        ? existing.fdvUsd / existing.priceUsd
+        : null;
+    const marketCapUsd =
+      impliedSupply != null && nextPrice != null ? impliedSupply * nextPrice : undefined;
+    const fdvUsd =
+      impliedFdvSupply != null && nextPrice != null ? impliedFdvSupply * nextPrice : undefined;
     enqueue(merge(existing, {
       chain: trade.chain,
       tokenAddress: trade.tokenAddress,
       priceUsd: trade.priceUsd ?? existing.priceUsd ?? undefined,
+      marketCapUsd,
+      fdvUsd,
       poolAddress: trade.poolAddress ?? undefined,
+      volume,
       txns,
       source: "chain",
     }));
   } else {
     // Unknown token — seed a stub so it appears in feeds and gets enriched.
+    // Carry the observed print's price/size so the row ticks immediately
+    // instead of waiting for the provider enrichment round-trip.
     enqueue(merge(undefined, {
       chain: trade.chain,
       tokenAddress: trade.tokenAddress,
       poolAddress: trade.poolAddress ?? undefined,
+      priceUsd: trade.priceUsd ?? undefined,
       source: "chain",
     }));
   }
@@ -335,6 +371,33 @@ export function recordLiveTrade(trade: LiveTrade): LiveTrade | null {
   counters.tradesEmitted += 1;
   scheduleFlush();
   return trade;
+}
+
+/**
+ * Seed a token/pool discovered by a chain-level indexer before provider
+ * metadata exists. The row is immediately visible in the discovery feeds with
+ * the real on-chain creation time and pool address; `enrichAndStore` fills in
+ * name, symbol, artwork, liquidity, and provider stats asynchronously.
+ */
+export function recordLiveDiscovery(input: {
+  chain: string;
+  tokenAddress: string;
+  poolAddress: string | null;
+  createdAt: string | null;
+  source: string;
+}): void {
+  if (!input.tokenAddress) return;
+  const key = keyOf(input.chain, input.tokenAddress);
+  const existing = store.get(key);
+  enqueue(merge(existing, {
+    chain: input.chain,
+    tokenAddress: input.tokenAddress,
+    poolAddress: input.poolAddress ?? undefined,
+    createdAt: input.createdAt ?? undefined,
+    source: input.source,
+  }));
+  counters.chainEvents += 1;
+  counters.lastChainEventAt = new Date().toISOString();
 }
 
 const INTERVAL_WINDOWS: { id: DiscoveryInterval; ms: number }[] = [
@@ -379,6 +442,68 @@ export function liveIntervalStats(chain: string, tokenAddress: string): Interval
     };
   }
   return out;
+}
+
+/**
+ * Minimal TokenDetail synthesized from the live ingestion store for tokens
+ * the indexer observed on-chain but providers have not indexed yet. Without
+ * this fallback the token route 404s and the terminal (chart included) never
+ * renders for fresh launches. Returns null when the token is unknown so the
+ * caller keeps its normal 404 behavior.
+ */
+export function liveTokenDetail(chain: string, address: string): TokenDetail | null {
+  const token = store.get(keyOf(chain, address));
+  if (!token) return null;
+  const symbol = token.symbol && token.symbol !== "?" ? token.symbol : shortAddress(token.tokenAddress, 4, 4);
+  const name = token.name && token.name !== "?" && token.name !== token.tokenAddress.slice(0, token.name.length)
+    ? token.name
+    : "Unnamed token";
+  const marketToken: MarketToken = {
+    chain,
+    address: token.tokenAddress,
+    name,
+    symbol,
+    decimals: null,
+    imageUrl: token.imageUrl,
+    priceUsd: token.priceUsd,
+    fdvUsd: token.fdvUsd,
+    marketCapUsd: token.marketCapUsd,
+    liquidityUsd: token.liquidityUsd,
+    volume24hUsd: token.volume.h24,
+    totalSupply: null,
+    coingeckoId: null,
+  };
+  const pool: MarketPool | null = token.poolAddress
+    ? {
+        chain,
+        poolAddress: token.poolAddress,
+        name: `${symbol} pool`,
+        dex: token.dex ?? "onchain",
+        baseToken: { address: token.tokenAddress, name, symbol },
+        quoteToken: { address: "", name: "Quote asset", symbol: "QUOTE" },
+        priceUsd: token.priceUsd,
+        priceQuote: null,
+        liquidityUsd: token.liquidityUsd,
+        fdvUsd: token.fdvUsd,
+        marketCapUsd: token.marketCapUsd,
+        createdAt: token.createdAt,
+        volume: token.volume,
+        change: token.change,
+        txns: token.txns,
+        source: "dexscreener",
+        imageUrl: token.imageUrl,
+      }
+    : null;
+  return {
+    token: marketToken,
+    pools: pool ? [pool] : [],
+    primaryPool: pool,
+    pairs: pool ? [pool] : [],
+    socials: [],
+    websites: [],
+    description: null,
+    source: "Live chain feed",
+  };
 }
 
 /** Recent buffered trades for a token (newest first) — REST backstop for SSE. */
@@ -444,6 +569,7 @@ export function liveStats() {
   return {
     tokens: store.size,
     trades: [...tradeBuffer.values()].reduce((sum, list) => sum + list.length, 0),
+    listeners: listeners.size,
     counters: { ...counters },
     providers: Object.fromEntries([...providers.values()].map((p) => [p.name.toLowerCase(), `${p.status}${p.detail ? `:${p.detail}` : ""}`])),
   };
@@ -533,11 +659,29 @@ function extractAddress(raw: Record<string, unknown>): string | null {
   return null;
 }
 
+/** In-flight and recent enrichment attempts — one lookup per token at a time. */
+const enrichInflight = new Map<string, Promise<void>>();
+const enrichLastTry = new Map<string, number>();
+const ENRICH_COOLDOWN_MS = 10_000;
+
 export async function enrichAndStore(chain: string, address: string, source: string, hint?: Partial<LiveToken>) {
   if (!address || address.length < 20) return;
   const key = keyOf(chain, address);
   const existing = store.get(key);
   if (existing && existing.priceUsd != null && Date.now() - new Date(existing.updatedAt).getTime() < 20_000) return;
+  // A burst of trades/discovery events for the same token must not fan out
+  // into parallel provider lookups — dedupe in-flight work and cool down
+  // retries for tokens providers have not priced yet.
+  const inflight = enrichInflight.get(key);
+  if (inflight) return inflight;
+  const lastTry = enrichLastTry.get(key) ?? 0;
+  if (Date.now() - lastTry < ENRICH_COOLDOWN_MS) return;
+  enrichLastTry.set(key, Date.now());
+  if (enrichLastTry.size > 5_000) {
+    const cutoff = Date.now() - ENRICH_COOLDOWN_MS * 10;
+    for (const [k, at] of enrichLastTry) if (at < cutoff) enrichLastTry.delete(k);
+  }
+  const promise = (async () => {
   const [overview, dexPairs] = await Promise.all([
     birdeyeConfigured() ? birdeyeTokenOverview(chain, address) : Promise.resolve(null),
     dexPairsForToken(address).catch(() => []),
@@ -565,6 +709,11 @@ export async function enrichAndStore(chain: string, address: string, source: str
     launchpad: overview?.launchpad ?? existing?.launchpad ?? null,
   };
   enqueue(merge(existing, incoming));
+  })().finally(() => {
+    enrichInflight.delete(key);
+  });
+  enrichInflight.set(key, promise);
+  return promise;
 }
 
 function priceFromRaw(raw: Record<string, unknown>): number | null {
@@ -707,10 +856,23 @@ export function ensureLiveFeed() {
     startRemoteSolanaIndexer({
       active: () => listeners.size > 0,
       onTrade: (trade) => {
-        noteChainEvent();
+        // ingestedAt is the worker's publish timestamp — this measures
+        // Redis publish -> this instance receiving the event.
+        const publishedMs = trade.ingestedAt ? new Date(trade.ingestedAt).getTime() : NaN;
+        noteChainEvent(Number.isFinite(publishedMs) ? Date.now() - publishedMs : undefined);
         recordLiveTrade(trade);
       },
       onToken: (chain, address, source) => void enrichAndStore(chain, address, source),
+      onDiscovery: (event) => {
+        recordLiveDiscovery({
+          chain: event.chain,
+          tokenAddress: event.tokenAddress,
+          poolAddress: event.poolAddress,
+          createdAt: event.at != null ? new Date(event.at).toISOString() : null,
+          source: `helius-worker:${event.type.toLowerCase()}`,
+        });
+        void enrichAndStore("solana", event.tokenAddress, "helius-worker");
+      },
       onStatus: (status, detail) => {
         if (status === "open") setProvider("helius", "open", detail);
         else if (status === "connecting") setProvider("helius", "connecting", detail);
@@ -725,6 +887,16 @@ export function ensureLiveFeed() {
         recordLiveTrade(trade);
       },
       onToken: (chain, address, source) => void enrichAndStore(chain, address, source),
+      onDiscovery: (event) => {
+        recordLiveDiscovery({
+          chain: event.chain,
+          tokenAddress: event.tokenAddress,
+          poolAddress: event.poolAddress,
+          createdAt: event.at != null ? new Date(event.at).toISOString() : null,
+          source: `helius:${event.type.toLowerCase()}`,
+        });
+        void enrichAndStore("solana", event.tokenAddress, "helius");
+      },
       onError: () => noteIndexerError(),
       onStatus: (status, detail) => {
         if (status === "open") setProvider("helius", "open");

@@ -266,6 +266,8 @@ export function CandleChart({
   } | null>(null);
   const drawingsRef = useRef<Drawing[]>([]);
   drawingsRef.current = state.drawings;
+  const lastEventPointErrorLog = useRef(0);
+  const lastPointerLog = useRef(0);
 
   /* ---------------- chart lifecycle ---------------- */
 
@@ -501,6 +503,9 @@ export function CandleChart({
   }, [state, storageKey, drawingsReady]);
 
   const commit = useCallback((next: Drawing[]) => {
+    if (process.env.NODE_ENV !== "production") {
+      console.debug("[candle-chart] commit", { count: next.length, last: next[next.length - 1] ?? null });
+    }
     historyRef.current.past.push(drawingsRef.current);
     if (historyRef.current.past.length > 100) historyRef.current.past.shift();
     historyRef.current.future = [];
@@ -826,7 +831,7 @@ export function CandleChart({
 
   /* ---------------- pointer interaction ---------------- */
 
-  const eventPoint = useCallback((event: React.PointerEvent): { point: ChartPoint; px: number; py: number } | null => {
+  const resolveEventPoint = useCallback((event: React.PointerEvent): { point: ChartPoint; px: number; py: number } | null => {
     const chart = chartRef.current;
     const s = series();
     if (!chart || !s) return null;
@@ -872,6 +877,33 @@ export function CandleChart({
         time = candles[Math.min(Math.max(idx, 0), candles.length - 1)]?.time ?? null;
       }
     }
+    if (time == null || !Number.isFinite(time)) {
+      // Last resort: interpolate across the visible range. Covers clicks in
+      // empty regions (sparse data, far right offset) where both coordinate
+      // lookups return null — without this the tool silently does nothing.
+      const range = tsApi.getVisibleRange();
+      if (range?.from != null && range?.to != null) {
+        const from = typeof range.from === "number" ? range.from : Number.NaN;
+        const to = typeof range.to === "number" ? range.to : Number.NaN;
+        if (Number.isFinite(from) && Number.isFinite(to) && to > from) {
+          const interpolated = Math.round(from + ((to - from) * px) / Math.max(1, paneW));
+          // Snap to the nearest real candle — an interpolated timestamp with
+          // no bar behind it cannot be drawn back through timeToCoordinate.
+          const candles = candlesRef.current;
+          if (candles.length > 0) {
+            let best = candles[0].time;
+            let bestDiff = Infinity;
+            for (const c of candles) {
+              const diff = Math.abs(c.time - interpolated);
+              if (diff < bestDiff) { bestDiff = diff; best = c.time; }
+            }
+            time = best;
+          } else {
+            time = interpolated;
+          }
+        }
+      }
+    }
     if (time == null) return null;
 
     // coordinateToPrice returns null for y outside the price-scale band
@@ -888,6 +920,21 @@ export function CandleChart({
     return { point: { time, price }, px, py };
   }, []);
 
+  const eventPoint = useCallback((event: React.PointerEvent): { point: ChartPoint; px: number; py: number } | null => {
+    try {
+      return resolveEventPoint(event);
+    } catch (error) {
+      // A throw here used to kill the click silently — surface it once per
+      // minute so broken coordinate math is diagnosable from the console.
+      const now = Date.now();
+      if (now - lastEventPointErrorLog.current > 60_000) {
+        lastEventPointErrorLog.current = now;
+        console.warn("[candle-chart] eventPoint failed", error);
+      }
+      return null;
+    }
+  }, [resolveEventPoint]);
+
   const hitAt = useCallback((px: number, py: number): Drawing | null => {
     return hitTestPixels(px, py, drawingsRef.current, toX, toY);
   }, [toX, toY]);
@@ -897,10 +944,24 @@ export function CandleChart({
 
   const onPointerDown = useCallback((event: React.PointerEvent) => {
     const hit0 = eventPoint(event);
+    if (tool !== "cursor" && Date.now() - lastPointerLog.current > 2_000) {
+      lastPointerLog.current = Date.now();
+      console.debug("[candle-chart] pointerdown", {
+        tool,
+        resolved: hit0 != null,
+        point: hit0?.point ?? null,
+        candles: candlesRef.current.length,
+      });
+    }
     if (!hit0) return;
     const { point, px, py } = hit0;
     const canvas = overlayRef.current;
-    canvas?.setPointerCapture?.(event.pointerId);
+    try {
+      canvas?.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Pointer capture can throw for synthetic/edge pointerIds — drawing
+      // must not depend on it.
+    }
 
     if (tool === "cursor") return;
 

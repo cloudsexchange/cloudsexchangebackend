@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { subscribeLiveStream } from "@/lib/client/live-stream";
 import type { LiveToken } from "@/lib/market/live";
 
 /**
@@ -15,28 +16,22 @@ export function useLiveTokenMap(): Map<string, LiveToken> {
 
   useEffect(() => {
     mounted.current = true;
-    const es = new EventSource("/api/v1/market/live/stream");
-    es.onmessage = (message) => {
-      try {
-        const event = JSON.parse(message.data) as { type: string; token?: LiveToken };
-        if (event.type !== "upsert" || !event.token) return;
-        const token = event.token;
-        setTokens((prev) => {
-          const next = new Map(prev);
-          next.set(`${token.chain}:${token.tokenAddress.toLowerCase()}`, token);
-          if (next.size > 3000) {
-            const entries = [...next.entries()].sort((a, b) => a[1].updatedAt.localeCompare(b[1].updatedAt));
-            for (const [key] of entries.slice(0, next.size - 3000)) next.delete(key);
-          }
-          return next;
-        });
-      } catch {
-        // ignore malformed frames
-      }
-    };
+    const unsubscribe = subscribeLiveStream((event) => {
+      if (event.type !== "upsert" || !event.token) return;
+      const token = event.token;
+      setTokens((prev) => {
+        const next = new Map(prev);
+        next.set(`${token.chain}:${token.tokenAddress.toLowerCase()}`, token);
+        if (next.size > 3000) {
+          const entries = [...next.entries()].sort((a, b) => a[1].updatedAt.localeCompare(b[1].updatedAt));
+          for (const [key] of entries.slice(0, next.size - 3000)) next.delete(key);
+        }
+        return next;
+      });
+    });
     return () => {
       mounted.current = false;
-      es.close();
+      unsubscribe();
     };
   }, []);
 

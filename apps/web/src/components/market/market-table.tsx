@@ -247,11 +247,11 @@ export function MarketTable({
       <table className="dt min-w-[1080px]">
         <thead>
           <tr>
+            <th>Token</th>
             <SortHeader label="Mkt cap" k="marketCap" className="text-right" />
             <SortHeader label="Liquidity" k="liquidity" className="text-right" />
             <SortHeader label={`Volume ${intervalLabel}`} k="volume" className="text-right" />
             <SortHeader label={`Txns ${intervalLabel}`} k="txns" className="text-right" />
-            <th>Token</th>
             <th className="pr-3 text-right">Action</th>
           </tr>
         </thead>
@@ -284,38 +284,6 @@ export function MarketTable({
             const nativeSymbol = chain?.native.symbol ?? "ETH";
             return (
               <tr key={`${pool.chain}:${pool.poolAddress}`} className="group">
-                <td className="text-right">
-                  <div className="num text-[15px] font-semibold leading-tight text-ink">
-                    <MarketCapValue marketCapUsd={m.marketCapUsd} fdvUsd={pool.fdvUsd} />
-                  </div>
-                  <div className="mt-0.5 flex items-center justify-end gap-1.5 text-[10px] text-ink-3">
-                    <Price value={m.priceUsd} className="text-[10px]" />
-                    <Change value={m.change} digits={1} className="text-[10px]" />
-                  </div>
-                </td>
-                <td className="num text-right text-[13px] text-ink-2">{compact(m.liquidityUsd)}</td>
-                <td className="num text-right text-[13px] text-ink-2">{compact(m.volume)}</td>
-                <td className="num text-right text-[13px] text-ink-2">
-                  {txns ? (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <div className="inline-flex flex-col items-end leading-tight">
-                          <span className="text-[12px] text-ink">{(txns.buys + txns.sells).toLocaleString("en-US")}</span>
-                          <span className="text-[10px]">
-                            <span className="text-up">{txns.buys}</span>
-                            <span className="text-ink-3"> / </span>
-                            <span className="text-down">{txns.sells}</span>
-                          </span>
-                        </div>
-                      </TooltipTrigger>
-                      <TooltipContent side="top">
-                        {txns.buys} buys · {txns.sells} sells in {intervalLabel}
-                      </TooltipContent>
-                    </Tooltip>
-                  ) : (
-                    "—"
-                  )}
-                </td>
                 <td>
                   <div className="flex min-w-0 items-center gap-2.5">
                     <TokenAvatar symbol={pool.baseToken.symbol} imageUrl={pool.imageUrl} address={pool.baseToken.address} chain={pool.chain} size={36} />
@@ -367,6 +335,38 @@ export function MarketTable({
                       />
                     </div>
                   </div>
+                </td>
+                <td className="text-right">
+                  <div className="num text-[15px] font-semibold leading-tight text-ink">
+                    <MarketCapValue marketCapUsd={m.marketCapUsd} fdvUsd={pool.fdvUsd} />
+                  </div>
+                  <div className="mt-0.5 flex items-center justify-end gap-1.5 text-[10px] text-ink-3">
+                    <Price value={m.priceUsd} className="text-[10px]" />
+                    <Change value={m.change} digits={1} className="text-[10px]" />
+                  </div>
+                </td>
+                <td className="num text-right text-[13px] text-ink-2">{compact(m.liquidityUsd)}</td>
+                <td className="num text-right text-[13px] text-ink-2">{compact(m.volume)}</td>
+                <td className="num text-right text-[13px] text-ink-2">
+                  {txns ? (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <div className="inline-flex flex-col items-end leading-tight">
+                          <span className="text-[12px] text-ink">{(txns.buys + txns.sells).toLocaleString("en-US")}</span>
+                          <span className="text-[10px]">
+                            <span className="text-up">{txns.buys}</span>
+                            <span className="text-ink-3"> / </span>
+                            <span className="text-down">{txns.sells}</span>
+                          </span>
+                        </div>
+                      </TooltipTrigger>
+                      <TooltipContent side="top">
+                        {txns.buys} buys · {txns.sells} sells in {intervalLabel}
+                      </TooltipContent>
+                    </Tooltip>
+                  ) : (
+                    "—"
+                  )}
                 </td>
                 <td className="pr-3 text-right">
                   <div className="flex items-center justify-end gap-1">

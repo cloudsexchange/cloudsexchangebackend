@@ -1,8 +1,20 @@
 import { withApi } from "@/lib/api";
-import { ensureLiveFeed, liveStats, subscribeLive, type LiveEvent } from "@/lib/market/live";
+import {
+  ensureLiveFeed,
+  liveIntervalStats,
+  liveSnapshot,
+  liveStats,
+  subscribeLive,
+  type LiveEvent,
+} from "@/lib/market/live";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
+// Vercel kills functions at the plan maxDuration; without this the SSE stream
+// dies early and clients only see bursts around reconnects. 60s is the Hobby
+// ceiling and valid on every plan — EventSource auto-reconnects and the route
+// resends a full snapshot on each (re)connect.
+export const maxDuration = 60;
 
 /**
  * Server-Sent Events stream of normalized market events.
@@ -27,6 +39,16 @@ export const GET = withApi(async (_req, meta) => {
       };
 
       send({ type: "stats", stats: liveStats() } satisfies LiveEvent);
+
+      // Resync backstop: every (re)connect receives the current snapshot, so a
+      // browser that was backgrounded or lost the stream catches up without a
+      // manual refresh. Subsequent updates arrive through the live subscription.
+      for (const token of liveSnapshot("all", 300)) {
+        send({
+          type: "upsert",
+          token: { ...token, intervals: liveIntervalStats(token.chain, token.tokenAddress) },
+        } satisfies LiveEvent);
+      }
 
       unsubscribe = subscribeLive((events) => {
         for (const event of events.slice(0, 250)) send(event);

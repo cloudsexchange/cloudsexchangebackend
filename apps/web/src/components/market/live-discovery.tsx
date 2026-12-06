@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Radio, Zap } from "lucide-react";
-import { getChain } from "@clouds/core";
+import { getChain, shortAddress } from "@clouds/core";
 import { api } from "@/lib/client";
+import { subscribeLiveStream } from "@/lib/client/live-stream";
 import type { LiveToken } from "@/lib/market/live";
 import {
   liveChange,
@@ -74,6 +75,15 @@ function sortValue(t: LiveToken, key: SortKey, interval: DiscoveryInterval): num
   }
 }
 
+/** Stub tokens discovered on-chain carry no metadata yet — never render "?". */
+function tokenLabel(token: LiveToken): { symbol: string; name: string } {
+  const raw = token.symbol.trim();
+  const symbol = !raw || raw === "?" ? shortAddress(token.tokenAddress, 4, 4) : raw;
+  const name = token.name.trim();
+  const looksLikeAddress = name.length <= 12 && /^[a-zA-Z0-9]+$/.test(name) && name === token.tokenAddress.slice(0, name.length);
+  return { symbol, name: !name || name === "?" || looksLikeAddress ? "Unnamed token" : name };
+}
+
 function trendDirection(points: number[] | undefined): boolean | null {
   if (!points || points.length < 2) return null;
   return points[points.length - 1] >= points[0];
@@ -81,6 +91,7 @@ function trendDirection(points: number[] | undefined): boolean | null {
 
 function TokenRow({ token, index, now, interval }: { token: LiveToken; index: number; now: number; interval: DiscoveryInterval }) {
   const chain = getChain(token.chain);
+  const { symbol, name } = tokenLabel(token);
   const isNew = now > 0 && token.discoveredAt != null && now - new Date(token.discoveredAt).getTime() < 20_000;
   const txns = liveTxns(token, interval);
   return (
@@ -88,14 +99,14 @@ function TokenRow({ token, index, now, interval }: { token: LiveToken; index: nu
       <td className="num pl-3 text-[12px] text-ink-3">{index + 1}</td>
       <td>
         <div className="flex min-w-0 items-center gap-2.5">
-          <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} address={token.tokenAddress} chain={token.chain} size={32} />
+          <TokenAvatar symbol={symbol} imageUrl={token.imageUrl} address={token.tokenAddress} chain={token.chain} size={32} />
           <div className="min-w-0">
             <Link href={`/trade/${token.chain}/${token.tokenAddress}`} className="flex items-center gap-1.5 font-medium text-ink hover:text-brand-bright">
-              <span className="max-w-[110px] truncate">{token.symbol}</span>
+              <span className="max-w-[110px] truncate">{symbol}</span>
               {token.boosted ? <span className="rounded bg-brand/15 px-1 text-[9px] font-medium uppercase text-brand-bright">boost</span> : null}
             </Link>
             <div className="flex items-center gap-1.5">
-              <span className="max-w-[130px] truncate text-[11px] text-ink-3">{token.name}</span>
+              <span className="max-w-[130px] truncate text-[11px] text-ink-3">{name}</span>
               <span className="rounded border border-line px-1 text-[9px] uppercase leading-4 text-ink-3">{chain?.shortName ?? token.chain}</span>
               {token.dex ? <span className="max-w-[70px] truncate text-[9px] text-ink-3">{token.dex}</span> : null}
             </div>
@@ -219,9 +230,7 @@ export function LiveDiscovery({ view, limit = 200 }: { view: LiveView; limit?: n
   const [interval, setInterval] = useDiscoveryInterval();
   const [filters, setFilters] = useDiscoveryFilters();
   const watchlistKeys = useWatchlistKeys();
-  const esRef = useRef<EventSource | null>(null);
   const [now, setNow] = useState(0);
-
   // 1s ticker keeps age labels and "fresh" windows live without refetching.
   // Starts at 0 so the server and hydration renders match exactly.
   useEffect(() => {
@@ -244,35 +253,26 @@ export function LiveDiscovery({ view, limit = 200 }: { view: LiveView; limit?: n
     setProviders(snapshot.data.providers);
   }, [snapshot.data]);
 
-  // SSE live updates.
+  // SSE live updates (one shared EventSource per tab).
   useEffect(() => {
-    const es = new EventSource("/api/v1/market/live/stream");
-    esRef.current = es;
-    es.onopen = () => setConnected(true);
-    es.onerror = () => setConnected(false);
-    es.onmessage = (message) => {
-      try {
-        const event = JSON.parse(message.data) as { type: string; token?: LiveToken; stats?: { tokens: number; providers: Record<string, string> } };
-        if (event.type === "upsert" && event.token) {
-          const token = event.token;
-          setTokens((prev) => {
-            const next = new Map(prev);
-            next.set(`${token.chain}:${token.tokenAddress}`, token);
-            // Bound client memory.
-            if (next.size > 3000) {
-              const entries = [...next.entries()].sort((a, b) => a[1].updatedAt.localeCompare(b[1].updatedAt));
-              for (const [key] of entries.slice(0, next.size - 3000)) next.delete(key);
-            }
-            return next;
-          });
-        } else if (event.type === "stats" && event.stats) {
-          setProviders((prev) => prev.map((p) => ({ ...p, status: event.stats!.providers[p.name.toLowerCase()]?.split(":")[0] ?? p.status })));
-        }
-      } catch {
-        // ignore malformed frames
+    const unsubscribe = subscribeLiveStream((event) => {
+      if (event.type === "upsert" && event.token) {
+        const token = event.token;
+        setTokens((prev) => {
+          const next = new Map(prev);
+          next.set(`${token.chain}:${token.tokenAddress}`, token);
+          // Bound client memory.
+          if (next.size > 3000) {
+            const entries = [...next.entries()].sort((a, b) => a[1].updatedAt.localeCompare(b[1].updatedAt));
+            for (const [key] of entries.slice(0, next.size - 3000)) next.delete(key);
+          }
+          return next;
+        });
+      } else if (event.type === "stats" && event.stats) {
+        setProviders((prev) => prev.map((p) => ({ ...p, status: event.stats!.providers[p.name.toLowerCase()]?.split(":")[0] ?? p.status })));
       }
-    };
-    return () => { es.close(); esRef.current = null; };
+    }, setConnected);
+    return unsubscribe;
   }, []);
 
   const chains = useMemo(() => {

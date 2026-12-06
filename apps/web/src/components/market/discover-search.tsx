@@ -28,6 +28,15 @@ const compact = (value: number | null | undefined) => {
   return `$${value.toFixed(0)}`;
 };
 
+/** Stub tokens carry no metadata yet — show the mint, never "?". */
+function liveLabel(token: LiveToken): { symbol: string; name: string } {
+  const raw = token.symbol.trim();
+  const symbol = !raw || raw === "?" ? shortAddress(token.tokenAddress, 4, 4) : raw;
+  const name = token.name.trim();
+  const looksLikeAddress = name.length <= 12 && /^[a-zA-Z0-9]+$/.test(name) && name === token.tokenAddress.slice(0, name.length);
+  return { symbol, name: !name || name === "?" || looksLikeAddress ? "Unnamed token" : name };
+}
+
 export function DiscoverSearch() {
   const router = useRouter();
   const [query, setQuery] = useState("");
@@ -163,23 +172,24 @@ export function DiscoverSearch() {
               <ul className="divide-y divide-line">
                 {live.map((token) => {
                   const chain = getChain(token.chain);
+                  const { symbol, name } = liveLabel(token);
                   return (
                     <li key={`live:${token.chain}:${token.tokenAddress}`}>
                       <button
                         onClick={() => openToken(token.chain, token.tokenAddress)}
                         className="flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-hover/60"
                       >
-                        <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} address={token.tokenAddress} chain={token.chain} size={28} />
+                        <TokenAvatar symbol={symbol} imageUrl={token.imageUrl} address={token.tokenAddress} chain={token.chain} size={28} />
                         <span className="min-w-0 flex-1">
                           <span className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
-                            <span className="truncate">{token.symbol}</span>
+                            <span className="truncate">{symbol}</span>
                             <span className={cn("rounded border border-line px-1 text-[9px] uppercase text-ink-3")}>
                               {chain?.shortName ?? token.chain}
                             </span>
                             <span className="rounded bg-brand/15 px-1 text-[9px] font-medium uppercase text-brand-bright">live</span>
                           </span>
                           <span className="block truncate text-[11px] text-ink-3">
-                            {token.name} · {shortAddress(token.tokenAddress, 5, 5)}
+                            {name} · {shortAddress(token.tokenAddress, 5, 5)}
                           </span>
                         </span>
                         <span className="hidden text-right sm:block">

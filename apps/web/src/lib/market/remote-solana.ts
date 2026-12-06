@@ -8,6 +8,12 @@ import type { LiveTrade } from "./live";
  * its public REST endpoint, which Vercel can reach without Railway private
  * networking. This adapter polls only while a live SSE subscriber exists, so a
  * quiet app does not spend Redis commands.
+ *
+ * Two keys are read:
+ *  - `clouds:solana:events` (v2) — every decoded event (BUY/SELL, NEW_TOKEN,
+ *    NEW_POOL, NEW_PAIR, INITIAL_LIQUIDITY, PRICE_UPDATE, LIQUIDITY_UPDATE).
+ *  - `clouds:solana:trades` (v1) — swap-only projection, kept as a fallback
+ *    for workers deployed before the events key existed.
  */
 
 export interface WorkerHealth {
@@ -25,6 +31,8 @@ export interface WorkerHealth {
   solPriceUsd?: number | null;
   solPriceUpdatedAt?: string | null;
   counters?: Record<string, number>;
+  queue?: Record<string, number>;
+  latency?: Record<string, number | null>;
   lastEventAt?: string | null;
   lastTradeAt?: string | null;
   lastSignature?: string | null;
@@ -32,6 +40,7 @@ export interface WorkerHealth {
   redis?: string;
   mode?: string;
   tradesKey?: string | null;
+  eventsKey?: string | null;
   heartbeatAt?: string;
 }
 
@@ -46,6 +55,14 @@ export interface WorkerHealthReport {
 export interface RemoteSolanaHandlers {
   onTrade: (trade: LiveTrade) => void;
   onToken: (chain: string, address: string, source: string) => void;
+  /** A NEW_TOKEN / NEW_POOL / NEW_PAIR event decoded by the worker. */
+  onDiscovery?: (event: {
+    chain: string;
+    tokenAddress: string;
+    poolAddress: string | null;
+    type: string;
+    at: number | null;
+  }) => void;
   onStatus?: (status: "connecting" | "open" | "error" | "closed", detail?: string) => void;
   /** Return false to skip polling (for example when no SSE listener is open). */
   active: () => boolean;
@@ -56,7 +73,29 @@ export interface RemoteSolanaHandle {
   stop: () => void;
 }
 
-interface WorkerRecord {
+interface WorkerEventRecord {
+  v?: number;
+  workerId?: string;
+  publishedAt?: string;
+  receivedAt?: string | null;
+  event?: {
+    type?: string;
+    category?: string;
+    signature?: string;
+    tokenMint?: string | null;
+    poolAddress?: string | null;
+    side?: string | null;
+    priceUsd?: number | null;
+    volumeUsd?: number | null;
+    baseAmount?: number | null;
+    quoteAmount?: number | null;
+    wallet?: string | null;
+    blockTime?: number | null;
+    programLabel?: string | null;
+  };
+}
+
+interface WorkerTradeRecord {
   v?: number;
   workerId?: string;
   publishedAt?: string;
@@ -76,10 +115,15 @@ interface WorkerRecord {
   };
 }
 
+type ParsedRecord =
+  | { kind: "trade"; id: string; trade: LiveTrade }
+  | { kind: "discovery"; id: string; tokenMint: string; poolAddress: string | null; type: string; at: number | null };
+
 const DEFAULT_TRADES_KEY = "clouds:solana:trades";
+const DEFAULT_EVENTS_KEY = "clouds:solana:events";
 const DEFAULT_HEALTH_KEY = "clouds:worker:solana:health";
-const MAX_SEEN = 10_000;
-const MAX_TRADE_AGE_MS = 15 * 60_000;
+const MAX_SEEN = 20_000;
+const MAX_EVENT_AGE_MS = 15 * 60_000;
 const TOKEN_HINT_INTERVAL_MS = 30_000;
 
 function redisConfig(): { url: string; token: string } | null {
@@ -92,6 +136,10 @@ function tradesKey(): string {
   return process.env.SOLANA_INDEXER_TRADES_KEY?.trim() || DEFAULT_TRADES_KEY;
 }
 
+function eventsKey(): string {
+  return process.env.SOLANA_INDEXER_EVENTS_KEY?.trim() || DEFAULT_EVENTS_KEY;
+}
+
 function healthKey(): string {
   return process.env.SOLANA_INDEXER_HEALTH_KEY?.trim() || DEFAULT_HEALTH_KEY;
 }
@@ -100,10 +148,10 @@ function finite(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-function parseTrade(raw: string): LiveTrade | null {
-  let record: WorkerRecord;
+function parseTradeRecord(raw: string): ParsedRecord | null {
+  let record: WorkerTradeRecord;
   try {
-    record = JSON.parse(raw) as WorkerRecord;
+    record = JSON.parse(raw) as WorkerTradeRecord;
   } catch {
     return null;
   }
@@ -115,7 +163,7 @@ function parseTrade(raw: string): LiveTrade | null {
   if (typeof t.timestamp !== "string") return null;
   const timestampMs = new Date(t.timestamp).getTime();
   if (!Number.isFinite(timestampMs)) return null;
-  return {
+  const trade: LiveTrade = {
     chain: "solana",
     tokenAddress: t.tokenAddress,
     poolAddress: typeof t.poolAddress === "string" ? t.poolAddress : null,
@@ -129,6 +177,64 @@ function parseTrade(raw: string): LiveTrade | null {
     timestamp: t.timestamp,
     ingestedAt: typeof t.ingestedAt === "string" ? t.ingestedAt : new Date().toISOString(),
   };
+  return { kind: "trade", id: `${trade.txHash}:${trade.side}:${trade.tokenAddress}`, trade };
+}
+
+function parseEventRecord(raw: string): ParsedRecord | null {
+  let record: WorkerEventRecord;
+  try {
+    record = JSON.parse(raw) as WorkerEventRecord;
+  } catch {
+    return null;
+  }
+  const e = record.event;
+  if (!e || typeof e.signature !== "string" || e.signature.length < 20) return null;
+  if (typeof e.tokenMint !== "string" || e.tokenMint.length < 20) return null;
+
+  if (e.type === "BUY" || e.type === "SELL") {
+    const side = e.type === "BUY" ? "buy" : "sell";
+    const blockTime = typeof e.blockTime === "number" ? e.blockTime : null;
+    const timestamp = blockTime != null
+      ? new Date(blockTime * 1_000).toISOString()
+      : typeof record.receivedAt === "string"
+        ? record.receivedAt
+        : typeof record.publishedAt === "string"
+          ? record.publishedAt
+          : null;
+    if (!timestamp) return null;
+    const trade: LiveTrade = {
+      chain: "solana",
+      tokenAddress: e.tokenMint,
+      poolAddress: typeof e.poolAddress === "string" ? e.poolAddress : null,
+      txHash: e.signature,
+      side,
+      priceUsd: finite(e.priceUsd),
+      volumeUsd: finite(e.volumeUsd),
+      baseAmount: finite(e.baseAmount),
+      quoteAmount: finite(e.quoteAmount),
+      wallet: typeof e.wallet === "string" ? e.wallet : null,
+      timestamp,
+      ingestedAt: typeof record.publishedAt === "string" ? record.publishedAt : new Date().toISOString(),
+    };
+    return { kind: "trade", id: `${trade.txHash}:${trade.side}:${trade.tokenAddress}`, trade };
+  }
+
+  if (e.type === "NEW_TOKEN" || e.type === "NEW_POOL" || e.type === "NEW_PAIR") {
+    const blockTime = typeof e.blockTime === "number" ? e.blockTime * 1_000 : null;
+    const received = typeof record.receivedAt === "string" ? new Date(record.receivedAt).getTime() : NaN;
+    return {
+      kind: "discovery",
+      id: `${e.signature}:${e.type}:${e.tokenMint}`,
+      tokenMint: e.tokenMint,
+      poolAddress: typeof e.poolAddress === "string" ? e.poolAddress : null,
+      type: e.type,
+      at: blockTime ?? (Number.isFinite(received) ? received : null),
+    };
+  }
+
+  // PRICE_UPDATE / LIQUIDITY_UPDATE / INITIAL_LIQUIDITY are carried on the
+  // same swap or pool-creation transaction and must not double-count trades.
+  return null;
 }
 
 async function readHealth(redis: Redis, key: string): Promise<WorkerHealthReport> {
@@ -168,9 +274,15 @@ export function startRemoteSolanaIndexer(handlers: RemoteSolanaHandlers): Remote
   }
 
   const redis = new Redis({ ...config, automaticDeserialization: false });
-  const key = tradesKey();
+  const eventKey = eventsKey();
+  const tradeKey = tradesKey();
   const health = healthKey();
   const pollMs = Math.max(1_000, Math.min(30_000, Number(process.env.SOLANA_INDEXER_POLL_MS) || 4_000));
+  // Serverless reality: the SSE stream instance has listeners, but REST routes
+  // (/api/v1/market/live, /search) run in sibling instances with none. Poll at
+  // a reduced cadence when idle so those snapshots still see worker events —
+  // skipping entirely would leave search and REST snapshots permanently stale.
+  const idlePollMs = Math.max(pollMs, Math.min(60_000, Number(process.env.SOLANA_INDEXER_IDLE_POLL_MS) || 15_000));
   const seen = new Set<string>();
   const tokenHints = new Map<string, number>();
   let stopped = false;
@@ -178,6 +290,7 @@ export function startRemoteSolanaIndexer(handlers: RemoteSolanaHandlers): Remote
   let healthTimer: ReturnType<typeof setInterval> | null = null;
   let lastStatus = "";
   let lastErrorLog = 0;
+  let readEvents = true;
 
   const status = (next: "connecting" | "open" | "error" | "closed", detail?: string) => {
     const signature = `${next}:${detail ?? ""}`;
@@ -193,32 +306,58 @@ export function startRemoteSolanaIndexer(handlers: RemoteSolanaHandlers): Remote
     if (oldest) seen.delete(oldest);
   };
 
-  async function pollTrades(): Promise<void> {
+  async function pollRecords(): Promise<void> {
     if (stopped) return;
-    if (!handlers.active()) {
-      pollTimer = setTimeout(() => void pollTrades(), pollMs);
-      return;
-    }
+    const active = handlers.active();
     try {
-      const raw = await redis.lrange<string>(key, 0, 199);
-      const records = raw
-        .map(parseTrade)
-        .filter((trade): trade is LiveTrade => trade != null)
-        .reverse();
-      const now = Date.now();
-      for (const trade of records) {
-        const age = now - new Date(trade.timestamp).getTime();
-        if (age > MAX_TRADE_AGE_MS) continue;
-        const id = `${trade.txHash}:${trade.side}:${trade.tokenAddress}`;
-        if (seen.has(id)) continue;
-        remember(id);
-        handlers.onTrade(trade);
+      const rawEvents = readEvents ? await redis.lrange<string>(eventKey, 0, 299) : [];
+      let records = rawEvents
+        .map(parseEventRecord)
+        .filter((record): record is ParsedRecord => record != null);
 
-        const tokenKey = trade.tokenAddress;
-        const lastHint = tokenHints.get(tokenKey) ?? 0;
+      // Older workers only wrote the trades key; fall back without double-reads
+      // once the events key is known to be populated.
+      if (rawEvents.length === 0) {
+        readEvents = false;
+        const rawTrades = await redis.lrange<string>(tradeKey, 0, 199);
+        records = rawTrades
+          .map(parseTradeRecord)
+          .filter((record): record is ParsedRecord => record != null);
+      } else {
+        readEvents = true;
+      }
+
+      const now = Date.now();
+      // Redis list is newest-first; reverse to apply oldest-first.
+      for (const record of records.reverse()) {
+        if (seen.has(record.id)) continue;
+        remember(record.id);
+
+        if (record.kind === "trade") {
+          const age = now - new Date(record.trade.timestamp).getTime();
+          if (age > MAX_EVENT_AGE_MS) continue;
+          handlers.onTrade(record.trade);
+          const tokenKey = record.trade.tokenAddress;
+          const lastHint = tokenHints.get(tokenKey) ?? 0;
+          if (now - lastHint > TOKEN_HINT_INTERVAL_MS) {
+            tokenHints.set(tokenKey, now);
+            handlers.onToken("solana", record.trade.tokenAddress, "helius-worker");
+          }
+          continue;
+        }
+
+        const lastHint = tokenHints.get(record.tokenMint) ?? 0;
+        if (record.at != null && now - record.at > MAX_EVENT_AGE_MS) continue;
+        handlers.onDiscovery?.({
+          chain: "solana",
+          tokenAddress: record.tokenMint,
+          poolAddress: record.poolAddress,
+          type: record.type,
+          at: record.at,
+        });
         if (now - lastHint > TOKEN_HINT_INTERVAL_MS) {
-          tokenHints.set(tokenKey, now);
-          handlers.onToken("solana", trade.tokenAddress, "helius-worker");
+          tokenHints.set(record.tokenMint, now);
+          handlers.onToken("solana", record.tokenMint, `helius-worker:${record.type.toLowerCase()}`);
         }
       }
     } catch (error) {
@@ -227,13 +366,13 @@ export function startRemoteSolanaIndexer(handlers: RemoteSolanaHandlers): Remote
         lastErrorLog = now;
         console.warn(JSON.stringify({
           level: "warn",
-          message: "Failed to read Solana indexer trades from Redis",
+          message: "Failed to read Solana indexer events from Redis",
           detail: error instanceof Error ? error.message : String(error),
         }));
       }
-      status("error", "Redis trade read failed");
+      status("error", "Redis event read failed");
     }
-    if (!stopped) pollTimer = setTimeout(() => void pollTrades(), pollMs);
+    if (!stopped) pollTimer = setTimeout(() => void pollRecords(), active ? pollMs : idlePollMs);
   }
 
   async function pollHealth(): Promise<void> {
@@ -242,7 +381,8 @@ export function startRemoteSolanaIndexer(handlers: RemoteSolanaHandlers): Remote
     if (!report.configured) return;
     if (report.fresh && report.health?.connected) {
       const trades = report.health.counters?.trades ?? 0;
-      status("open", `external worker · ${trades} trades`);
+      const discoveries = report.health.counters?.discoveries ?? 0;
+      status("open", `external worker · ${trades} trades · ${discoveries} discoveries`);
     } else if (report.health) {
       status("error", report.ageMs == null
         ? "external worker heartbeat has no timestamp"
@@ -254,7 +394,7 @@ export function startRemoteSolanaIndexer(handlers: RemoteSolanaHandlers): Remote
 
   status("connecting", "external worker");
   void pollHealth();
-  void pollTrades();
+  void pollRecords();
   healthTimer = setInterval(() => void pollHealth(), 15_000);
 
   return {

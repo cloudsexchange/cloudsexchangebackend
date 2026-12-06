@@ -95,6 +95,43 @@ interface TreasuryResponse {
   }[];
 }
 
+interface IndexerDiagnostics {
+  mode: string;
+  verdict: string;
+  worker: {
+    configured: boolean;
+    fresh: boolean;
+    ageMs: number | null;
+    heartbeatAt: string | null;
+    workerId: string | null;
+    uptimeSec: number | null;
+    connected: boolean;
+    subscriptions: { requested: number; acknowledged: number };
+    counters: Record<string, number>;
+    queue: Record<string, number> | null;
+    latency: Record<string, number | null> | null;
+    solPriceUsd: number | null;
+    lastEventAt: string | null;
+    lastTradeAt: string | null;
+    lastSignature: string | null;
+    lastTokenMint: string | null;
+    queueDrops: number;
+  };
+  distribution: {
+    redisConfigured: boolean;
+    published: number;
+    publishErrors: number;
+    dropped: number;
+    lastEventAgeMs: number | null;
+    lastTradeAgeMs: number | null;
+  };
+  frontend: {
+    listeners: number;
+    counters: { chainEvents: number; tradesEmitted: number; indexerErrors: number; lastChainEventAt: string | null; avgIngestMs: number | null };
+  };
+  stages: Record<string, { state: "ok" | "degraded" | "down" | "unknown"; detail: string; at: string | null }>;
+}
+
 interface ReportRow {
   id: string;
   reporterId: string;
@@ -132,6 +169,13 @@ export function AdminView() {
     queryFn: () => api<TreasuryResponse>("/api/v1/admin/treasury"),
     enabled: isAdmin,
     refetchInterval: 60_000,
+  });
+
+  const indexer = useQuery({
+    queryKey: ["admin-indexer-solana"],
+    queryFn: () => api<IndexerDiagnostics>("/api/v1/admin/indexer/solana"),
+    enabled: isAdmin,
+    refetchInterval: 15_000,
   });
 
   const resolve = async (id: string, status: string) => {
@@ -280,6 +324,69 @@ export function AdminView() {
               ))}
             </div>
           </div>
+        </Panel>
+
+        <Panel title="Solana indexer pipeline" dense>
+          {indexer.isLoading || !indexer.data ? (
+            <div className="px-3 py-4 text-[11px] text-ink-3">Loading worker diagnostics…</div>
+          ) : (
+            <div className="space-y-1.5 px-3 py-2 text-[12px]">
+              <div className="flex items-center justify-between gap-2 pb-1">
+                <span className="text-[10px] uppercase tracking-wide text-ink-3">
+                  {indexer.data.mode} · {indexer.data.worker.workerId ?? "no worker"}
+                </span>
+                <Badge
+                  variant="outline"
+                  className={cn(
+                    "text-[10px]",
+                    indexer.data.verdict === "healthy"
+                      ? "border-up/30 text-up"
+                      : indexer.data.verdict === "not_configured"
+                        ? "text-ink-3"
+                        : "border-warn/40 text-warn",
+                  )}
+                >
+                  {indexer.data.verdict}
+                </Badge>
+              </div>
+              {Object.entries(indexer.data.stages).map(([key, s]) => (
+                <div key={key} className="flex items-start justify-between gap-2 py-0.5 text-[11px]">
+                  <span className="text-ink-3">{key.replace(/_/g, " ")}</span>
+                  <span
+                    className={cn(
+                      "num text-right",
+                      s.state === "ok" ? "text-up" : s.state === "down" ? "text-down" : "text-warn",
+                    )}
+                    title={s.detail}
+                  >
+                    {s.state === "ok" ? "ok" : s.state}
+                  </span>
+                </div>
+              ))}
+              <div className="border-t border-line pt-1.5">
+                <Row label="Subscriptions" value={`${indexer.data.worker.subscriptions.acknowledged}/${indexer.data.worker.subscriptions.requested}`} />
+                <Row label="Trades decoded" value={String(indexer.data.worker.counters.fetchCompleted ?? 0)} />
+                <Row label="Events published" value={String(indexer.data.distribution.published)} />
+                <Row label="Queue drops" value={String(indexer.data.distribution.dropped)} />
+                <Row
+                  label="Publish→receive p50"
+                  value={indexer.data.worker.latency?.receiveToPublishP50 != null ? `${indexer.data.worker.latency.receiveToPublishP50} ms` : "—"}
+                />
+                <Row
+                  label="Block→publish p50"
+                  value={indexer.data.worker.latency?.blockToPublishP50 != null ? `${indexer.data.worker.latency.blockToPublishP50} ms` : "—"}
+                />
+                <Row
+                  label="Uptime"
+                  value={indexer.data.worker.uptimeSec != null ? `${Math.floor(indexer.data.worker.uptimeSec / 60)}m` : "—"}
+                />
+                <Row
+                  label="SOL price"
+                  value={indexer.data.worker.solPriceUsd != null ? `$${indexer.data.worker.solPriceUsd.toFixed(2)}` : "—"}
+                />
+              </div>
+            </div>
+          )}
         </Panel>
 
         <Panel title="Latest audit events" dense>

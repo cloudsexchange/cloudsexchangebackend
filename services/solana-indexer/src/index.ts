@@ -2,18 +2,30 @@
 import { createServer, type Server } from "node:http";
 import { hostname } from "node:os";
 import WebSocket from "ws";
-import { parseHeliusSwap, SOLANA_DEX_PROGRAMS } from "@clouds/core/solana";
+import {
+  decodeSolanaTransaction,
+  SOLANA_SUBSCRIBE_PROGRAMS,
+  SOLANA_WATCH_PROGRAMS,
+  type HeliusTransaction,
+} from "@clouds/core/solana";
 import { ConfigError, readConfig, type WorkerConfig } from "./config";
 import { createLogger } from "./logger";
+import { LatencyTracker } from "./latency";
 import { fetchSolPriceUsd } from "./price";
 import { RedisSink, type HealthSnapshot } from "./redis";
+import { getVersion } from "./rpc";
+import { TransactionQueue, type QueueJob } from "./txqueue";
 
 /**
  * Standalone Solana indexer for Railway.
  *
- * Connects to Helius' enhanced WebSocket, decodes real DEX swaps with the same
- * pure parser the web app uses, publishes them to Upstash Redis (readable from
- * Vercel over the public REST endpoint), and reports health over HTTP + Redis.
+ * Free-tier pipeline:
+ *   logsSubscribe (program logs) -> getTransaction (jsonParsed) -> decode ->
+ *   Upstash Redis (public REST) -> Vercel.
+ *
+ * `transactionSubscribe` is deliberately NOT used: it is a Helius enhanced
+ * WebSocket method that the free plan does not expose. `logsSubscribe` is the
+ * standard Solana method and works on every plan.
  *
  * This process never starts Next.js and never touches Supabase service-role
  * credentials or wallet keys.
@@ -27,33 +39,49 @@ const version = process.env.npm_package_version ?? "0.1.0";
 
 const config = loadConfig();
 const sink = config.redis ? new RedisSink(config.redis.url, config.redis.token) : null;
+const latency = new LatencyTracker();
 
 interface Counters {
-  messages: number;
-  transactions: number;
+  notifications: number;
+  signatures: number;
+  duplicates: number;
+  fetchCompleted: number;
   trades: number;
+  discoveries: number;
+  events: number;
   ignored: number;
   decodeErrors: number;
   published: number;
   publishErrors: number;
   reconnects: number;
+  queueDrops: number;
 }
 
 const counters: Counters = {
-  messages: 0,
-  transactions: 0,
+  notifications: 0,
+  signatures: 0,
+  duplicates: 0,
+  fetchCompleted: 0,
   trades: 0,
+  discoveries: 0,
+  events: 0,
   ignored: 0,
   decodeErrors: 0,
   published: 0,
   publishErrors: 0,
   reconnects: 0,
+  queueDrops: 0,
 };
 
-const MAX_SEEN = 20_000;
+const MAX_SEEN = 50_000;
 const seen = new Set<string>();
-const outbox: string[] = [];
+const outboxEvents: string[] = [];
+const outboxTrades: string[] = [];
 const timers: ReturnType<typeof setInterval>[] = [];
+const requestIdToProgram = new Map<number, string>();
+const subscriptionToProgram = new Map<number, string>();
+/** Launchpad traffic jumps the fetch queue — new-token discovery is the feed. */
+const PROGRAM_KIND_BY_ID = new Map(SOLANA_WATCH_PROGRAMS.map((program) => [program.id, program.kind]));
 
 let ws: WebSocket | null = null;
 let connected = false;
@@ -73,6 +101,15 @@ let pingTimer: ReturnType<typeof setInterval> | null = null;
 let healthServer: Server | null = null;
 let shuttingDown = false;
 let requestId = 0;
+let txQueue: TransactionQueue | null = null;
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "invalid";
+  }
+}
 
 function loadConfig(): WorkerConfig {
   try {
@@ -113,6 +150,8 @@ function snapshot(status: "running" | "stopped" = "running"): HealthSnapshot {
     solPriceUsd,
     solPriceUpdatedAt,
     counters: { ...counters },
+    queue: txQueue ? { ...txQueue.stats() } : undefined,
+    latency: latency.snapshot(),
     lastEventAt,
     lastTradeAt,
     lastSignature,
@@ -120,6 +159,7 @@ function snapshot(status: "running" | "stopped" = "running"): HealthSnapshot {
     redis: sink ? "configured" : "disabled",
     mode: sink ? "distributed" : "local-only",
     tradesKey: sink ? config.tradesKey : null,
+    eventsKey: sink ? config.eventsKey : null,
   };
 }
 
@@ -153,16 +193,14 @@ function connect(): void {
   reconnectAttempt += 1;
   log("info", "connecting to Helius WebSocket", {
     attempt: reconnectAttempt,
-    host: "mainnet.helius-rpc.com",
-    programs: SOLANA_DEX_PROGRAMS.length,
+    host: hostOf(config.heliusWsUrl),
+    method: "logsSubscribe",
+    programs: SOLANA_SUBSCRIBE_PROGRAMS.length,
   });
 
   let socket: WebSocket;
   try {
-    socket = new WebSocket(
-      `wss://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(config.heliusApiKey)}`,
-      { handshakeTimeout: 15_000 },
-    );
+    socket = new WebSocket(config.heliusWsUrl, { handshakeTimeout: 15_000 });
   } catch (error) {
     log("error", "could not construct Helius WebSocket", {
       message: error instanceof Error ? error.message : String(error),
@@ -178,29 +216,29 @@ function connect(): void {
     lastPongAt = Date.now();
     reconnectAttempt = 0;
     subscriptionsAcked = 0;
-    subscriptionsRequested = SOLANA_DEX_PROGRAMS.length;
+    requestIdToProgram.clear();
+    subscriptionToProgram.clear();
+    subscriptionsRequested = SOLANA_SUBSCRIBE_PROGRAMS.length;
     log("info", "Helius WebSocket open", {
       subscriptions: subscriptionsRequested,
-      programs: SOLANA_DEX_PROGRAMS.map((program) => program.label),
+      programs: SOLANA_SUBSCRIBE_PROGRAMS.map((program) => program.label),
     });
 
-    for (const program of SOLANA_DEX_PROGRAMS) {
+    for (const program of SOLANA_SUBSCRIBE_PROGRAMS) {
       requestId += 1;
+      requestIdToProgram.set(requestId, program.id);
       try {
         socket.send(JSON.stringify({
           jsonrpc: "2.0",
           id: requestId,
-          method: "transactionSubscribe",
-          params: [{
-            accountInclude: [program.id],
-            failed: false,
-            transactionDetails: "full",
-            commitment: "confirmed",
-            encoding: "jsonParsed",
-          }],
+          method: "logsSubscribe",
+          params: [
+            { mentions: [program.id] },
+            { commitment: "confirmed" },
+          ],
         }));
       } catch (error) {
-        log("error", "failed to send subscription", {
+        log("error", "failed to send logsSubscribe", {
           program: program.label,
           message: error instanceof Error ? error.message : String(error),
         });
@@ -218,18 +256,33 @@ function connect(): void {
   socket.on("error", (error) => {
     log("error", "Helius WebSocket error", { message: error.message });
   });
-  socket.on("unexpected-response", (_request, response) => {
+  socket.on("unexpected-response", (request, response) => {
     log("error", "Helius rejected the WebSocket upgrade", {
       statusCode: response.statusCode,
       hint: response.statusCode === 401 || response.statusCode === 403
-        ? "Check HELIUS_API_KEY and plan access to enhanced WebSockets."
-        : undefined,
+        ? "Check HELIUS_API_KEY. logsSubscribe is available on the free plan; transactionSubscribe is not."
+        : response.statusCode === 429
+          ? "Rate limited — reconnect backoff will retry."
+          : undefined,
     });
+    // ws leaves the HTTP request dangling when this event has a listener;
+    // destroy it so 'close' fires and the reconnect scheduler engages.
+    try {
+      request.destroy();
+    } catch {
+      // close handler schedules the reconnect
+    }
+    try {
+      socket.terminate();
+    } catch {
+      // close handler schedules the reconnect
+    }
   });
   socket.on("close", (code, reason) => {
     connected = false;
     connectedAt = null;
     subscriptionsAcked = 0;
+    subscriptionToProgram.clear();
     if (pingTimer) {
       clearInterval(pingTimer);
       pingTimer = null;
@@ -247,115 +300,169 @@ function connect(): void {
   });
 }
 
-function handleMessage(data: unknown): void {
-  counters.messages += 1;
-  let message: {
-    id?: number;
-    method?: string;
-    error?: unknown;
-    params?: {
-      result?: {
-        signature?: string;
-        transaction?: unknown;
-        blockTime?: number;
-      };
+interface RpcMessage {
+  id?: number;
+  method?: string;
+  result?: unknown;
+  error?: unknown;
+  params?: {
+    subscription?: number;
+    result?: {
+      context?: { slot?: number };
+      value?: { signature?: string; err?: unknown; logs?: string[] };
     };
   };
+}
+
+function handleMessage(data: unknown): void {
+  let message: RpcMessage;
   try {
-    message = JSON.parse(String(data));
+    message = JSON.parse(String(data)) as RpcMessage;
   } catch {
     counters.decodeErrors += 1;
     return;
   }
 
-  // Subscription acknowledgements have an id and no method.
+  // Subscription acknowledgements carry an id and no method.
   if (message.method === undefined && typeof message.id === "number") {
     if (message.error) {
       log("error", "Helius subscription rejected", { id: message.id, error: message.error });
     } else {
+      const programId = requestIdToProgram.get(message.id);
+      if (typeof message.result === "number" && programId) {
+        subscriptionToProgram.set(message.result, programId);
+      }
       subscriptionsAcked += 1;
       if (subscriptionsAcked === subscriptionsRequested) {
         log("info", "all Helius subscriptions acknowledged", {
           acknowledged: subscriptionsAcked,
+          programs: SOLANA_SUBSCRIBE_PROGRAMS.map((program) => program.label),
         });
       }
     }
     return;
   }
 
-  if (message.method !== "transactionNotification") return;
-  counters.transactions += 1;
-  lastEventAt = new Date().toISOString();
-
-  const result = message.params?.result;
-  const signature = result?.signature;
-  const transaction = result?.transaction;
-  if (!signature || !transaction) {
+  if (message.method !== "logsNotification") return;
+  counters.notifications += 1;
+  const value = message.params?.result?.value;
+  const signature = value?.signature;
+  const slot = message.params?.result?.context?.slot ?? null;
+  if (!signature) {
+    counters.ignored += 1;
+    return;
+  }
+  if (value?.err) {
     counters.ignored += 1;
     return;
   }
   if (seen.has(signature)) {
-    counters.ignored += 1;
+    counters.duplicates += 1;
     return;
   }
   remember(signature);
+  counters.signatures += 1;
+  lastEventAt = new Date().toISOString();
+  const subscriptionId = message.params?.subscription;
+  const programId = typeof subscriptionId === "number" ? subscriptionToProgram.get(subscriptionId) : undefined;
+  const priority = programId != null && PROGRAM_KIND_BY_ID.get(programId) === "launchpad" ? 1 : 0;
+  txQueue?.enqueue({ signature, slot, receivedAt: Date.now(), priority });
+}
 
-  const decoded = parseHeliusSwap(
-    {
-      signature,
-      blockTime: result?.blockTime,
-      transaction: (transaction as { transaction?: unknown }).transaction ?? transaction,
-      meta: (transaction as { meta?: unknown }).meta,
-    },
-    solPriceUsd,
-  );
-  if (!decoded) {
+async function handleTransaction(tx: HeliusTransaction, job: QueueJob): Promise<void> {
+  const fetchedAt = Date.now();
+  counters.fetchCompleted += 1;
+  latency.record("receiveToFetch", fetchedAt - job.receivedAt);
+
+  const withSignature: HeliusTransaction = { ...tx, signature: job.signature };
+  const blockTimeMs = typeof tx.blockTime === "number" ? tx.blockTime * 1_000 : null;
+  if (blockTimeMs != null) latency.record("blockToReceive", job.receivedAt - blockTimeMs);
+
+  let events;
+  try {
+    events = decodeSolanaTransaction(withSignature, solPriceUsd, new Date(job.receivedAt).toISOString());
+  } catch (error) {
+    counters.decodeErrors += 1;
+    log("warn", "failed to decode transaction", {
+      signature: job.signature,
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return;
+  }
+  const decodedAt = Date.now();
+  latency.record("fetchToDecode", decodedAt - fetchedAt);
+
+  if (events.length === 0) {
     counters.ignored += 1;
     return;
   }
 
-  const timestamp = result?.blockTime
-    ? new Date(result.blockTime * 1_000).toISOString()
-    : new Date().toISOString();
-  const trade = {
-    chain: "solana",
-    tokenAddress: decoded.tokenMint,
-    poolAddress: null,
-    txHash: signature,
-    side: decoded.side,
-    priceUsd: decoded.tokenUi > 0 ? decoded.quoteUi / decoded.tokenUi : null,
-    volumeUsd: decoded.quoteUi,
-    baseAmount: decoded.tokenUi,
-    quoteAmount: decoded.quoteUi,
-    wallet: decoded.wallet,
-    timestamp,
-    ingestedAt: new Date().toISOString(),
-  };
+  const publishedAt = new Date().toISOString();
+  const timestamp = blockTimeMs != null
+    ? new Date(blockTimeMs).toISOString()
+    : new Date(job.receivedAt).toISOString();
 
-  counters.trades += 1;
-  lastTradeAt = timestamp;
-  lastSignature = signature;
-  lastTokenMint = decoded.tokenMint;
+  for (const event of events) {
+    counters.events += 1;
+    if (event.category === "swap") counters.trades += 1;
+    if (event.category === "discovery") counters.discoveries += 1;
 
-  outbox.push(JSON.stringify({
-    v: 1,
-    workerId,
-    publishedAt: new Date().toISOString(),
-    trade,
-  }));
-  if (outbox.length > config.maxListLength) {
-    outbox.splice(0, outbox.length - config.maxListLength);
+    const record = {
+      v: 2,
+      workerId,
+      publishedAt,
+      receivedAt: event.observedAt,
+      enqueuedAt: decodedAt,
+      event: {
+        ...event,
+        volumeUsd: event.category === "swap" ? event.quoteUi : null,
+        baseAmount: event.tokenUi,
+        quoteAmount: event.quoteUi,
+      },
+    };
+    outboxEvents.push(JSON.stringify(record));
+
+    if (event.category === "swap" && event.tokenMint && event.side) {
+      lastTradeAt = timestamp;
+      lastSignature = event.signature;
+      lastTokenMint = event.tokenMint;
+      outboxTrades.push(JSON.stringify({
+        v: 1,
+        workerId,
+        publishedAt,
+        trade: {
+          chain: "solana",
+          tokenAddress: event.tokenMint,
+          poolAddress: event.poolAddress,
+          txHash: event.signature,
+          side: event.side,
+          priceUsd: event.priceUsd,
+          volumeUsd: event.quoteUi,
+          baseAmount: event.tokenUi,
+          quoteAmount: event.quoteUi,
+          wallet: event.wallet,
+          timestamp,
+          ingestedAt: publishedAt,
+        },
+      }));
+    }
   }
 
-  if (counters.trades <= 3 || counters.trades % 100 === 0) {
-    log("info", "Solana swap processed", {
-      trades: counters.trades,
-      signature,
-      tokenMint: decoded.tokenMint,
-      side: decoded.side,
-      volumeUsd: trade.volumeUsd,
-      priceUsd: trade.priceUsd,
-      blockTime: timestamp,
+  if (outboxEvents.length > config.maxListLength) {
+    outboxEvents.splice(0, outboxEvents.length - config.maxListLength);
+  }
+  if (outboxTrades.length > config.maxListLength) {
+    outboxTrades.splice(0, outboxTrades.length - config.maxListLength);
+  }
+
+  if (counters.events <= 5 || counters.events % 100 === 0) {
+    log("info", "Solana transaction decoded", {
+      signature: job.signature,
+      events: events.map((event) => event.type),
+      tokenMint: events.find((event) => event.tokenMint)?.tokenMint ?? null,
+      program: events[0]?.programLabel ?? null,
+      blockTime: tx.blockTime ?? null,
+      counters: { trades: counters.trades, discoveries: counters.discoveries },
     });
   }
 }
@@ -399,21 +506,54 @@ function scheduleReconnect(reason: string): void {
   }, delay);
 }
 
+function recordPublishLatency(records: string[], publishAt: number): void {
+  for (const raw of records) {
+    try {
+      const record = JSON.parse(raw) as {
+        enqueuedAt?: number;
+        receivedAt?: string | null;
+        event?: { blockTime?: number | null };
+      };
+      if (typeof record.enqueuedAt === "number") {
+        latency.record("decodeToPublish", publishAt - record.enqueuedAt);
+      }
+      const receivedMs = record.receivedAt ? new Date(record.receivedAt).getTime() : NaN;
+      if (Number.isFinite(receivedMs)) latency.record("receiveToPublish", publishAt - receivedMs);
+      const blockTime = record.event?.blockTime;
+      if (typeof blockTime === "number") {
+        latency.record("blockToPublish", publishAt - blockTime * 1_000);
+      }
+    } catch {
+      // ignore malformed record
+    }
+  }
+}
+
 async function flushOutbox(): Promise<void> {
-  if (outbox.length === 0) return;
+  if (outboxEvents.length === 0 && outboxTrades.length === 0) return;
   if (!sink) {
     // Local-only mode: keep memory bounded, events stay in the logs.
-    outbox.length = 0;
+    outboxEvents.length = 0;
+    outboxTrades.length = 0;
     return;
   }
-  const batch = outbox.splice(0, outbox.length);
+  const events = outboxEvents.splice(0, outboxEvents.length);
+  const trades = outboxTrades.splice(0, outboxTrades.length);
+  const publishAt = Date.now();
   try {
-    await sink.publishTrades(config.tradesKey, config.maxListLength, batch);
-    counters.published += batch.length;
+    await Promise.all([
+      sink.publishEvents(config.eventsKey, config.maxListLength, events),
+      sink.publishTrades(config.tradesKey, config.maxListLength, trades),
+    ]);
+    counters.published += events.length;
+    recordPublishLatency(events, publishAt);
   } catch (error) {
-    counters.publishErrors += batch.length;
-    log("error", "failed to publish trades to Redis", {
-      count: batch.length,
+    counters.publishErrors += events.length;
+    // Put the batch back so a transient Redis outage does not lose events.
+    outboxEvents.unshift(...events.slice(0, config.maxListLength));
+    outboxTrades.unshift(...trades.slice(0, config.maxListLength));
+    log("error", "failed to publish events to Redis", {
+      count: events.length,
       message: error instanceof Error ? error.message : String(error),
     });
   }
@@ -438,7 +578,7 @@ function startHealthServer(): void {
       response.end(JSON.stringify({ error: "not_found" }));
       return;
     }
-    const ready = connected && subscriptionsAcked > 0;
+    const ready = connected && subscriptionsRequested > 0 && subscriptionsAcked >= subscriptionsRequested;
     const status = path === "/ready" ? (ready ? 200 : 503) : 200;
     response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
     response.end(JSON.stringify({ ...snapshot(), ready }, null, 2));
@@ -470,10 +610,11 @@ function startTimers(): void {
       connected,
       subscriptions: { requested: subscriptionsRequested, acknowledged: subscriptionsAcked },
       counters: { ...counters },
+      queue: txQueue?.stats(),
       lastEventAt,
       lastTradeAt,
       solPriceUsd,
-      outbox: outbox.length,
+      outbox: { events: outboxEvents.length, trades: outboxTrades.length },
     });
   }, 60_000));
 }
@@ -490,6 +631,7 @@ function shutdown(signal: string, exitCode = 0): void {
   for (const timer of timers) clearInterval(timer);
   if (pingTimer) clearInterval(pingTimer);
   if (reconnectTimer) clearTimeout(reconnectTimer);
+  txQueue?.stop();
 
   try {
     ws?.close(1000, "shutdown");
@@ -497,14 +639,15 @@ function shutdown(signal: string, exitCode = 0): void {
     // ignore
   }
 
-  // Hard stop if flushing health or closing sockets stalls, so Railway's
-  // SIGTERM window always completes.
+  // Hard stop if flushing stalls, so Railway's SIGTERM window always completes.
   setTimeout(() => process.exit(exitCode), 8_000);
 
-  void flushHealth("stopped").finally(() => {
+  void (async () => {
+    await flushOutbox();
+    await flushHealth("stopped");
     healthServer?.close();
     setTimeout(() => process.exit(exitCode), 250);
-  });
+  })();
 }
 
 process.on("SIGTERM", () => shutdown("SIGTERM"));
@@ -520,6 +663,26 @@ process.on("unhandledRejection", (reason) => {
 });
 
 async function main(): Promise<void> {
+  txQueue = new TransactionQueue({
+    url: config.heliusRpcUrl,
+    concurrency: config.rpcConcurrency,
+    maxSize: config.queueMax,
+    maxAttempts: config.txMaxAttempts,
+    maxPerSecond: config.maxRps,
+    log: (level, message, fields) => log(level, message, fields),
+    onDrop: (job, reason) => {
+      counters.queueDrops += 1;
+      if (counters.queueDrops <= 5 || counters.queueDrops % 100 === 0) {
+        log("warn", "signature dropped before decoding", {
+          signature: job.signature,
+          reason,
+          dropped: counters.queueDrops,
+        });
+      }
+    },
+    onTransaction: (tx, job) => handleTransaction(tx, job),
+  });
+
   log("info", "starting Solana indexer worker", {
     workerId,
     version,
@@ -527,22 +690,44 @@ async function main(): Promise<void> {
     node: process.version,
     mode: sink ? "distributed" : "local-only",
     helius: "configured",
+    rpcHost: hostOf(config.heliusRpcUrl),
+    wsHost: hostOf(config.heliusWsUrl),
+    subscriptionMethod: "logsSubscribe",
     redis: sink ? "configured" : "disabled",
     port: config.port,
-    programs: SOLANA_DEX_PROGRAMS.length,
+    programs: SOLANA_SUBSCRIBE_PROGRAMS.map((program) => program.label),
+    rpcConcurrency: config.rpcConcurrency,
+    queueMax: config.queueMax,
+    maxRps: config.maxRps,
     tradesKey: config.tradesKey,
+    eventsKey: config.eventsKey,
     healthKey: config.healthKey,
   });
 
   if (!sink) {
     log("warn", "Redis is not configured; events will only appear in worker logs", {
-      impact: "The Vercel app cannot consume these trades until Upstash is configured.",
+      impact: "The Vercel app cannot consume these events until Upstash is configured.",
     });
   }
 
   startHealthServer();
   startTimers();
   void refreshSolPrice();
+
+  // Startup probe: prove the RPC endpoint and key work before the socket
+  // does all the work. A failure here is loud in the logs but not fatal —
+  // the WebSocket feed and reconnect logic are independent of this check.
+  void getVersion(config.heliusRpcUrl).then((version) => {
+    if (version) {
+      log("info", "Helius RPC probe succeeded", { solanaCore: version, host: hostOf(config.heliusRpcUrl) });
+    } else {
+      log("error", "Helius RPC probe failed", {
+        host: hostOf(config.heliusRpcUrl),
+        hint: "getTransaction calls will fail until the endpoint recovers. Check HELIUS_API_KEY and HELIUS_RPC_URL.",
+      });
+    }
+  });
+
   connect();
 }
 

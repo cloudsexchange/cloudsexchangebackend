@@ -17,6 +17,8 @@ export interface HealthSnapshot {
   solPriceUsd: number | null;
   solPriceUpdatedAt: string | null;
   counters: Record<string, number>;
+  queue?: Record<string, number>;
+  latency?: Record<string, number | null>;
   lastEventAt: string | null;
   lastTradeAt: string | null;
   lastSignature: string | null;
@@ -24,13 +26,14 @@ export interface HealthSnapshot {
   redis: "configured" | "disabled";
   mode: "distributed" | "local-only";
   tradesKey: string | null;
+  eventsKey: string | null;
 }
 
 /**
  * Upstash REST sink. Uses the public https:// endpoint, so the Vercel app can
  * read the same keys without Railway private networking.
  *
- * Trades are written as a bounded newest-first list; the web consumer dedupes
+ * Events are written as bounded newest-first lists; the web consumer dedupes
  * by signature. Health is a TTL key so a dead worker becomes visibly stale.
  */
 export class RedisSink {
@@ -45,7 +48,7 @@ export class RedisSink {
     });
   }
 
-  async publishTrades(key: string, maxLength: number, records: string[]): Promise<void> {
+  private async push(key: string, maxLength: number, records: string[]): Promise<void> {
     if (records.length === 0) return;
     // Chunk the REST call so a reconnect backlog never exceeds request limits.
     const CHUNK = 200;
@@ -53,6 +56,14 @@ export class RedisSink {
       await this.redis.lpush(key, ...records.slice(index, index + CHUNK));
     }
     await this.redis.ltrim(key, 0, Math.max(0, maxLength - 1));
+  }
+
+  async publishEvents(key: string, maxLength: number, records: string[]): Promise<void> {
+    await this.push(key, maxLength, records);
+  }
+
+  async publishTrades(key: string, maxLength: number, records: string[]): Promise<void> {
+    await this.push(key, maxLength, records);
   }
 
   async writeHealth(key: string, snapshot: HealthSnapshot, ttlSeconds: number): Promise<void> {

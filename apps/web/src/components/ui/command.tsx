@@ -59,7 +59,10 @@ function CommandDialog({
         )}
         showCloseButton={showCloseButton}
       >
-        {children}
+        {/* cmdk inputs/items only work inside the Command root context —
+            without it every child throws and the route error boundary takes
+            over the whole app. */}
+        <Command className="rounded-none! bg-transparent p-0">{children}</Command>
       </DialogContent>
     </Dialog>
   )

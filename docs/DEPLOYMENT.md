@@ -67,9 +67,15 @@ skipped with a reason rather than executed.
 
 ## Solana indexer worker (Railway)
 
-`services/solana-indexer` is a standalone Node process that streams Solana DEX
-swaps from the Helius enhanced WebSocket and publishes them to Upstash Redis.
-It never starts Next.js and never holds wallet keys.
+`services/solana-indexer` is a standalone Node process that watches Solana DEX
+and launchpad programs with the free-tier standard `logsSubscribe`, fetches each
+matching transaction with `getTransaction` (`jsonParsed`), decodes swaps and
+pool/token creation, and publishes typed events to Upstash Redis. It never
+starts Next.js and never holds wallet keys.
+
+`transactionSubscribe` is intentionally not used: it is a Helius enhanced
+WebSocket method that the free plan does not expose. `logsSubscribe` and
+`getTransaction` work on every plan.
 
 Railway service settings:
 
@@ -93,10 +99,24 @@ UPSTASH_REDIS_REST_URL
 UPSTASH_REDIS_REST_TOKEN
 ```
 
-Optional tuning: `SOLANA_INDEXER_TRADES_KEY`, `SOLANA_INDEXER_HEALTH_KEY`,
-`SOLANA_INDEXER_PUBLISH_BATCH_MS`, `SOLANA_INDEXER_HEARTBEAT_MS`,
-`SOLANA_INDEXER_MAX_LIST`, `SOLANA_PRICE_REFRESH_MS`, `WORKER_ID`.
-`PORT` is injected by Railway.
+Optional endpoints: `HELIUS_RPC_URL` and `HELIUS_WS_URL`. Defaults are the
+Helius mainnet endpoints derived from `HELIUS_API_KEY`; both must be mainnet
+unless `SOLANA_ALLOW_NON_MAINNET=true` is set deliberately.
+
+Optional tuning: `SOLANA_INDEXER_EVENTS_KEY`, `SOLANA_INDEXER_TRADES_KEY`,
+`SOLANA_INDEXER_HEALTH_KEY`, `SOLANA_INDEXER_PUBLISH_BATCH_MS`,
+`SOLANA_INDEXER_HEARTBEAT_MS`, `SOLANA_INDEXER_MAX_LIST`,
+`SOLANA_INDEXER_RPC_CONCURRENCY` (default 4), `SOLANA_INDEXER_QUEUE_MAX`
+(default 2000), `SOLANA_INDEXER_TX_ATTEMPTS` (default 3),
+`SOLANA_INDEXER_MAX_RPS` (default 5, the hard per-second `getTransaction`
+ceiling), `SOLANA_PRICE_REFRESH_MS`, `WORKER_ID`. `PORT` is injected by Railway.
+
+The free Helius plan has a monthly credit budget. `logsSubscribe` is cheap, but
+each decoded transaction costs one `getTransaction`. The worker therefore
+dedupes by signature, caps concurrency, caps calls per second, drops excess
+signatures under overload, and retries only transient failures. Lower
+`SOLANA_INDEXER_MAX_RPS` (or narrow the program list) if the Railway logs show
+sustained `rate_limit` drops.
 
 The worker exits non-zero with a structured log listing every missing variable
 when `HELIUS_API_KEY` or the Upstash pair is absent. `UPSTASH_REDIS_REST_URL`
@@ -110,20 +130,22 @@ On Vercel, set:
 SOLANA_INDEXER_MODE=external
 UPSTASH_REDIS_REST_URL
 UPSTASH_REDIS_REST_TOKEN
+SOLANA_INDEXER_EVENTS_KEY (only if you changed it on the worker)
 SOLANA_INDEXER_TRADES_KEY (only if you changed it on the worker)
 SOLANA_INDEXER_HEALTH_KEY (only if you changed it on the worker)
 ```
 
 In external mode the app does not open its own Helius socket; it reads the
-worker's bounded trade list from Redis while an SSE subscriber is connected and
+worker's bounded event list from Redis while an SSE subscriber is connected and
 overlays the worker heartbeat on the Helius provider status. Leave
-`SOLANA_INDEXER_MODE` unset to keep the original in-process indexer.
+`SOLANA_INDEXER_MODE` unset to keep the in-process indexer (which uses the same
+`logsSubscribe` + `getTransaction` pipeline and shared decoder).
 
 Verify real event processing:
 
 ```bash
-# Railway logs: one line per decoded swap plus a 60s summary
-# {"level":"info","service":"solana-indexer","message":"Solana swap processed", ...}
+# Railway logs: decoded transactions, drops, and a 60s summary
+# {"level":"info","service":"solana-indexer","message":"Solana transaction decoded", ...}
 
 # Public diagnostics (503 when Redis is missing or the heartbeat is stale)
 curl -s https://<vercel-domain>/api/v1/indexer/solana/health | jq
@@ -132,8 +154,9 @@ curl -s https://<vercel-domain>/api/v1/indexer/solana/health | jq
 curl -s https://<vercel-domain>/api/v1/market/live | jq '.providers[] | select(.name=="Helius")'
 ```
 
-A healthy worker shows `connected: true`, an increasing `counters.trades`, a
-recent `lastTradeAt`, and a `heartbeatAt` within the last 45 seconds.
+A healthy worker shows `connected: true`, an increasing `counters.trades` and
+`counters.discoveries`, a recent `lastTradeAt`, queue depth/latency percentiles,
+and a `heartbeatAt` within the last 45 seconds.
 
 ## Live market data in serverless
 
@@ -169,6 +192,9 @@ specific origin, not globally.
 - `GET /api/v1/indexer/solana/health` — standalone worker heartbeat, counters,
   and last decoded swap; returns 503 when the worker is stale or Redis is
   unconfigured.
+- `GET /api/v1/admin/indexer/solana` — admin-only stage diagnostics
+  (`connected` → `subscribed` → `receiving` → `processing` → `broadcasting` →
+  `frontend receiving`), queue depth, and latency percentiles.
 - `SENTRY_DSN` enables error reporting when configured.
 - Watch for repeated `429` from GeckoTerminal; the scheduler backs off globally,
   and discovery remains served by DexScreener.

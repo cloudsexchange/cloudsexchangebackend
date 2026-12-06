@@ -1,6 +1,7 @@
 import { cached } from "@/lib/cache";
 import { birdeyeTrades } from "@/lib/birdeye";
 import { geckoTrades } from "./gecko";
+import { recentTrades } from "./live";
 import type { Candle, MarketTrade, Timeframe } from "./types";
 import { SECOND_TIMEFRAMES, timeframeSeconds } from "./types";
 
@@ -86,7 +87,7 @@ export async function tradeCandles(
   intervalSeconds: number,
   cacheKey?: string,
 ): Promise<Candle[]> {
-  const result = await cached(
+  const provider = await cached(
     `candles:trades:${cacheKey ?? `${chain}:${tokenAddress}:${poolAddress ?? "none"}`}:${intervalSeconds}`,
     8,
     async () => {
@@ -98,7 +99,7 @@ export async function tradeCandles(
         ...t,
         // GeckoTerminal prices are already USD-normalized by the adapter.
       }));
-      const trades = mergeTrades(
+      return mergeTrades(
         birdeye.map((t) => ({
           txHash: t.txHash ?? `${t.timestamp}:${t.wallet ?? ""}`,
           side: t.side ?? "buy",
@@ -112,11 +113,20 @@ export async function tradeCandles(
         })),
         geckoMapped,
       );
-      return aggregateTrades(trades, intervalSeconds);
     },
     30,
   );
-  return result.value;
+
+  // Overlay the shared live trade buffer (the same events that drive the
+  // discovery mini charts and the trade tape). This keeps candles current
+  // between provider polls without inventing prints: every extra trade is a
+  // real swap already decoded by the indexer.
+  const live: MarketTrade[] = recentTrades(chain, tokenAddress, 120).map((trade) => ({
+    ...trade,
+    block: null,
+  }));
+
+  return aggregateTrades(mergeTrades(provider.value, live), intervalSeconds);
 }
 
 /** True when the timeframe needs trade aggregation rather than OHLCV endpoints. */

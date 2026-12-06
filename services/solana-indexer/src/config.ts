@@ -12,15 +12,28 @@ export interface RedisConfig {
 
 export interface WorkerConfig {
   heliusApiKey: string;
+  /** HTTP(S) JSON-RPC endpoint used for getTransaction. */
+  heliusRpcUrl: string;
+  /** WebSocket endpoint used for logsSubscribe. */
+  heliusWsUrl: string;
   redis: RedisConfig | null;
   allowLocalOnly: boolean;
   port: number;
   tradesKey: string;
+  eventsKey: string;
   healthKey: string;
   publishBatchMs: number;
   heartbeatMs: number;
   solPriceRefreshMs: number;
   maxListLength: number;
+  /** Concurrent getTransaction requests. Kept low for the free tier. */
+  rpcConcurrency: number;
+  /** Maximum signatures waiting for a getTransaction fetch. */
+  queueMax: number;
+  /** getTransaction attempts before a signature is dropped. */
+  txMaxAttempts: number;
+  /** Hard ceiling on getTransaction calls started per second. */
+  maxRps: number;
 }
 
 export class ConfigError extends Error {
@@ -63,6 +76,10 @@ function text(env: Env, name: string, fallback: string): string {
   return env[name]?.trim() || fallback;
 }
 
+function defaultUrl(scheme: "https" | "wss", apiKey: string): string {
+  return `${scheme}://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(apiKey)}`;
+}
+
 export function readConfig(env: Env = process.env): WorkerConfig {
   const heliusApiKey = env.HELIUS_API_KEY?.trim() ?? "";
   const redisUrl = env.UPSTASH_REDIS_REST_URL?.trim() ?? "";
@@ -103,11 +120,33 @@ export function readConfig(env: Env = process.env): WorkerConfig {
     );
   }
 
+  const rpcUrl = text(env, "HELIUS_RPC_URL", defaultUrl("https", heliusApiKey));
+  const wsUrl = text(env, "HELIUS_WS_URL", defaultUrl("wss", heliusApiKey));
+  const allowNonMainnet = truthy(env.SOLANA_ALLOW_NON_MAINNET);
+
+  if (!/^https?:\/\//i.test(rpcUrl)) {
+    problems.push("HELIUS_RPC_URL must be an http(s):// JSON-RPC endpoint.");
+  }
+  if (!/^wss?:\/\//i.test(wsUrl)) {
+    problems.push("HELIUS_WS_URL must be a ws(s):// WebSocket endpoint.");
+  }
+  if (!allowNonMainnet) {
+    for (const [name, value] of [["HELIUS_RPC_URL", rpcUrl], ["HELIUS_WS_URL", wsUrl]] as const) {
+      if (/devnet|testnet/i.test(value)) {
+        problems.push(`${name} points at a non-mainnet cluster; set SOLANA_ALLOW_NON_MAINNET=true to override.`);
+      }
+    }
+  }
+
   const port = integer(env, "PORT", 8080, 1, 65_535, problems);
   const publishBatchMs = integer(env, "SOLANA_INDEXER_PUBLISH_BATCH_MS", 250, 50, 5_000, problems);
   const heartbeatMs = integer(env, "SOLANA_INDEXER_HEARTBEAT_MS", 10_000, 1_000, 60_000, problems);
   const solPriceRefreshMs = integer(env, "SOLANA_PRICE_REFRESH_MS", 60_000, 10_000, 600_000, problems);
   const maxListLength = integer(env, "SOLANA_INDEXER_MAX_LIST", 5_000, 100, 100_000, problems);
+  const rpcConcurrency = integer(env, "SOLANA_INDEXER_RPC_CONCURRENCY", 4, 1, 32, problems);
+  const queueMax = integer(env, "SOLANA_INDEXER_QUEUE_MAX", 2_000, 50, 20_000, problems);
+  const txMaxAttempts = integer(env, "SOLANA_INDEXER_TX_ATTEMPTS", 3, 1, 10, problems);
+  const maxRps = integer(env, "SOLANA_INDEXER_MAX_RPS", 5, 1, 100, problems);
 
   if (problems.length > 0) {
     throw new ConfigError(`Invalid environment configuration: ${problems.join(" ")}`, [], problems);
@@ -115,14 +154,21 @@ export function readConfig(env: Env = process.env): WorkerConfig {
 
   return {
     heliusApiKey,
+    heliusRpcUrl: rpcUrl,
+    heliusWsUrl: wsUrl,
     redis: redisUrl && redisToken ? { url: redisUrl, token: redisToken } : null,
     allowLocalOnly,
     port,
     tradesKey: text(env, "SOLANA_INDEXER_TRADES_KEY", "clouds:solana:trades"),
+    eventsKey: text(env, "SOLANA_INDEXER_EVENTS_KEY", "clouds:solana:events"),
     healthKey: text(env, "SOLANA_INDEXER_HEALTH_KEY", "clouds:worker:solana:health"),
     publishBatchMs,
     heartbeatMs,
     solPriceRefreshMs,
     maxListLength,
+    rpcConcurrency,
+    queueMax,
+    txMaxAttempts,
+    maxRps,
   };
 }

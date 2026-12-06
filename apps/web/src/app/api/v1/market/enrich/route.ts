@@ -34,7 +34,9 @@ export const GET = withApi(async (req, meta) => {
     const [chain, address] = part.trim().split(":");
     if (!chain || !address) continue;
     const key = `${chain}:${address}`;
-    if (seen.has(key) || items.length >= 20) continue;
+    // The table requests up to 40 rows; truncating below that leaves the
+    // bottom half permanently without holders/sparklines/security.
+    if (seen.has(key) || items.length >= 40) continue;
     if (!isAddressForChain(chain, address)) continue;
     seen.add(key);
     items.push({ key, chain, address });

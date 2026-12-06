@@ -37,6 +37,7 @@ let source: EventSource | null = null;
 let connected = false;
 const frameListeners = new Set<FrameListener>();
 const statusListeners = new Set<StatusListener>();
+const latencySamples: number[] = [];
 
 function ensureSource(): void {
   if (source || typeof window === "undefined") return;
@@ -54,11 +55,25 @@ function ensureSource(): void {
     }
   };
   source.onmessage = (message) => {
+    const receivedAt = Date.now();
     let frame: LiveFrame;
     try {
       frame = JSON.parse(message.data) as LiveFrame;
     } catch {
       return;
+    }
+    // Browser-receipt latency: frame arrival minus the trade's own timestamp.
+    // Samples feed the P50/P95/P99 readout on the token terminal.
+    const ts = frame.trade?.timestamp;
+    if (typeof ts === "string") {
+      const eventMs = Date.parse(ts);
+      if (Number.isFinite(eventMs)) {
+        const latency = receivedAt - eventMs;
+        if (latency >= 0 && latency < 300_000) {
+          latencySamples.push(latency);
+          if (latencySamples.length > 500) latencySamples.splice(0, latencySamples.length - 500);
+        }
+      }
     }
     for (const listener of frameListeners) {
       try { listener(frame); } catch { /* one subscriber must not break the rest */ }
@@ -93,4 +108,28 @@ export function subscribeLiveStream(
 /** Current connection state, for components that render on mount. */
 export function liveStreamConnected(): boolean {
   return connected;
+}
+
+export interface LiveLatencyStats {
+  samples: number;
+  p50Ms: number | null;
+  p95Ms: number | null;
+  p99Ms: number | null;
+}
+
+function percentile(sorted: number[], p: number): number | null {
+  if (sorted.length === 0) return null;
+  const idx = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1);
+  return sorted[Math.max(0, idx)];
+}
+
+/** Rolling browser-receipt latency percentiles for live trade frames. */
+export function liveLatencyStats(): LiveLatencyStats {
+  const sorted = [...latencySamples].sort((a, b) => a - b);
+  return {
+    samples: sorted.length,
+    p50Ms: percentile(sorted, 50),
+    p95Ms: percentile(sorted, 95),
+    p99Ms: percentile(sorted, 99),
+  };
 }

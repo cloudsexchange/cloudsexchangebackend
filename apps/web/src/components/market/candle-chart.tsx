@@ -343,6 +343,7 @@ export function CandleChart({
   const [stayInMode, setStayInMode] = useState(false);
   const [lockDrawings, setLockDrawings] = useState(false);
   const [markerInfo, setMarkerInfo] = useState<{ side: "buy" | "sell"; volumeUsd: number | null; priceUsd: number | null; txHash: string; wallet: string | null; time: number } | null>(null);
+  const [markerFilter, setMarkerFilter] = useState({ buys: true, sells: true, largeOnly: false });
   const magnetRef = useRef(false);
   magnetRef.current = magnet;
   const stayRef = useRef(false);
@@ -670,6 +671,13 @@ export function CandleChart({
     const meta = new Map<string, TradeMarkerInput>();
     const sorted = [...(tradeMarkers ?? [])]
       .filter((m) => Number.isFinite(m.time))
+      .filter((m) => {
+        const isLarge = m.volumeUsd != null && m.volumeUsd >= 1_000;
+        if (markerFilter.largeOnly && !isLarge) return false;
+        if (m.side === "buy" && !markerFilter.buys) return false;
+        if (m.side === "sell" && !markerFilter.sells) return false;
+        return true;
+      })
       .sort((a, b) => a.time - b.time)
       .slice(-400);
     for (const m of sorted) {
@@ -689,7 +697,7 @@ export function CandleChart({
     }
     markerMetaRef.current = meta;
     candleSeries.setMarkers(markers);
-  }, [tradeMarkers, intervalSeconds, candles]);
+  }, [tradeMarkers, intervalSeconds, candles, markerFilter]);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -1983,6 +1991,38 @@ export function CandleChart({
                 {ctl.label}
               </button>
             ))}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  className={cn("focus-ring h-6 rounded px-1.5 text-[10px]", markerFilter.buys || markerFilter.sells ? "text-ink" : "text-ink-3/60 hover:text-ink-2")}
+                  aria-label="Trade marker filters"
+                  title="Trade marker filters"
+                >
+                  Markers
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-44">
+                <DropdownMenuLabel>Trade markers</DropdownMenuLabel>
+                {([
+                  { key: "buys" as const, label: "Buy markers" },
+                  { key: "sells" as const, label: "Sell markers" },
+                  { key: "largeOnly" as const, label: "Large trades only ($1k+)" },
+                ]).map((item) => (
+                  <DropdownMenuItem
+                    key={item.key}
+                    onSelect={(e) => {
+                      e.preventDefault();
+                      setMarkerFilter((f) => ({ ...f, [item.key]: !f[item.key] }));
+                    }}
+                  >
+                    <span className={cn("grid h-3.5 w-3.5 place-items-center rounded-sm border", markerFilter[item.key] ? "border-brand bg-brand text-white" : "border-line-strong")}>
+                      {markerFilter[item.key] ? "✓" : ""}
+                    </span>
+                    {item.label}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
             <button
               onClick={() => {
                 const ts = chartRef.current?.timeScale();

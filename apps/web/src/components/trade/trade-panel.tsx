@@ -342,7 +342,7 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
               </div>
             ) : (
               <div className="flex gap-1">
-                {[0.05, 0.1, 0.5, 1].map((value) => (
+                {[0.05, 0.1, 0.25, 0.5, 1, 2].map((value) => (
                   <button
                     key={value}
                     onClick={() => {
@@ -351,9 +351,26 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
                     }}
                     className="h-6 flex-1 rounded border border-line text-[10px] text-ink-3 hover:border-line-strong hover:text-ink-2"
                   >
-                    {value} {detail.chain.native.symbol}
+                    {value}
                   </button>
                 ))}
+                <button
+                  disabled={sellBalance == null || sellBalance <= 0}
+                  onClick={() => {
+                    // sellBalance holds the native balance on the buy side.
+                    if (sellBalance == null) return;
+                    setAmount(String(Math.max(0, sellBalance - 0.01)));
+                    setQuote(null);
+                  }}
+                  className="h-6 flex-1 rounded border border-line text-[10px] font-medium text-ink-3 hover:border-line-strong hover:text-ink-2 disabled:cursor-not-allowed disabled:opacity-40"
+                  title={
+                    sellBalance == null
+                      ? "Connect a wallet to load your native balance."
+                      : `Spend up to ${sellBalance.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${detail.chain.native.symbol} (reserves 0.01 for fees)`
+                  }
+                >
+                  MAX
+                </button>
               </div>
             )}
           </div>

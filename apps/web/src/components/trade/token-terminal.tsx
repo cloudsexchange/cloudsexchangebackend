@@ -10,9 +10,11 @@ import type { Candle, MarketTrade, Timeframe } from "@/lib/market/types";
 import { SECOND_TIMEFRAMES, timeframeSeconds } from "@/lib/market/types";
 import type { LiveToken, LiveTrade } from "@/lib/market/live";
 import { api, errorMessage } from "@/lib/client";
-import { subscribeLiveStream } from "@/lib/client/live-stream";
+import { liveLatencyStats, subscribeLiveStream } from "@/lib/client/live-stream";
+import type { LiveLatencyStats } from "@/lib/client/live-stream";
+import { earlyBuyers, topTraders } from "@/lib/market/trade-stats";
 import { useSession } from "@/components/session-provider";
-import { Change, Panel, Price, TokenAvatar } from "@/components/common/format";
+import { Change, Price, TokenAvatar } from "@/components/common/format";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -46,6 +48,7 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
   const [freshTradeKeys, setFreshTradeKeys] = useState<Set<string>>(new Set());
   const knownTradesRef = useRef<Set<string> | null>(null);
   const [liveTrades, setLiveTrades] = useState<LiveTrade[]>([]);
+  const [latency, setLatency] = useState<LiveLatencyStats | null>(null);
 
   const detailQuery = useQuery({
     queryKey: ["token", chain, address],
@@ -152,6 +155,14 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
   // Reset streamed prints when navigating between tokens.
   useEffect(() => setLiveTrades([]), [chain, address]);
 
+  // Refresh the rolling SSE latency readout (browser receipt vs event time).
+  useEffect(() => {
+    const tick = () => setLatency(liveLatencyStats());
+    tick();
+    const id = window.setInterval(tick, 5_000);
+    return () => window.clearInterval(id);
+  }, []);
+
   const detail = detailQuery.data;
   const chainDef = getChain(chain);
 
@@ -244,6 +255,10 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
     knownTradesRef.current = keys;
   }, [trades]);
 
+  // Wallet aggregates over the visible trade window (polled feed + SSE prints).
+  const traderStats = useMemo(() => topTraders(trades, 20), [trades]);
+  const earlyBuyerStats = useMemo(() => earlyBuyers(trades, 20), [trades]);
+
   if (detailQuery.isLoading) {
     return (
       <div className="space-y-3">
@@ -291,6 +306,14 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
         <span className="ml-auto flex items-center gap-1.5">
           {detailQuery.isFetching ? <Loader2 className="h-3 w-3 animate-spin" /> : <span className="h-1.5 w-1.5 rounded-full bg-up" />}
           Live · {new Date(detail.fetchedAt).toLocaleTimeString("en-US", { hour12: false })}
+          {latency && latency.samples > 0 && latency.p50Ms != null ? (
+            <span
+              className="num text-ink-3"
+              title={`Browser receipt latency over last ${latency.samples} trade frames — p50 ${Math.round(latency.p50Ms)}ms · p95 ${Math.round(latency.p95Ms ?? 0)}ms · p99 ${Math.round(latency.p99Ms ?? 0)}ms`}
+            >
+              · feed p50 {Math.round(latency.p50Ms)}ms
+            </span>
+          ) : null}
         </span>
       </div>
 
@@ -395,12 +418,15 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
           <div className="panel overflow-hidden">
             <Tabs defaultValue="trades">
               <div className="flex items-center justify-between border-b border-line px-2">
-                <TabsList className="h-9 bg-transparent p-0">
-                  <TabsTrigger value="trades" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Trades</TabsTrigger>
-                  <TabsTrigger value="holders" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Holders</TabsTrigger>
-                  <TabsTrigger value="orders" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Orders</TabsTrigger>
-                  <TabsTrigger value="pools" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Pools ({detail.pools.length})</TabsTrigger>
-                  <TabsTrigger value="info" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Info</TabsTrigger>
+                <TabsList className="h-9 overflow-x-auto bg-transparent p-0">
+                  <TabsTrigger value="trades" className="h-9 shrink-0 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Trades</TabsTrigger>
+                  <TabsTrigger value="traders" className="h-9 shrink-0 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Top Traders</TabsTrigger>
+                  <TabsTrigger value="early" className="h-9 shrink-0 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Early Buyers</TabsTrigger>
+                  <TabsTrigger value="holders" className="h-9 shrink-0 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Holders</TabsTrigger>
+                  <TabsTrigger value="orders" className="h-9 shrink-0 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Orders</TabsTrigger>
+                  <TabsTrigger value="callouts" className="h-9 shrink-0 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Callouts</TabsTrigger>
+                  <TabsTrigger value="pools" className="h-9 shrink-0 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Pools ({detail.pools.length})</TabsTrigger>
+                  <TabsTrigger value="info" className="h-9 shrink-0 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Info</TabsTrigger>
                 </TabsList>
                 <Button variant="ghost" size="icon-sm" onClick={() => void tradesQuery.refetch()} aria-label="Refresh trades">
                   <RefreshCw className={cn("h-3 w-3", tradesQuery.isFetching && "animate-spin")} />
@@ -414,6 +440,7 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
                       <tr>
                         <th className="pl-3">Side</th>
                         <th className="text-right">Price</th>
+                        <th className="text-right">Amount</th>
                         <th className="text-right">Value</th>
                         <th>Wallet</th>
                         <th className="text-right">Time</th>
@@ -422,13 +449,13 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
                     </thead>
                     <tbody>
                       {tradesQuery.isLoading ? (
-                        <tr><td colSpan={6} className="px-3 py-8 text-center text-[12px] text-ink-3">Loading live trades…</td></tr>
+                        <tr><td colSpan={7} className="px-3 py-8 text-center text-[12px] text-ink-3">Loading live trades…</td></tr>
                       ) : null}
                       {tradesQuery.error ? (
-                        <tr><td colSpan={6} className="px-3 py-8 text-center text-[12px] text-down">{errorMessage(tradesQuery.error)}</td></tr>
+                        <tr><td colSpan={7} className="px-3 py-8 text-center text-[12px] text-down">{errorMessage(tradesQuery.error)}</td></tr>
                       ) : null}
                       {!tradesQuery.isLoading && !tradesQuery.error && (tradesQuery.data?.trades.length ?? 0) === 0 ? (
-                        <tr><td colSpan={6} className="px-3 py-8 text-center text-[12px] text-ink-3">No recent trades were returned for this pool.</td></tr>
+                        <tr><td colSpan={7} className="px-3 py-8 text-center text-[12px] text-ink-3">No recent trades were returned for this pool.</td></tr>
                       ) : null}
                       {trades.map((trade) => {
                         const tradeKey = `${trade.txHash}:${trade.timestamp}:${trade.side}`;
@@ -436,6 +463,9 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
                         <tr key={tradeKey} className={freshTradeKeys.has(tradeKey) ? "feed-enter" : undefined}>
                           <td className={cn("pl-3 text-[11px] font-medium uppercase", trade.side === "buy" ? "text-up" : "text-down")}>{trade.side}</td>
                           <td className="text-right text-[11px]"><Price value={trade.priceUsd} /></td>
+                          <td className="num text-right text-[11px] text-ink-2">
+                            {trade.baseAmount != null ? `${trade.baseAmount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${token.symbol}` : "—"}
+                          </td>
                           <td className="num text-right text-[11px] text-ink-2">{compact(trade.volumeUsd)}</td>
                           <td className="num text-[11px] text-ink-3">{trade.wallet ? shortAddress(trade.wallet, 4, 4) : "—"}</td>
                           <td className="num text-right text-[10px] text-ink-3" suppressHydrationWarning>{timeAgo(trade.timestamp)}</td>
@@ -548,6 +578,124 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
                 )}
               </TabsContent>
 
+              <TabsContent value="traders" className="m-0">
+                <p className="border-b border-line px-3 py-1.5 text-[10px] text-ink-3">
+                  Aggregated from the {trades.length} most recent trades in view — not a full-history leaderboard.
+                </p>
+                {traderStats.length === 0 ? (
+                  <p className="p-3 text-[12px] text-ink-3">No wallet-attributed trades in the current window.</p>
+                ) : (
+                  <div className="max-h-[360px] overflow-y-auto">
+                    <table className="dt">
+                      <thead>
+                        <tr>
+                          <th className="pl-3">#</th>
+                          <th>Wallet</th>
+                          <th className="text-right">Buys</th>
+                          <th className="text-right">Sells</th>
+                          <th className="text-right">Volume</th>
+                          <th className="pr-3 text-right">Net</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {traderStats.map((stat, index) => (
+                          <tr key={stat.wallet}>
+                            <td className="num pl-3 text-[11px] text-ink-3">{index + 1}</td>
+                            <td className="num text-[11px] text-ink-2">
+                              {shortAddress(stat.wallet, 6, 4)}
+                              {explorer ? (
+                                <a href={`${explorer.address}${stat.wallet}`} target="_blank" rel="noreferrer noopener" className="ml-1 text-ink-3 hover:text-ink-2" aria-label="Open wallet">
+                                  <ExternalLink className="inline h-3 w-3" />
+                                </a>
+                              ) : null}
+                            </td>
+                            <td className="num text-right text-[11px] text-up">{stat.buys}</td>
+                            <td className="num text-right text-[11px] text-down">{stat.sells}</td>
+                            <td className="num text-right text-[11px]">{compact(stat.volumeUsd)}</td>
+                            <td className={cn("num pr-3 text-right text-[11px]", stat.netUsd >= 0 ? "text-up" : "text-down")}>
+                              {stat.netUsd >= 0 ? "+" : "−"}{compact(Math.abs(stat.netUsd))}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </TabsContent>
+
+              <TabsContent value="early" className="m-0">
+                <p className="border-b border-line px-3 py-1.5 text-[10px] text-ink-3">
+                  Earliest observed buys within the loaded trade window — true first buyers require full indexer history.
+                </p>
+                {earlyBuyerStats.length === 0 ? (
+                  <p className="p-3 text-[12px] text-ink-3">No buys with wallet attribution in the current window.</p>
+                ) : (
+                  <div className="max-h-[360px] overflow-y-auto">
+                    <table className="dt">
+                      <thead>
+                        <tr>
+                          <th className="pl-3">#</th>
+                          <th>Wallet</th>
+                          <th className="text-right">First buy</th>
+                          <th className="text-right">Buys</th>
+                          <th className="pr-3 text-right">Volume</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {earlyBuyerStats.map((buyer, index) => (
+                          <tr key={buyer.wallet}>
+                            <td className="num pl-3 text-[11px] text-ink-3">{index + 1}</td>
+                            <td className="num text-[11px] text-ink-2">
+                              {shortAddress(buyer.wallet, 6, 4)}
+                              {explorer ? (
+                                <a href={`${explorer.address}${buyer.wallet}`} target="_blank" rel="noreferrer noopener" className="ml-1 text-ink-3 hover:text-ink-2" aria-label="Open wallet">
+                                  <ExternalLink className="inline h-3 w-3" />
+                                </a>
+                              ) : null}
+                            </td>
+                            <td className="num text-right text-[11px] text-ink-3" suppressHydrationWarning>{timeAgo(buyer.firstBuyAt)}</td>
+                            <td className="num text-right text-[11px]">{buyer.buys}</td>
+                            <td className="num pr-3 text-right text-[11px]">{compact(buyer.volumeUsd)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </TabsContent>
+
+              <TabsContent value="callouts" className="m-0">
+                {calloutsQuery.isLoading ? (
+                  <div className="space-y-2 p-3">{Array.from({ length: 3 }).map((_, index) => <div key={index} className="h-12 animate-pulse rounded bg-elevated" />)}</div>
+                ) : calloutsQuery.error ? (
+                  <p className="p-3 text-[12px] text-down">{errorMessage(calloutsQuery.error)}</p>
+                ) : (calloutsQuery.data?.callouts.length ?? 0) === 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-3 text-[12px] text-ink-3">
+                    No public callout has been published for this token yet.
+                    <Button asChild size="sm" variant="outline" className="h-7 text-[11px]"><Link href={`/social?token=${chain}:${address}`}>Publish the first callout</Link></Button>
+                  </div>
+                ) : (
+                  <div>
+                    <ul className="max-h-[340px] divide-y divide-line overflow-y-auto">
+                      {calloutsQuery.data?.callouts.map((callout) => (
+                        <li key={callout.id}>
+                          <Link href={`/social/${callout.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 hover:bg-hover/50">
+                            <span className={cn("text-[10px] font-medium uppercase", callout.direction === "bullish" ? "text-up" : callout.direction === "bearish" ? "text-down" : "text-ink-3")}>{callout.direction}</span>
+                            <span className="text-[12px] font-medium text-ink">@{callout.author.username}</span>
+                            <span className="min-w-0 flex-1 truncate text-[11px] text-ink-3">{callout.thesis}</span>
+                            <span className="num text-[10px] text-ink-3" suppressHydrationWarning>{timeAgo(callout.createdAt)}</span>
+                            <span className={cn("num text-[11px]", (callout.performance.returnBps ?? 0) > 0 ? "text-up" : (callout.performance.returnBps ?? 0) < 0 ? "text-down" : "text-ink-3")}>{formatBps(callout.performance.returnBps)}</span>
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="border-t border-line px-3 py-2 text-right">
+                      <Button asChild variant="ghost" size="sm" className="h-7 text-[11px]"><Link href={`/social?token=${chain}:${address}`}>Open in Social</Link></Button>
+                    </div>
+                  </div>
+                )}
+              </TabsContent>
+
               <TabsContent value="pools" className="m-0">
                 <div className="overflow-x-auto">
                   <table className="dt min-w-[620px]">
@@ -620,36 +768,6 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
         </aside>
       </div>
 
-      <Panel
-        title={`Token callouts · ${calloutsQuery.data?.callouts.length ?? 0}`}
-        action={<Button asChild variant="ghost" size="sm" className="h-7 text-[11px]"><Link href={`/social?token=${chain}:${address}`}>Open in Social</Link></Button>}
-        dense
-      >
-        {calloutsQuery.isLoading ? (
-          <div className="space-y-2 p-3">{Array.from({ length: 3 }).map((_, index) => <div key={index} className="h-12 animate-pulse rounded bg-elevated" />)}</div>
-        ) : calloutsQuery.error ? (
-          <p className="p-3 text-[12px] text-down">{errorMessage(calloutsQuery.error)}</p>
-        ) : (calloutsQuery.data?.callouts.length ?? 0) === 0 ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 p-3 text-[12px] text-ink-3">
-            No public callout has been published for this token yet.
-            <Button asChild size="sm" variant="outline" className="h-7 text-[11px]"><Link href={`/social?token=${chain}:${address}`}>Publish the first callout</Link></Button>
-          </div>
-        ) : (
-          <ul className="divide-y divide-line">
-            {calloutsQuery.data?.callouts.slice(0, 8).map((callout) => (
-              <li key={callout.id}>
-                <Link href={`/social/${callout.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 hover:bg-hover/50">
-                  <span className={cn("text-[10px] font-medium uppercase", callout.direction === "bullish" ? "text-up" : callout.direction === "bearish" ? "text-down" : "text-ink-3")}>{callout.direction}</span>
-                  <span className="text-[12px] font-medium text-ink">@{callout.author.username}</span>
-                  <span className="min-w-0 flex-1 truncate text-[11px] text-ink-3">{callout.thesis}</span>
-                  <span className="num text-[10px] text-ink-3" suppressHydrationWarning>{timeAgo(callout.createdAt)}</span>
-                  <span className={cn("num text-[11px]", (callout.performance.returnBps ?? 0) > 0 ? "text-up" : (callout.performance.returnBps ?? 0) < 0 ? "text-down" : "text-ink-3")}>{formatBps(callout.performance.returnBps)}</span>
-                </Link>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Panel>
     </div>
   );
 }

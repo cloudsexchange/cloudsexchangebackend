@@ -213,6 +213,8 @@ export function TrenchesFeed({ limit = 400 }: { limit?: number }) {
     queryFn: () => api<LiveSnapshot>(`/api/v1/market/live?view=trenches&limit=${limit}`),
     staleTime: 0,
     refetchOnWindowFocus: false,
+    // Poll fallback while SSE is down; slow safety net while it is up.
+    refetchInterval: connected ? 60_000 : 10_000,
   });
 
   useEffect(() => {

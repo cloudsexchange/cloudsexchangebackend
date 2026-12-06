@@ -686,7 +686,15 @@ export async function enrichAndStore(chain: string, address: string, source: str
     birdeyeConfigured() ? birdeyeTokenOverview(chain, address) : Promise.resolve(null),
     dexPairsForToken(address).catch(() => []),
   ]);
-  const dexPool = dexPairs.find((p) => p.chain === chain) ?? dexPairs[0] ?? null;
+  // DexScreener's token-pairs endpoint returns pairs where the tracked token
+  // can sit on either side. Only trust pairs where it is the base token —
+  // otherwise baseToken.name/symbol describe a different asset entirely
+  // (every row collapsing to the quote asset, e.g. AVAX/POL/WETH).
+  const wanted = address.toLowerCase();
+  const dexPool =
+    dexPairs.find(
+      (p) => p.chain === chain && p.baseToken.address.toLowerCase() === wanted,
+    ) ?? null;
   const incoming: Partial<LiveToken> & { chain: string; tokenAddress: string } = {
     chain,
     tokenAddress: address,

@@ -1,0 +1,152 @@
+{
+  "skills": {
+    "appkit": {
+      "commit": "919ed9b0e14ec11732a7d4b5dccae06bbae083d8",
+      "computedHash": "d71ce574f93e149326e9b09ce089a7448661c0e5e10e8965b841fda587debc9b",
+      "skillPath": "skills/appkit/SKILL.md",
+      "source": "reown-com/skills",
+      "sourceType": "github"
+    },
+    "design-taste-frontend": {
+      "commit": "952435f63acece7d2fcb4b4d3c1786c1c43603e0",
+      "computedHash": "b10eab0a9684cd09cf34c31ef04a3bf530a5f4404422f9c520d42372d670c7fc",
+      "skillPath": "skills/taste-skill/SKILL.md",
+      "source": "Leonxlnx/taste-skill",
+      "sourceType": "github"
+    },
+    "gmgn-callout": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "cde60b5c78a86a8cf438c973a792da47c0ef5f97de7eeeec85528f9d47ae2ca1",
+      "skillPath": "skills/gmgn-callout/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-callout-score": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "19cc43520326d3983f1a46b051dcb2b17304e307406f1c64353b590c191485cc",
+      "skillPath": "skills/gmgn-callout-score/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-contract-dd": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "7326b4d8192d4ce0b91e2a8e45b6ef6531433dbde30951998d3f86b24816d9fe",
+      "skillPath": "skills/gmgn-contract-dd/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-cooking": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "a6d06961f825a6a84476fe1faed9b853f1759224de27f072da46d37ba9b636c2",
+      "skillPath": "skills/gmgn-cooking/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-dev-score": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "41bf685df7c0d2bf4f4cbeb1bd01cd1539299c6842235f51abf22644c97ae261",
+      "skillPath": "skills/gmgn-dev-score/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-heat-rank": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "c88f2a6616276a74e1f8979adb6e21104e02c3b7f1ea4364cbf5e3351af788bc",
+      "skillPath": "skills/gmgn-heat-rank/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-holder-analysis": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "78096cefd1819b07c2e349c0cbf79be48836cf4d0618717503cd7c4a9e34bfee",
+      "skillPath": "skills/gmgn-holder-analysis/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-kline-pattern": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "adbdc6965c0b4fb793a6b94d149f0bd06fb9f4e78cd047ff90c75e804024ac13",
+      "skillPath": "skills/gmgn-kline-pattern/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-market": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "cca19773a3f87d0206da25d7fb13ed4236ff68c7e9ed2bea596bd386c6cbf6de",
+      "skillPath": "skills/gmgn-market/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-narrative": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "5be9f51a4559b210a00019a77b7ab5650d588444482a1771e1c17a02f2808017",
+      "skillPath": "skills/gmgn-narrative/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-portfolio": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "7f25cccb4b2740e68a1588cb7848e0377a201bb4f518090206df9a684788aea1",
+      "skillPath": "skills/gmgn-portfolio/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-swap": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "7cdb3277b3cc6effd55b43635286cb09f797c6c83f3d290e82294d45c6e828e2",
+      "skillPath": "skills/gmgn-swap/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-token": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "3fb24b041a79f02bafe3821b51fa7ce778570ddd19c790b186721a4c51df5fcd",
+      "skillPath": "skills/gmgn-token/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-token-buy": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "1788ed424ed345415513c6e1183455192021e95fd747cfdb13098b765cc1baf4",
+      "skillPath": "skills/gmgn-token-buy/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-track": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "4bdc3ea673f4a8f4c93ec3dba5a1f191759d6cc52cb8a66a6413a44d8aad0e38",
+      "skillPath": "skills/gmgn-track/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-wallet-analysis": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "2f423945a3fa3dc93b268b964b75b6fc3542f503587b8efe181b10527f18750b",
+      "skillPath": "skills/gmgn-wallet-analysis/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-wallet-review": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "60be58b919436e5e0fa3fcbd0f3950dd8e7cc45d0c24fd86012c95811de6153f",
+      "skillPath": "skills/gmgn-wallet-review/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-wallet-score": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "5d2238668cd403956510af97e320d1078f9f8ba9b1a9b96a00de11050bfb7fcf",
+      "skillPath": "skills/gmgn-wallet-score/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    },
+    "gmgn-wallet-style": {
+      "commit": "2a134224bdf80160b9b4d7f1d652fef77dad96d1",
+      "computedHash": "ef90d94f172d171390c2b9a287efff193d08ec1932e4a6f2624ca1f033b54b5f",
+      "skillPath": "skills/gmgn-wallet-style/SKILL.md",
+      "source": "GMGNAI/gmgn-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

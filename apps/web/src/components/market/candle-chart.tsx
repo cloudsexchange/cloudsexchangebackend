@@ -10,6 +10,7 @@ import {
   type IChartApi,
   type ISeriesApi,
   type LineData,
+  type MouseEventParams,
   type UTCTimestamp,
 } from "lightweight-charts";
 import {
@@ -77,6 +78,12 @@ interface DrawingState {
 
 const FIB_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
 const FIB_EXTENSIONS = [1.272, 1.618, 2.618];
+
+const SECOND_POINT_TOOLS = new Set<DrawingTool>([
+  "trend", "ray", "xline", "rect", "fib", "measure", "long", "short",
+]);
+const needsSecondPointTool = (t: DrawingTool | null | undefined) =>
+  t != null && SECOND_POINT_TOOLS.has(t);
 
 const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -268,6 +275,15 @@ export function CandleChart({
   drawingsRef.current = state.drawings;
   const lastEventPointErrorLog = useRef(0);
   const lastPointerLog = useRef(0);
+  // Latest-value refs so chart subscriptions (registered once) always see
+  // current tool/draft/callback state.
+  const toolRef = useRef<DrawingTool>("cursor");
+  toolRef.current = tool;
+  const textDraftRef = useRef("");
+  textDraftRef.current = textDraft;
+  const paramPointRef = useRef<((param: MouseEventParams) => { point: ChartPoint; px: number; py: number } | null) | null>(null);
+  const redrawRef = useRef<() => void>(() => undefined);
+  const chartClickRef = useRef<((param: MouseEventParams) => void) | null>(null);
 
   /* ---------------- chart lifecycle ---------------- */
 
@@ -320,6 +336,15 @@ export function CandleChart({
     chart.priceScale("volume").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
 
     chart.subscribeCrosshairMove((param) => {
+      // Live preview for the second anchor of two-point drawing tools.
+      const draft = draftRef.current;
+      if (draft && needsSecondPointTool(toolRef.current) && param.point) {
+        const resolved = paramPointRef.current?.(param);
+        if (resolved) {
+          draft.point = resolved.point;
+          redrawRef.current();
+        }
+      }
       if (!param.time) {
         setLegend(null);
         return;
@@ -346,6 +371,13 @@ export function CandleChart({
           volume: volume?.value ?? 0,
         });
       }
+    });
+
+    // Click-to-draw goes through the chart's own event pipeline: it resolves
+    // time/logical/point natively, so drawing works even where raw DOM
+    // pointer hit-testing on the overlay canvas fails.
+    chart.subscribeClick((param) => {
+      chartClickRef.current?.(param);
     });
 
     chartRef.current = chart;
@@ -935,12 +967,103 @@ export function CandleChart({
     }
   }, [resolveEventPoint]);
 
+  /**
+   * Resolve a lightweight-charts mouse param into a ChartPoint. The library
+   * hands us widget coordinates plus its own time/logical resolution, which
+   * is more reliable than re-deriving them from DOM events.
+   */
+  const paramPoint = useCallback((param: MouseEventParams): { point: ChartPoint; px: number; py: number } | null => {
+    const chart = chartRef.current;
+    const s = series();
+    if (!chart || !s) return null;
+    const x = param.point?.x;
+    const y = param.point?.y;
+    if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+
+    // param.time is UTCTimestamp seconds for our data; BusinessDay objects
+    // appear on daily+ scales — normalize both to epoch seconds.
+    let time: number | null = null;
+    const rawTime = param.time as number | { year?: number; month?: number; day?: number } | string | undefined;
+    if (typeof rawTime === "number" && Number.isFinite(rawTime)) {
+      time = rawTime;
+    } else if (rawTime && typeof rawTime === "object") {
+      const day = rawTime as { year?: number; month?: number; day?: number };
+      if (day.year && day.month && day.day) {
+        time = Math.floor(Date.UTC(day.year, day.month - 1, day.day) / 1000);
+      }
+    } else if (typeof rawTime === "string") {
+      const parsed = Date.parse(rawTime);
+      if (Number.isFinite(parsed)) time = Math.floor(parsed / 1000);
+    }
+    if (time == null && typeof param.logical === "number" && Number.isFinite(param.logical)) {
+      const candles = candlesRef.current;
+      if (candles.length > 0) {
+        const idx = Math.min(Math.max(Math.round(param.logical), 0), candles.length - 1);
+        time = candles[idx]?.time ?? null;
+      }
+    }
+    if (time == null || !Number.isFinite(time)) return null;
+
+    let price = s.coordinateToPrice(y);
+    if (price == null || !Number.isFinite(price)) {
+      // Click landed in the volume strip or scale margins — clamp into the
+      // price band and retry, same as the DOM path.
+      const rect = containerRef.current?.getBoundingClientRect();
+      const paneH = rect ? Math.max(1, rect.height - (chart.timeScale().height?.() ?? 0)) : 0;
+      if (paneH > 0) {
+        const clampedY = Math.min(Math.max(y, paneH * 0.08), paneH * 0.78);
+        const retry = s.coordinateToPrice(clampedY);
+        if (retry != null && Number.isFinite(retry)) price = retry;
+      }
+    }
+    if (price == null || !Number.isFinite(price)) return null;
+
+    return { point: { time, price }, px: x, py: y };
+  }, []);
+
+  paramPointRef.current = paramPoint;
+  redrawRef.current = redraw;
+
+  // Drawing tools act on chart clicks (subscribeClick). Move/eraser stay on
+  // the overlay canvas because they need press-drag, and cursor leaves the
+  // chart's native pan/zoom untouched.
+  chartClickRef.current = (param: MouseEventParams) => {
+    const active = toolRef.current;
+    if (!active || active === "cursor" || active === "move" || active === "eraser") return;
+    const hit0 = paramPoint(param);
+    if (!hit0) return;
+    const { point, px, py } = hit0;
+
+    if (active === "text") {
+      const text = textDraftRef.current.trim() || "Note";
+      commit([...drawingsRef.current, { id: uid(), tool: "text", p1: point, text }]);
+      return;
+    }
+
+    if (!needsSecondPointTool(active)) {
+      commit([...drawingsRef.current, { id: uid(), tool: active as Drawing["tool"], p1: point }]);
+      return;
+    }
+
+    const existing = draftRef.current;
+    if (existing) {
+      const completed: Drawing = { ...existing.drawing, p2: point };
+      draftRef.current = null;
+      commit([...drawingsRef.current, completed]);
+      setTool("cursor");
+      redraw();
+      return;
+    }
+    draftRef.current = { drawing: { id: uid(), tool: active as Drawing["tool"], p1: point }, point, startX: px, startY: py };
+    setSelectedId(null);
+    redraw();
+  };
+
   const hitAt = useCallback((px: number, py: number): Drawing | null => {
     return hitTestPixels(px, py, drawingsRef.current, toX, toY);
   }, [toX, toY]);
 
-  const needsSecondPoint = (t: DrawingTool) =>
-    t === "trend" || t === "ray" || t === "xline" || t === "rect" || t === "fib" || t === "measure" || t === "long" || t === "short";
+  const needsSecondPoint = needsSecondPointTool;
 
   const onPointerDown = useCallback((event: React.PointerEvent) => {
     const hit0 = eventPoint(event);
@@ -1252,7 +1375,10 @@ export function CandleChart({
             ref={overlayRef}
             className={cn(
               "absolute inset-0 h-full w-full",
-              tool === "cursor" ? "pointer-events-none" : "pointer-events-auto cursor-crosshair",
+              // Only move/eraser need raw pointer drags. Drawing tools go
+              // through chart.subscribeClick, so the canvas must stay
+              // transparent to events or it would swallow every click.
+              tool === "move" || tool === "eraser" ? "pointer-events-auto cursor-crosshair" : "pointer-events-none",
             )}
             style={{ touchAction: "none" }}
             onPointerDown={onPointerDown}

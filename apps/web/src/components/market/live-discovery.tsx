@@ -244,6 +244,9 @@ export function LiveDiscovery({ view, limit = 200 }: { view: LiveView; limit?: n
     queryFn: () => api<LiveSnapshot>(`/api/v1/market/live?view=${view}&limit=${limit}`),
     staleTime: 0,
     refetchOnWindowFocus: false,
+    // SSE is the fast path; keep a slow poll as a safety net so rows keep
+    // updating even if the stream drops, and a faster one while disconnected.
+    refetchInterval: connected ? 60_000 : 10_000,
   });
 
   // Initial snapshot -> state.

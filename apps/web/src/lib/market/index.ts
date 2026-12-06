@@ -147,7 +147,12 @@ export async function getTokenDetail(chain: string, address: string): Promise<To
     birdeyeTokenOverview(chain, address),
   ]);
 
-  const chainPairs = dexPairs.filter((p) => p.chain === chain);
+  // Pairs returned for a token can have it on either side; only pairs where
+  // it is the base token carry its own name/symbol/price in baseToken fields.
+  const wanted = address.toLowerCase();
+  const chainPairs = dexPairs.filter(
+    (p) => p.chain === chain && p.baseToken.address.toLowerCase() === wanted,
+  );
   const bestDex = [...chainPairs].sort((a, b) => (b.liquidityUsd ?? 0) - (a.liquidityUsd ?? 0))[0] ?? null;
 
   if (!geckoDetail && !bestDex && !birdeye) return null;

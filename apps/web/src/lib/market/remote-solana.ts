@@ -264,6 +264,50 @@ export async function readWorkerHealth(): Promise<WorkerHealthReport> {
   return readHealth(redis, healthKey());
 }
 
+let sharedRedis: Redis | null = null;
+function sharedClient(): Redis | null {
+  const config = redisConfig();
+  if (!config) return null;
+  if (!sharedRedis) sharedRedis = new Redis({ ...config, automaticDeserialization: false });
+  return sharedRedis;
+}
+
+/**
+ * Point-read of the worker's trade stream for one mint. The in-memory
+ * tradeBuffer only exists on the serverless instance that happens to poll
+ * Redis, so REST routes (candles, trades) would see an empty "live" overlay
+ * most of the time. Reading the bounded Redis lists directly gives every
+ * instance the same fresh swaps the indexer just published.
+ */
+export async function readWorkerTradesForToken(tokenAddress: string, limit = 300): Promise<LiveTrade[]> {
+  const redis = sharedClient();
+  if (!redis || typeof tokenAddress !== "string" || tokenAddress.length < 20) return [];
+  try {
+    const rawEvents = await redis.lrange<string>(eventsKey(), 0, 1999);
+    let records: ParsedRecord[];
+    if (rawEvents.length > 0) {
+      records = rawEvents
+        .map(parseEventRecord)
+        .filter((record): record is ParsedRecord => record != null);
+    } else {
+      const rawTrades = await redis.lrange<string>(tradesKey(), 0, 999);
+      records = rawTrades
+        .map(parseTradeRecord)
+        .filter((record): record is ParsedRecord => record != null);
+    }
+    // Lists are newest-first; keep that order and cap per token.
+    const out: LiveTrade[] = [];
+    for (const record of records) {
+      if (record.kind !== "trade" || record.trade.tokenAddress !== tokenAddress) continue;
+      out.push(record.trade);
+      if (out.length >= limit) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export function startRemoteSolanaIndexer(handlers: RemoteSolanaHandlers): RemoteSolanaHandle {
   const config = redisConfig();
   if (!config) {

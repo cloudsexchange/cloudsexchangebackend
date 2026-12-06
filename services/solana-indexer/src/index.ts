@@ -493,12 +493,15 @@ async function handleTransaction(tx: HeliusTransaction, job: QueueJob): Promise<
   }
 }
 
-/** PumpPortal discovery events take the same outbox path as decoded txs. */
+/** PumpPortal events take the same outbox path as decoded txs — swaps also
+ * land on the trades key so candles/trade tapes see them immediately. */
 function publishPumpPortalEvent(event: DecodedSolanaEvent): void {
   counters.events += 1;
-  counters.discoveries += 1;
-  if (counters.discoveries <= 10 || counters.discoveries % 100 === 0) {
-    log("info", "PumpPortal discovery event", {
+  const isSwap = event.category === "swap";
+  if (isSwap) counters.trades += 1;
+  else counters.discoveries += 1;
+  if ((isSwap ? counters.trades : counters.discoveries) <= 10 || counters.events % 100 === 0) {
+    log("info", "PumpPortal event", {
       type: event.type,
       tokenMint: event.tokenMint,
       signature: event.signature,
@@ -514,14 +517,42 @@ function publishPumpPortalEvent(event: DecodedSolanaEvent): void {
     enqueuedAt: Date.now(),
     event: {
       ...event,
-      volumeUsd: null,
-      baseAmount: null,
-      quoteAmount: null,
+      volumeUsd: isSwap ? event.quoteUi : null,
+      baseAmount: isSwap ? event.tokenUi : null,
+      quoteAmount: isSwap ? event.quoteUi : null,
     },
   };
   outboxEvents.push(JSON.stringify(record));
   if (outboxEvents.length > config.maxListLength) {
     outboxEvents.splice(0, outboxEvents.length - config.maxListLength);
+  }
+
+  if (isSwap && event.tokenMint && event.side) {
+    const timestamp = event.blockTime != null
+      ? new Date(event.blockTime * 1000).toISOString()
+      : publishedAt;
+    outboxTrades.push(JSON.stringify({
+      v: 1,
+      workerId,
+      publishedAt,
+      trade: {
+        chain: "solana",
+        tokenAddress: event.tokenMint,
+        poolAddress: event.poolAddress,
+        txHash: event.signature,
+        side: event.side,
+        priceUsd: event.priceUsd,
+        volumeUsd: event.quoteUi,
+        baseAmount: event.tokenUi,
+        quoteAmount: event.quoteUi,
+        wallet: event.wallet,
+        timestamp,
+        ingestedAt: publishedAt,
+      },
+    }));
+    if (outboxTrades.length > config.maxListLength) {
+      outboxTrades.splice(0, outboxTrades.length - config.maxListLength);
+    }
   }
 }
 
@@ -780,6 +811,7 @@ async function main(): Promise<void> {
         url: config.pumpportalWsUrl,
         apiKey: config.pumpportalApiKey,
         enabled: true,
+        solPriceUsd: () => solPriceUsd,
       },
       {
         onEvent: publishPumpPortalEvent,

@@ -2,6 +2,7 @@ import { cached } from "@/lib/cache";
 import { birdeyeTrades } from "@/lib/birdeye";
 import { geckoTrades } from "./gecko";
 import { recentTrades } from "./live";
+import { readWorkerTradesForToken } from "./remote-solana";
 import type { Candle, MarketTrade, Timeframe } from "./types";
 import { SECOND_TIMEFRAMES, timeframeSeconds } from "./types";
 
@@ -117,11 +118,17 @@ export async function tradeCandles(
     30,
   );
 
-  // Overlay the shared live trade buffer (the same events that drive the
-  // discovery mini charts and the trade tape). This keeps candles current
-  // between provider polls without inventing prints: every extra trade is a
-  // real swap already decoded by the indexer.
-  const live: MarketTrade[] = recentTrades(chain, tokenAddress, 120).map((trade) => ({
+  // Overlay the indexer's swap prints. The Redis lists are the source of
+  // truth — the in-memory buffer only exists on whichever serverless instance
+  // happens to poll the worker feed, so on any other instance recentTrades()
+  // is empty and candles would look frozen. Both are merged and deduped.
+  const [workerTrades, buffered] = await Promise.all([
+    chain === "solana"
+      ? readWorkerTradesForToken(tokenAddress, 300).catch(() => [])
+      : Promise.resolve([]),
+    Promise.resolve(recentTrades(chain, tokenAddress, 120)),
+  ]);
+  const live: MarketTrade[] = [...workerTrades, ...buffered].map((trade) => ({
     ...trade,
     block: null,
   }));

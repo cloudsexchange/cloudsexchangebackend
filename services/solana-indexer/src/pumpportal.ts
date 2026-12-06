@@ -9,8 +9,9 @@ import type { DecodedSolanaEvent } from "@clouds/core/solana";
  * DecodedSolanaEvent shape the Helius/public-RPC pipeline emits, so they
  * flow through the identical Redis -> Vercel path with no consumer changes.
  *
- * Metered subscriptions (subscribeTokenTrade / subscribeAccountTrade) are
- * deliberately NOT used — they require a paid plan.
+ * subscribeTokenTrade is free and emits every pump.fun / PumpSwap swap in
+ * real time — it is the primary trade source while RPC WebSockets are down.
+ * subscribeAccountTrade (per-wallet tracking) is metered and NOT used.
  */
 
 export interface PumpPortalConfig {
@@ -18,6 +19,8 @@ export interface PumpPortalConfig {
   url: string;
   apiKey: string | null;
   enabled: boolean;
+  /** SOL/USD reference price for converting quote amounts to USD. */
+  solPriceUsd?: () => number | null;
 }
 
 export interface PumpPortalHandlers {
@@ -36,9 +39,11 @@ interface PumpPortalFrame {
   pool?: string;
   blockTime?: number;
   slot?: number;
+  solAmount?: number | string;
+  tokenAmount?: number | string;
 }
 
-const SUBSCRIPTIONS = ["subscribeNewToken", "subscribeMigration"] as const;
+const SUBSCRIPTIONS = ["subscribeNewToken", "subscribeMigration", "subscribeTokenTrade"] as const;
 const MAX_SEEN_MINTS = 50_000;
 const MAX_SEEN_SIGS = 50_000;
 
@@ -148,16 +153,46 @@ export class PumpPortalFeed {
     const mint = frame.mint ?? frame.tokenMint;
     if (!mint || typeof mint !== "string") return;
 
-    // Dedupe: new-token events by mint, everything else by signature.
     const signature = typeof frame.signature === "string" ? frame.signature : null;
+    const observedAt = new Date().toISOString();
+    const blockTime = typeof frame.blockTime === "number" ? frame.blockTime : null;
+
+    // Trade prints: txType is "buy"/"sell" on subscribeTokenTrade frames.
+    // Dedupe by signature — the same mint trades continuously.
+    if (frame.txType === "buy" || frame.txType === "sell") {
+      if (!signature || !this.remember(this.seenSigs, signature)) return;
+      const solAmount = Number(frame.solAmount);
+      const tokenAmount = Number(frame.tokenAmount);
+      if (!Number.isFinite(solAmount) || !Number.isFinite(tokenAmount) || tokenAmount <= 0) return;
+      const solPrice = this.config.solPriceUsd?.() ?? null;
+      const quoteUsd = solPrice != null && Number.isFinite(solPrice) ? solAmount * solPrice : null;
+      const event: DecodedSolanaEvent = {
+        type: frame.txType === "buy" ? "BUY" : "SELL",
+        category: "swap",
+        signature,
+        slot: typeof frame.slot === "number" ? frame.slot : null,
+        blockTime,
+        program: "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+        programLabel: "pumpfun",
+        tokenMint: mint,
+        poolAddress: typeof frame.pool === "string" ? frame.pool : typeof frame.bondingCurveKey === "string" ? frame.bondingCurveKey : null,
+        side: frame.txType,
+        wallet: typeof frame.traderPublicKey === "string" ? frame.traderPublicKey : null,
+        tokenUi: tokenAmount,
+        quoteUi: quoteUsd,
+        priceUsd: quoteUsd != null ? quoteUsd / tokenAmount : null,
+        observedAt,
+      };
+      this.handlers.onEvent(event);
+      return;
+    }
+
+    // Dedupe: new-token events by mint, everything else by signature.
     const isMigration = frame.txType === "migrate" || frame.txType === "migration" || Boolean(frame.pool);
     const dedupeKey = isMigration ? (signature ?? mint) : mint;
     const seenSet = isMigration ? this.seenSigs : this.seenMints;
     if (!this.remember(seenSet, dedupeKey)) return;
     if (signature && !isMigration) this.remember(this.seenSigs, signature);
-
-    const observedAt = new Date().toISOString();
-    const blockTime = typeof frame.blockTime === "number" ? frame.blockTime : null;
 
     const event: DecodedSolanaEvent = {
       type: isMigration ? "NEW_POOL" : "NEW_TOKEN",

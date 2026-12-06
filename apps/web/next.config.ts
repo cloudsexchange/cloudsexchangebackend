@@ -5,7 +5,9 @@ const securityHeaders = [
   { key: "X-Frame-Options", value: "SAMEORIGIN" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
   { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
-  { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+  // same-origin-allow-popups keeps opener isolation while letting wallet
+  // provider popups (Base, Coinbase Smart Wallet, Privy) communicate back.
+  { key: "Cross-Origin-Opener-Policy", value: "same-origin-allow-popups" },
   {
     key: "Content-Security-Policy",
     value: [
@@ -15,6 +17,8 @@ const securityHeaders = [
       "img-src 'self' data: blob: https:",
       "font-src 'self' data:",
       "connect-src 'self' https: wss:",
+      // Privy renders its auth flow in a cross-origin iframe.
+      "frame-src 'self' https://auth.privy.io https://*.privy.io",
       "frame-ancestors 'self'",
       "base-uri 'self'",
       "form-action 'self'",

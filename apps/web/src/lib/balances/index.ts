@@ -19,7 +19,7 @@ import {
   scroll,
 } from "viem/chains";
 import { normalizeAddress, requireChain } from "@clouds/core";
-import { evmRpcUrl, solanaRpcUrl } from "@/lib/env";
+import { evmRpcUrl, solanaPublicRpcUrl, solanaRpcUrl } from "@/lib/env";
 import { tokenPrices } from "@/lib/market/prices";
 
 export interface TokenBalance {
@@ -206,12 +206,43 @@ async function enrich(balances: TokenBalance[], nativePriceAddress?: string): Pr
   }
 }
 
+async function fetchSolanaAccounts(connection: Connection, owner: PublicKey) {
+  const legacyPromise = connection.getParsedTokenAccountsByOwner(owner, {
+    programId: new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"),
+  });
+  const token2022Promise = connection
+    .getParsedTokenAccountsByOwner(owner, { programId: new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb") })
+    .catch(() => ({ value: [] as Awaited<typeof legacyPromise>["value"] }));
+  const [legacy, token2022] = await Promise.all([legacyPromise, token2022Promise]);
+  return [...legacy.value, ...token2022.value];
+}
+
 export async function getSolanaBalances(address: string): Promise<WalletBalances> {
   const chain = "solana";
-  const connection = new Connection(solanaRpcUrl(), "confirmed");
   const owner = new PublicKey(address);
-  const lamports = await connection.getBalance(owner);
   const nativeDef = requireChain("solana");
+
+  // Primary RPC is Helius when configured; if it rejects (bad key, outage)
+  // fall back to the public endpoint so balances degrade instead of 502ing.
+  const endpoints = [solanaRpcUrl(), solanaPublicRpcUrl()];
+  let lamports = 0n;
+  let accounts: Awaited<ReturnType<typeof fetchSolanaAccounts>> = [];
+  let source = "Solana RPC (token accounts) + DexScreener prices";
+  let lastError: unknown = null;
+  for (const [index, endpoint] of endpoints.entries()) {
+    try {
+      const connection = new Connection(endpoint, "confirmed");
+      lamports = await connection.getBalance(owner);
+      accounts = await fetchSolanaAccounts(connection, owner);
+      if (index > 0) source = "Solana public RPC (token accounts) + DexScreener prices";
+      lastError = null;
+      break;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (lastError) throw lastError;
+
   const balances: TokenBalance[] = [
     {
       chain,
@@ -228,15 +259,7 @@ export async function getSolanaBalances(address: string): Promise<WalletBalances
     },
   ];
 
-  const legacyPromise = connection.getParsedTokenAccountsByOwner(owner, {
-    programId: new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"),
-  });
-  const token2022Promise = connection
-    .getParsedTokenAccountsByOwner(owner, { programId: new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb") })
-    .catch(() => ({ value: [] as Awaited<typeof legacyPromise>["value"] }));
-  const [legacy, token2022] = await Promise.all([legacyPromise, token2022Promise]);
-
-  for (const account of [...legacy.value, ...token2022.value]) {
+  for (const account of accounts) {
     const info = account.account.data.parsed?.info;
     if (!info?.mint || !info?.tokenAmount) continue;
     const ui = Number(info.tokenAmount.uiAmount ?? 0);
@@ -267,7 +290,7 @@ export async function getSolanaBalances(address: string): Promise<WalletBalances
     totalUsd: priced.length > 0 ? total : null,
     pricedTokens: priced.length,
     unpricedTokens: balances.length - priced.length,
-    source: "Solana RPC (token accounts) + DexScreener prices",
+    source,
     warning:
       balances.some((b) => b.valueUsd == null)
         ? "Some token balances have no reliable USD price and are excluded from the total."

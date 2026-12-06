@@ -126,10 +126,16 @@ export function workerSecret(): string | null {
 }
 
 export function solanaRpcUrl(): string {
-  if (process.env.HELIUS_API_KEY) {
-    return `https://mainnet.helius-rpc.com/?api-key=${process.env.HELIUS_API_KEY}`;
+  const key = process.env.HELIUS_API_KEY?.trim();
+  if (key) {
+    return `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(key)}`;
   }
   return process.env.SOLANA_RPC_URL ?? "https://api.mainnet-beta.solana.com";
+}
+
+/** Public mainnet endpoint used as a last-resort fallback for read-only calls. */
+export function solanaPublicRpcUrl(): string {
+  return "https://api.mainnet-beta.solana.com";
 }
 
 export function evmRpcUrl(chain: string): string | null {

@@ -946,7 +946,7 @@ export function CandleChart({
     const hit0 = eventPoint(event);
     if (tool !== "cursor" && Date.now() - lastPointerLog.current > 2_000) {
       lastPointerLog.current = Date.now();
-      console.debug("[candle-chart] pointerdown", {
+      console.info("[candle-chart] pointerdown", {
         tool,
         resolved: hit0 != null,
         point: hit0?.point ?? null,

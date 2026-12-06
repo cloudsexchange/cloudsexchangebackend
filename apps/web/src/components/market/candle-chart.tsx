@@ -343,7 +343,9 @@ export function CandleChart({
   const [stayInMode, setStayInMode] = useState(false);
   const [lockDrawings, setLockDrawings] = useState(false);
   const [markerInfo, setMarkerInfo] = useState<{ side: "buy" | "sell"; volumeUsd: number | null; priceUsd: number | null; txHash: string; wallet: string | null; time: number } | null>(null);
-  const [markerFilter, setMarkerFilter] = useState({ buys: true, sells: true, largeOnly: false });
+  // Trade markers are opt-in: on busy tokens every swap would otherwise draw
+  // an arrow on the candles. Users enable categories from the Markers menu.
+  const [markerFilter, setMarkerFilter] = useState({ buys: false, sells: false, largeOnly: false });
   const magnetRef = useRef(false);
   magnetRef.current = magnet;
   const stayRef = useRef(false);
@@ -354,6 +356,7 @@ export function CandleChart({
   const strokeRef = useRef<{ points: ChartPoint[] } | null>(null);
   const dragCreateRef = useRef<{ start: ChartPoint; current: ChartPoint | null; moved: boolean; startClient: { x: number; y: number } } | null>(null);
   const markerMetaRef = useRef<Map<string, TradeMarkerInput>>(new Map());
+  const fitSignatureRef = useRef<string | null>(null);
   const suppressClickRef = useRef(0);
   const resolveClientPointRef = useRef<((clientX: number, clientY: number) => { point: ChartPoint; px: number; py: number } | null) | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
@@ -593,7 +596,16 @@ export function CandleChart({
     lineSeries.setData(connected.map(toLine));
     areaSeries.setData(connected.map(toArea));
     volumeSeries.setData(connected.map(toVolume));
-    if (connected.length > 0) chartRef.current?.timeScale().fitContent();
+    // Fit only when the visible window actually changes (timeframe switch,
+    // first load, or the leading candle sliding out of the buffer). Refitting
+    // on every poll rescaled the price axis constantly — the "fragmented"
+    // 1s-chart look — and fought the user's own zoom/pan.
+    const firstTime = connected[0]?.time ?? 0;
+    const sig = `${timeframe}:${firstTime}`;
+    if (connected.length > 0 && fitSignatureRef.current !== sig) {
+      fitSignatureRef.current = sig;
+      chartRef.current?.timeScale().fitContent();
+    }
   }, [candles, timeframe]);
 
   /* ---------------- indicators ---------------- */

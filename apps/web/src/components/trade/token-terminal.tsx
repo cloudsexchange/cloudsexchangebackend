@@ -46,6 +46,7 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
   const lastCandlesRefetch = useRef(0);
   const lastTradesRefetch = useRef(0);
   const [freshTradeKeys, setFreshTradeKeys] = useState<Set<string>>(new Set());
+  const [tradeFilter, setTradeFilter] = useState<"all" | "buy" | "sell">("all");
   const knownTradesRef = useRef<Set<string> | null>(null);
   const [liveTrades, setLiveTrades] = useState<LiveTrade[]>([]);
   const [latency, setLatency] = useState<LiveLatencyStats | null>(null);
@@ -74,7 +75,7 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
     retry: 2,
     // Poll tightly on every timeframe — the forming candle and latest trades
     // keep moving without a page reload.
-    refetchInterval: subMinute ? 3_000 : 6_000,
+    refetchInterval: subMinute ? 2_000 : 5_000,
     refetchOnWindowFocus: true,
   });
   candlesRefetchRef.current = () => void candlesQuery.refetch();
@@ -83,8 +84,8 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
     queryKey: ["trades", chain, address],
     queryFn: () => api<{ trades: MarketTrade[]; pool: string | null }>(`/api/v1/market/token/${chain}/${address}/trades`),
     enabled: detailQuery.isSuccess,
-    staleTime: 1_500,
-    refetchInterval: 2_500,
+    staleTime: 1_000,
+    refetchInterval: 1_500,
     refetchOnWindowFocus: true,
   });
   tradesRefetchRef.current = () => void tradesQuery.refetch();
@@ -140,11 +141,11 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
         setLiveTick({ priceUsd: t.priceUsd, at: Date.now() });
       }
       const now = Date.now();
-      if (now - lastCandlesRefetch.current > 2_500) {
+      if (now - lastCandlesRefetch.current > 1_200) {
         lastCandlesRefetch.current = now;
         candlesRefetchRef.current?.();
       }
-      if (now - lastTradesRefetch.current > 1_200) {
+      if (now - lastTradesRefetch.current > 800) {
         lastTradesRefetch.current = now;
         tradesRefetchRef.current?.();
       }
@@ -258,6 +259,10 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
   // Wallet aggregates over the visible trade window (polled feed + SSE prints).
   const traderStats = useMemo(() => topTraders(trades, 20), [trades]);
   const earlyBuyerStats = useMemo(() => earlyBuyers(trades, 20), [trades]);
+  const visibleTrades = useMemo(
+    () => (tradeFilter === "all" ? trades : trades.filter((t) => t.side === tradeFilter)),
+    [trades, tradeFilter],
+  );
 
   if (detailQuery.isLoading) {
     return (
@@ -428,9 +433,24 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
                   <TabsTrigger value="pools" className="h-9 shrink-0 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Pools ({detail.pools.length})</TabsTrigger>
                   <TabsTrigger value="info" className="h-9 shrink-0 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Info</TabsTrigger>
                 </TabsList>
-                <Button variant="ghost" size="icon-sm" onClick={() => void tradesQuery.refetch()} aria-label="Refresh trades">
-                  <RefreshCw className={cn("h-3 w-3", tradesQuery.isFetching && "animate-spin")} />
-                </Button>
+                <div className="flex items-center gap-1">
+                  {(["all", "buy", "sell"] as const).map((f) => (
+                    <button
+                      key={f}
+                      onClick={() => setTradeFilter(f)}
+                      className={cn(
+                        "focus-ring h-6 rounded px-1.5 text-[10px] capitalize",
+                        tradeFilter === f ? "bg-hover text-ink" : "text-ink-3 hover:text-ink-2",
+                      )}
+                      aria-pressed={tradeFilter === f}
+                    >
+                      {f === "all" ? "All" : f === "buy" ? "Buys" : "Sells"}
+                    </button>
+                  ))}
+                  <Button variant="ghost" size="icon-sm" onClick={() => void tradesQuery.refetch()} aria-label="Refresh trades">
+                    <RefreshCw className={cn("h-3 w-3", tradesQuery.isFetching && "animate-spin")} />
+                  </Button>
+                </div>
               </div>
 
               <TabsContent value="trades" className="m-0">
@@ -457,7 +477,10 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
                       {!tradesQuery.isLoading && !tradesQuery.error && (tradesQuery.data?.trades.length ?? 0) === 0 ? (
                         <tr><td colSpan={7} className="px-3 py-8 text-center text-[12px] text-ink-3">No recent trades were returned for this pool.</td></tr>
                       ) : null}
-                      {trades.map((trade) => {
+                      {!tradesQuery.isLoading && !tradesQuery.error && (tradesQuery.data?.trades.length ?? 0) > 0 && visibleTrades.length === 0 ? (
+                        <tr><td colSpan={7} className="px-3 py-8 text-center text-[12px] text-ink-3">No {tradeFilter === "buy" ? "buy" : "sell"} trades in the current window.</td></tr>
+                      ) : null}
+                      {visibleTrades.map((trade) => {
                         const tradeKey = `${trade.txHash}:${trade.timestamp}:${trade.side}`;
                         return (
                         <tr key={tradeKey} className={freshTradeKeys.has(tradeKey) ? "feed-enter" : undefined}>
@@ -467,7 +490,25 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
                             {trade.baseAmount != null ? `${trade.baseAmount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${token.symbol}` : "—"}
                           </td>
                           <td className="num text-right text-[11px] text-ink-2">{compact(trade.volumeUsd)}</td>
-                          <td className="num text-[11px] text-ink-3">{trade.wallet ? shortAddress(trade.wallet, 4, 4) : "—"}</td>
+                          <td className="num text-[11px] text-ink-3">
+                            {trade.wallet ? (
+                              explorer ? (
+                                <a
+                                  href={`${explorer.address}${trade.wallet}`}
+                                  target="_blank"
+                                  rel="noreferrer noopener"
+                                  className="hover:text-ink-2 hover:underline"
+                                  title={trade.wallet}
+                                >
+                                  {shortAddress(trade.wallet, 4, 4)}
+                                </a>
+                              ) : (
+                                shortAddress(trade.wallet, 4, 4)
+                              )
+                            ) : (
+                              "—"
+                            )}
+                          </td>
                           <td className="num text-right text-[10px] text-ink-3" suppressHydrationWarning>{timeAgo(trade.timestamp)}</td>
                           <td className="pr-3 text-right">
                             {explorer ? (

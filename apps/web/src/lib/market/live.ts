@@ -4,7 +4,7 @@ import { startSolanaIndexer } from "@/lib/indexer/solana";
 import { startRemoteSolanaIndexer } from "@/lib/market/remote-solana";
 import { startEvmIndexer } from "@/lib/indexer/evm";
 import { tokenPrices } from "@/lib/market/prices";
-import { cached } from "@/lib/cache";
+import { cached, cacheGet, cacheSet } from "@/lib/cache";
 import { dexDiscoveryPools, dexPairsForToken, dexTokenImages } from "@/lib/market/dexscreener";
 import { geckoPools } from "@/lib/market/gecko";
 import { displayMarketCap } from "@/lib/market/plausible";
@@ -648,6 +648,53 @@ export function liveSnapshot(view: "new-pairs" | "new-pools" | "new-tokens" | "t
 }
 
 /* ------------------------------------------------------------------ */
+/* Shared warm snapshot                                                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Serverless instances each keep a private in-memory store, so a cold
+ * instance used to render empty Trenches/Discover tables until polls and
+ * enrichment repopulated it. Every instance periodically publishes the
+ * union of its ranked views to Redis; cold instances hydrate their store
+ * from that snapshot on boot so first paint already has real rows.
+ * Volatile fields (priceHistory, intervals) are stripped — they are
+ * recomputed locally and would bloat the payload.
+ */
+const SNAPSHOT_KEY = "marketsnapshot:v1";
+const SNAPSHOT_TTL_S = 120;
+const SNAPSHOT_WRITE_MS = 45_000;
+const SNAPSHOT_MIN_TOKENS = 80;
+const SNAPSHOT_VIEWS = ["all", "trenches", "trending", "new-pairs", "new-pools", "new-tokens", "callouts"] as const;
+
+function snapshotTokens(): LiveToken[] {
+  const seen = new Set<string>();
+  const out: LiveToken[] = [];
+  for (const view of SNAPSHOT_VIEWS) {
+    for (const token of liveSnapshot(view, 250)) {
+      const k = keyOf(token.chain, token.tokenAddress);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const { priceHistory: _ph, intervals: _iv, ...rest } = token;
+      out.push(rest as LiveToken);
+    }
+  }
+  return out;
+}
+
+function hydrateFromSnapshot(tokens: LiveToken[]) {
+  let added = 0;
+  for (const token of tokens) {
+    const k = keyOf(token.chain, token.tokenAddress);
+    const existing = store.get(k);
+    // Never let a stale snapshot overwrite fresher local state.
+    if (existing && existing.updatedAt >= token.updatedAt) continue;
+    store.set(k, token);
+    added += 1;
+  }
+  if (added > 0) prune();
+}
+
+/* ------------------------------------------------------------------ */
 /* Feed orchestration                                                  */
 /* ------------------------------------------------------------------ */
 
@@ -886,11 +933,24 @@ export function ensureLiveFeed() {
   // Initial backfill so the first snapshot is not empty.
   void Promise.allSettled([pollGeckoNewPools(), pollDexProfiles(), pollBirdeyeTrending()]);
 
+  // Warm start: seed this instance's store from the shared Redis snapshot
+  // published by warmer instances, then keep publishing our own view union
+  // so the next cold start is never empty either.
+  void cacheGet<LiveToken[]>(SNAPSHOT_KEY)
+    .then((seed) => { if (seed?.length) hydrateFromSnapshot(seed); })
+    .catch(() => undefined);
+
   // Recurring polls.
   const timers: ReturnType<typeof setInterval>[] = [
     setInterval(() => void pollGeckoNewPools(), 60_000),
     setInterval(() => void pollDexProfiles(), 30_000),
     setInterval(() => void pollBirdeyeTrending(), 45_000),
+    setInterval(() => {
+      // Only well-populated instances publish — a cold instance must not
+      // overwrite a good snapshot with its half-warm store.
+      if (store.size < SNAPSHOT_MIN_TOKENS) return;
+      void cacheSet(SNAPSHOT_KEY, snapshotTokens(), SNAPSHOT_TTL_S).catch(() => undefined);
+    }, SNAPSHOT_WRITE_MS),
   ];
 
   // Chain-level indexers (best-effort, auto-reconnect inside each adapter).

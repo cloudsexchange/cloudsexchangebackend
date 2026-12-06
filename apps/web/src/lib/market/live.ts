@@ -4,6 +4,7 @@ import { startSolanaIndexer } from "@/lib/indexer/solana";
 import { startRemoteSolanaIndexer } from "@/lib/market/remote-solana";
 import { startEvmIndexer } from "@/lib/indexer/evm";
 import { tokenPrices } from "@/lib/market/prices";
+import { cached } from "@/lib/cache";
 import { dexDiscoveryPools, dexPairsForToken, dexTokenImages } from "@/lib/market/dexscreener";
 import { geckoPools } from "@/lib/market/gecko";
 import { displayMarketCap } from "@/lib/market/plausible";
@@ -686,39 +687,72 @@ export async function enrichAndStore(chain: string, address: string, source: str
     for (const [k, at] of enrichLastTry) if (at < cutoff) enrichLastTry.delete(k);
   }
   const promise = (async () => {
-  const [overview, dexPairs] = await Promise.all([
-    birdeyeConfigured() ? birdeyeTokenOverview(chain, address) : Promise.resolve(null),
-    dexPairsForToken(address).catch(() => []),
-  ]);
-  // DexScreener's token-pairs endpoint returns pairs where the tracked token
-  // can sit on either side. Only trust pairs where it is the base token —
-  // otherwise baseToken.name/symbol describe a different asset entirely
-  // (every row collapsing to the quote asset, e.g. AVAX/POL/WETH).
-  const wanted = address.toLowerCase();
+  const addressKey = address.toLowerCase();
+  // Stable identity metadata (name/symbol/logo/pool/holders/launchpad) is
+  // cached in Redis so every serverless instance shares one provider lookup
+  // instead of each re-calling Birdeye/DexScreener — this is what made new
+  // tokens take minutes to show names and logos. Volatile market stats are
+  // deliberately excluded and always read from the freshest pair lookup.
+  const meta = await cached(
+    `enrichmeta:${chain}:${addressKey}`,
+    120,
+    async () => {
+      const [overview, pairs] = await Promise.all([
+        birdeyeConfigured() ? birdeyeTokenOverview(chain, address).catch(() => null) : Promise.resolve(null),
+        dexPairsForToken(address).catch(() => []),
+      ]);
+      // DexScreener's token-pairs endpoint returns pairs where the tracked token
+      // can sit on either side. Only trust pairs where it is the base token —
+      // otherwise baseToken.name/symbol describe a different asset entirely
+      // (every row collapsing to the quote asset, e.g. AVAX/POL/WETH).
+      const dexPool =
+        pairs.find(
+          (p) => p.chain === chain && p.baseToken.address.toLowerCase() === addressKey,
+        ) ?? null;
+      return {
+        name: overview?.name ?? dexPool?.baseToken.name ?? null,
+        symbol: overview?.symbol ?? dexPool?.baseToken.symbol ?? null,
+        imageUrl: overview?.logo ?? dexPool?.imageUrl ?? null,
+        poolAddress: dexPool?.poolAddress ?? null,
+        dex: dexPool?.dex ?? null,
+        createdAt: overview?.createdAt ?? dexPool?.createdAt ?? null,
+        launchpad: overview?.launchpad ?? null,
+        holders: overview?.holderCount ?? null,
+        marketCapUsd: overview?.marketCapUsd ?? dexPool?.marketCapUsd ?? null,
+        fdvUsd: overview?.fdvUsd ?? dexPool?.fdvUsd ?? null,
+        liquidityUsd: overview?.liquidityUsd ?? dexPool?.liquidityUsd ?? null,
+      };
+    },
+    600,
+  ).catch(() => null);
+
+  const dexPairs = await dexPairsForToken(address).catch(() => []);
+  const wanted = addressKey;
   const dexPool =
     dexPairs.find(
       (p) => p.chain === chain && p.baseToken.address.toLowerCase() === wanted,
     ) ?? null;
+  const m = meta?.value ?? null;
   const incoming: Partial<LiveToken> & { chain: string; tokenAddress: string } = {
     chain,
     tokenAddress: address,
     source,
-    poolAddress: hint?.poolAddress ?? dexPool?.poolAddress ?? existing?.poolAddress ?? null,
-    dex: hint?.dex ?? dexPool?.dex ?? existing?.dex ?? null,
-    name: overview?.name ?? dexPool?.baseToken.name ?? existing?.name,
-    symbol: overview?.symbol ?? dexPool?.baseToken.symbol ?? existing?.symbol,
-    imageUrl: overview?.logo ?? dexPool?.imageUrl ?? existing?.imageUrl ?? null,
-    priceUsd: overview?.priceUsd ?? dexPool?.priceUsd ?? existing?.priceUsd ?? null,
-    marketCapUsd: overview?.marketCapUsd ?? dexPool?.marketCapUsd ?? existing?.marketCapUsd ?? null,
-    fdvUsd: overview?.fdvUsd ?? dexPool?.fdvUsd ?? existing?.fdvUsd ?? null,
-    liquidityUsd: overview?.liquidityUsd ?? dexPool?.liquidityUsd ?? existing?.liquidityUsd ?? null,
+    poolAddress: hint?.poolAddress ?? m?.poolAddress ?? dexPool?.poolAddress ?? existing?.poolAddress ?? null,
+    dex: hint?.dex ?? m?.dex ?? dexPool?.dex ?? existing?.dex ?? null,
+    name: m?.name ?? dexPool?.baseToken.name ?? existing?.name,
+    symbol: m?.symbol ?? dexPool?.baseToken.symbol ?? existing?.symbol,
+    imageUrl: m?.imageUrl ?? dexPool?.imageUrl ?? existing?.imageUrl ?? null,
+    priceUsd: dexPool?.priceUsd ?? existing?.priceUsd ?? null,
+    marketCapUsd: dexPool?.marketCapUsd ?? m?.marketCapUsd ?? existing?.marketCapUsd ?? null,
+    fdvUsd: dexPool?.fdvUsd ?? m?.fdvUsd ?? existing?.fdvUsd ?? null,
+    liquidityUsd: dexPool?.liquidityUsd ?? m?.liquidityUsd ?? existing?.liquidityUsd ?? null,
     volume: dexPool ? dexPool.volume : existing?.volume,
     change: dexPool ? dexPool.change : existing?.change,
     txns: dexPool ? dexPool.txns : existing?.txns,
-    createdAt: overview?.createdAt ?? dexPool?.createdAt ?? existing?.createdAt ?? null,
+    createdAt: m?.createdAt ?? dexPool?.createdAt ?? existing?.createdAt ?? null,
     boosted: hint?.boosted ?? existing?.boosted ?? false,
-    holders: overview?.holderCount ?? existing?.holders ?? null,
-    launchpad: overview?.launchpad ?? existing?.launchpad ?? null,
+    holders: m?.holders ?? existing?.holders ?? null,
+    launchpad: m?.launchpad ?? existing?.launchpad ?? null,
   };
   enqueue(merge(existing, incoming));
   })().finally(() => {

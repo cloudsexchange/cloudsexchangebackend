@@ -33,6 +33,7 @@ COPY apps/web/package.json apps/web/
 COPY packages/core/package.json packages/core/
 COPY packages/core/src packages/core/src
 COPY services/worker/package.json services/worker/
+COPY services/worker/src services/worker/src
 COPY services/solana-indexer/package.json services/solana-indexer/
 COPY services/solana-indexer/tsconfig.json services/solana-indexer/
 COPY services/solana-indexer/src services/solana-indexer/src

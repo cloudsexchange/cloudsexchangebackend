@@ -11,6 +11,7 @@ import {
 } from "@clouds/core/solana";
 import { ConfigError, readConfig, type WorkerConfig } from "./config";
 import { createLogger } from "./logger";
+import { CandleStore } from "./candles";
 import { LatencyTracker } from "./latency";
 import { fetchSolPriceUsd } from "./price";
 import { PumpPortalFeed } from "./pumpportal";
@@ -41,6 +42,7 @@ const version = process.env.npm_package_version ?? "0.1.0";
 
 const config = loadConfig();
 const sink = config.redis ? new RedisSink(config.redis.url, config.redis.token) : null;
+const candleStore = sink ? new CandleStore((key, value, ttl) => sink.setJson(key, value, ttl)) : null;
 const latency = new LatencyTracker();
 
 interface Counters {
@@ -471,6 +473,12 @@ async function handleTransaction(tx: HeliusTransaction, job: QueueJob): Promise<
           ingestedAt: publishedAt,
         },
       }));
+      candleStore?.onSwap({
+        mint: event.tokenMint,
+        priceUsd: event.priceUsd,
+        quoteUsd: event.quoteUi,
+        blockTime: event.blockTime,
+      });
     }
   }
 
@@ -553,6 +561,12 @@ function publishPumpPortalEvent(event: DecodedSolanaEvent): void {
     if (outboxTrades.length > config.maxListLength) {
       outboxTrades.splice(0, outboxTrades.length - config.maxListLength);
     }
+    candleStore?.onSwap({
+      mint: event.tokenMint,
+      priceUsd: event.priceUsd,
+      quoteUsd: event.quoteUi,
+      blockTime: event.blockTime,
+    });
   }
 }
 
@@ -694,6 +708,7 @@ function startTimers(): void {
   timers.push(setInterval(() => void refreshSolPrice(), config.solPriceRefreshMs));
   timers.push(setInterval(() => void flushOutbox(), config.publishBatchMs));
   timers.push(setInterval(() => void flushHealth(), config.heartbeatMs));
+  timers.push(setInterval(() => void candleStore?.flush().catch(() => undefined), 10_000));
   timers.push(setInterval(() => {
     log("info", "indexer summary", {
       connected,

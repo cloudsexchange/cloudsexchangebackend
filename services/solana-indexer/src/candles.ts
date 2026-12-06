@@ -1,0 +1,136 @@
+/**
+ * Worker-side OHLCV aggregation.
+ *
+ * Every decoded swap (Helius/public-RPC path and PumpPortal trade stream)
+ * updates in-memory candle buckets for a fixed set of intervals. A periodic
+ * flush writes the newest N candles per (mint, interval) to Redis as compact
+ * JSON, so the web candles route can merge a deep, continuously maintained
+ * live tail instead of relying only on the bounded trade lists.
+ *
+ * Buckets are UTC-aligned second boundaries — identical semantics to the
+ * web-side aggregateTrades(), so candles merge cleanly by timestamp.
+ */
+
+export interface CandlePoint {
+  t: number; // bucket start, epoch seconds
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  v: number; // USD volume
+  n: number; // trade count
+}
+
+const INTERVALS_SECONDS = [1, 5, 15, 30, 60, 300, 900, 1800, 3600, 14400, 86400, 604800] as const;
+const MAX_CANDLES_PER_KEY = 500;
+const MAX_MINTS = 3_000;
+export const CANDLE_KEY_PREFIX = "clouds:solana:candles";
+const KEY_TTL_SECONDS = 60 * 60 * 24 * 14;
+
+interface SwapInput {
+  mint: string;
+  /** USD price per token; trades without a valid price cannot form candles. */
+  priceUsd: number | null;
+  /** USD notional of the swap. */
+  quoteUsd: number | null;
+  blockTime: number | null;
+}
+
+export class CandleStore {
+  /** mint -> intervalSec -> bucketStartSec -> candle */
+  private readonly byMint = new Map<string, Map<number, Map<number, CandlePoint>>>();
+  private readonly dirty = new Set<string>();
+  private readonly touched = new Map<string, number>();
+
+  constructor(
+    private readonly publish: (key: string, value: string, ttlSeconds: number) => Promise<void>,
+  ) {}
+
+  onSwap(input: SwapInput): void {
+    const mint = input.mint;
+    const price = input.priceUsd;
+    if (!mint || price == null || !Number.isFinite(price) || price <= 0) return;
+    const tsSec = input.blockTime ?? Math.floor(Date.now() / 1000);
+    if (!Number.isFinite(tsSec) || tsSec <= 0) return;
+
+    let perMint = this.byMint.get(mint);
+    if (!perMint) {
+      if (this.byMint.size >= MAX_MINTS) this.evictOldest();
+      perMint = new Map();
+      this.byMint.set(mint, perMint);
+    }
+    this.touched.set(mint, Date.now());
+
+    for (const iv of INTERVALS_SECONDS) {
+      const bucket = Math.floor(tsSec / iv) * iv;
+      let perInterval = perMint.get(iv);
+      if (!perInterval) {
+        perInterval = new Map();
+        perMint.set(iv, perInterval);
+      }
+      const existing = perInterval.get(bucket);
+      if (!existing) {
+        perInterval.set(bucket, {
+          t: bucket,
+          o: price,
+          h: price,
+          l: price,
+          c: price,
+          v: input.quoteUsd != null && Number.isFinite(input.quoteUsd) ? Math.max(0, input.quoteUsd) : 0,
+          n: 1,
+        });
+      } else {
+        if (price > existing.h) existing.h = price;
+        if (price < existing.l) existing.l = price;
+        existing.c = price;
+        if (input.quoteUsd != null && Number.isFinite(input.quoteUsd)) existing.v += Math.max(0, input.quoteUsd);
+        existing.n += 1;
+      }
+      this.dirty.add(`${mint}:${iv}`);
+    }
+  }
+
+  private evictOldest(): void {
+    let oldestMint: string | null = null;
+    let oldestAt = Infinity;
+    for (const [mint, at] of this.touched) {
+      if (at < oldestAt) {
+        oldestAt = at;
+        oldestMint = mint;
+      }
+    }
+    if (oldestMint) {
+      this.byMint.delete(oldestMint);
+      this.touched.delete(oldestMint);
+      for (const iv of INTERVALS_SECONDS) this.dirty.delete(`${oldestMint}:${iv}`);
+    }
+  }
+
+  /** Write all dirty candle keys to Redis. Called on a fixed interval. */
+  async flush(): Promise<void> {
+    if (this.dirty.size === 0) return;
+    const keys = [...this.dirty];
+    this.dirty.clear();
+    await Promise.all(
+      keys.map(async (key) => {
+        const sep = key.lastIndexOf(":");
+        const mint = key.slice(0, sep);
+        const iv = Number(key.slice(sep + 1));
+        const perInterval = this.byMint.get(mint)?.get(iv);
+        if (!perInterval || perInterval.size === 0) return;
+        const candles = [...perInterval.values()]
+          .sort((a, b) => a.t - b.t)
+          .slice(-MAX_CANDLES_PER_KEY);
+        try {
+          await this.publish(`${CANDLE_KEY_PREFIX}:${mint}:${iv}`, JSON.stringify(candles), KEY_TTL_SECONDS);
+        } catch {
+          // transient Redis failure — next flush rewrites the same buckets
+        }
+      }),
+    );
+  }
+
+  get trackedMints(): number {
+    return this.byMint.size;
+  }
+}

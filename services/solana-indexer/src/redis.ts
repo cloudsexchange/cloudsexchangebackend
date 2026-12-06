@@ -66,6 +66,11 @@ export class RedisSink {
     await this.push(key, maxLength, records);
   }
 
+  /** Generic JSON string write with TTL — used by the candle store. */
+  async setJson(key: string, value: string, ttlSeconds: number): Promise<void> {
+    await this.redis.set(key, value, { ex: ttlSeconds });
+  }
+
   async writeHealth(key: string, snapshot: HealthSnapshot, ttlSeconds: number): Promise<void> {
     await this.redis.set(key, JSON.stringify(snapshot), { ex: ttlSeconds });
   }

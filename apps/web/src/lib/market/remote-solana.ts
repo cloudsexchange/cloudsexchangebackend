@@ -1,5 +1,6 @@
 import { Redis } from "@upstash/redis";
 import type { LiveTrade } from "./live";
+import type { Candle } from "./types";
 
 /**
  * Consumer for the standalone Railway Solana indexer.
@@ -303,6 +304,41 @@ export async function readWorkerTradesForToken(tokenAddress: string, limit = 300
       if (out.length >= limit) break;
     }
     return out;
+  } catch {
+    return [];
+  }
+}
+
+interface WorkerCandlePoint {
+  t: number;
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  v: number;
+}
+
+/**
+ * Read the worker's aggregated OHLCV buckets for one mint + interval. The
+ * indexer maintains these continuously from every decoded swap, so they
+ * carry the live tail (and deeper recent history) that provider OHLCV and
+ * the bounded trade lists cannot. Returns [] when absent or malformed.
+ */
+export async function readWorkerCandles(tokenAddress: string, intervalSec: number): Promise<Candle[]> {
+  const redis = sharedClient();
+  if (!redis || typeof tokenAddress !== "string" || tokenAddress.length < 20 || intervalSec <= 0) return [];
+  try {
+    const raw = await redis.get<string>(`clouds:solana:candles:${tokenAddress}:${intervalSec}`);
+    if (!raw) return [];
+    const points = JSON.parse(raw) as WorkerCandlePoint[];
+    if (!Array.isArray(points)) return [];
+    return points
+      .filter(
+        (p) =>
+          Number.isFinite(p.t) && Number.isFinite(p.o) && Number.isFinite(p.h) &&
+          Number.isFinite(p.l) && Number.isFinite(p.c),
+      )
+      .map((p) => ({ time: p.t, open: p.o, high: p.h, low: p.l, close: p.c, volume: p.v }));
   } catch {
     return [];
   }

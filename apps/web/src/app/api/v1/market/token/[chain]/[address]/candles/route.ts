@@ -4,6 +4,8 @@ import { getCandles, getTokenDetail, TIMEFRAMES, type Timeframe } from "@/lib/ma
 import { birdeyeConfigured, birdeyeOhlcv, type BirdeyeCandle } from "@/lib/birdeye";
 import { aggregateCandles, fallbackTimeframe, isSubMinute, subMinuteCandles, tradeCandles, timeframeSeconds } from "@/lib/market/candles";
 import { noteCandles } from "@/lib/market/candle-stats";
+import { readWorkerCandles } from "@/lib/market/remote-solana";
+import type { Candle } from "@/lib/market/types";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +17,25 @@ const VALID = new Set(TIMEFRAMES.map((t) => t.id));
 
 const toCandles = (rows: BirdeyeCandle[]) =>
   rows.map((c) => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume }));
+
+/**
+ * Merge the worker's continuously aggregated OHLCV buckets into whatever the
+ * providers returned. The store sees every decoded swap since boot, so it
+ * supplies the live tail (and deeper recent history) that provider OHLCV
+ * lags on — this is what makes minute+ charts update between provider polls.
+ * Store candles win on timestamp conflicts: they are built from the complete
+ * trade set, not a sampled provider feed.
+ */
+async function withWorkerTail(chain: string, address: string, timeframe: Timeframe, rows: Candle[]): Promise<Candle[]> {
+  if (chain !== "solana") return rows;
+  const iv = timeframeSeconds(timeframe);
+  if (iv == null) return rows;
+  const tail = await readWorkerCandles(address, iv).catch(() => []);
+  if (tail.length === 0) return rows;
+  const map = new Map(rows.map((c) => [c.time, c]));
+  for (const c of tail) map.set(c.time, c);
+  return [...map.values()].sort((a, b) => a.time - b.time);
+}
 
 export const GET = withApiContext<Context>(async (req, context, meta) => {
   const { chain, address } = await context.params;
@@ -46,7 +67,7 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
     noteCandles(timeframe, liveCandles.length);
     return json(
       {
-        candles: liveCandles,
+        candles: await withWorkerTail(chain, address, timeframe, liveCandles),
         timeframe,
         pool: null,
         count: liveCandles.length,
@@ -63,7 +84,7 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
       noteCandles(timeframe, birdeye.length);
       return json(
         {
-          candles: birdeye,
+          candles: await withWorkerTail(chain, address, timeframe, birdeye),
           timeframe,
           pool,
           count: birdeye.length,
@@ -89,7 +110,7 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
     noteCandles(timeframe, candles.length);
     return json(
       {
-        candles,
+        candles: await withWorkerTail(chain, address, timeframe, candles),
         timeframe,
         pool,
         count: candles.length,
@@ -117,7 +138,7 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
     noteCandles(timeframe, liveCandles.length);
     return json(
       {
-        candles: liveCandles,
+        candles: await withWorkerTail(chain, address, timeframe, liveCandles),
         timeframe,
         pool: null,
         count: liveCandles.length,
@@ -160,7 +181,7 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
   noteCandles(timeframe, candles.length);
   return json(
     {
-      candles,
+      candles: await withWorkerTail(chain, address, timeframe, candles),
       timeframe,
       pool,
       count: candles.length,

@@ -6,6 +6,7 @@ import type {
   CommentRecord,
   CopyEventRecord,
   CopyStrategyRecord,
+  FeeRateRecord,
   FeeRecord,
   NotificationRecord,
   OrderRecord,
@@ -15,7 +16,11 @@ import type {
   ReferralProgram,
   ReferralRewardRecord,
   ReportRecord,
+  TradeExecutionRecord,
   TradeRecord,
+  TradingFeeRecord,
+  TreasuryTransferRecord,
+  TreasuryWalletRecord,
   WalletRecord,
   WatchRecord,
 } from "./types";
@@ -1183,6 +1188,285 @@ export class SupabaseStore implements CloudStore {
         basis: String(r.basis),
         status: r.status as FeeRecord["status"],
         createdAt: String(r.created_at),
+      };
+    });
+  }
+
+  async listPendingTrades(limit: number) {
+    const rows = await this.many(
+      this.db.from("trades").select("*").eq("status", "pending").order("created_at", { ascending: true }).limit(limit),
+    );
+    return rows.map((r) => tradeFromRow(r as Row));
+  }
+
+  async listTreasuryWallets() {
+    const rows = await this.many(this.db.from("treasury_wallets").select("*").order("chain_id", { ascending: true }));
+    return rows.map((r) => {
+      const row = r as Row;
+      return {
+        id: String(row.id),
+        chainId: String(row.chain_id),
+        chainName: strOrNull(row.chain_name),
+        address: String(row.address),
+        asset: String(row.asset ?? "native"),
+        status: (row.status as TreasuryWalletRecord["status"]) ?? "active",
+        createdAt: String(row.created_at),
+      };
+    });
+  }
+
+  async upsertTreasuryWallet(input: Omit<TreasuryWalletRecord, "id" | "createdAt"> & { id?: string }) {
+    const row = await this.one(
+      this.db
+        .from("treasury_wallets")
+        .upsert(
+          {
+            ...(input.id ? { id: input.id } : {}),
+            chain_id: input.chainId,
+            chain_name: input.chainName,
+            address: input.address,
+            asset: input.asset,
+            status: input.status,
+          },
+          { onConflict: "chain_id,asset,address" },
+        )
+        .select("*")
+        .single(),
+    );
+    const r = row as Row;
+    return {
+      id: String(r.id),
+      chainId: String(r.chain_id),
+      chainName: strOrNull(r.chain_name),
+      address: String(r.address),
+      asset: String(r.asset ?? "native"),
+      status: (r.status as TreasuryWalletRecord["status"]) ?? "active",
+      createdAt: String(r.created_at),
+    };
+  }
+
+  async getFeeRate(feeType: string) {
+    const row = await this.one(
+      this.db
+        .from("fee_rates")
+        .select("*")
+        .eq("fee_type", feeType)
+        .eq("enabled", true)
+        .order("effective_from", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    );
+    if (!row) return null;
+    const r = row as Row;
+    return {
+      id: String(r.id),
+      feeType: String(r.fee_type),
+      feeRateBps: Number(r.fee_rate_bps),
+      enabled: Boolean(r.enabled),
+      effectiveFrom: String(r.effective_from),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  async setFeeRate(input: Omit<FeeRateRecord, "id" | "createdAt">) {
+    const row = await this.one(
+      this.db
+        .from("fee_rates")
+        .insert({
+          fee_type: input.feeType,
+          fee_rate_bps: input.feeRateBps,
+          enabled: input.enabled,
+          effective_from: input.effectiveFrom,
+        })
+        .select("*")
+        .single(),
+    );
+    const r = row as Row;
+    return {
+      id: String(r.id),
+      feeType: String(r.fee_type),
+      feeRateBps: Number(r.fee_rate_bps),
+      enabled: Boolean(r.enabled),
+      effectiveFrom: String(r.effective_from),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  async recordTradeExecution(input: Omit<TradeExecutionRecord, "id" | "createdAt">) {
+    const row = await this.one(
+      this.db
+        .from("trade_executions")
+        .upsert(
+          {
+            user_id: input.userId,
+            chain_id: input.chainId,
+            transaction_hash: input.transactionHash,
+            trade_type: input.tradeType,
+            input_token: input.inputToken,
+            output_token: input.outputToken,
+            input_amount: input.inputAmount,
+            gross_output_amount: input.grossOutputAmount,
+            net_output_amount: input.netOutputAmount,
+            execution_status: input.executionStatus,
+          },
+          { onConflict: "chain_id,transaction_hash" },
+        )
+        .select("*")
+        .single(),
+    );
+    const r = row as Row;
+    return {
+      id: String(r.id),
+      userId: String(r.user_id),
+      chainId: String(r.chain_id),
+      transactionHash: String(r.transaction_hash),
+      tradeType: r.trade_type as TradeExecutionRecord["tradeType"],
+      inputToken: String(r.input_token),
+      outputToken: String(r.output_token),
+      inputAmount: String(r.input_amount),
+      grossOutputAmount: strOrNull(r.gross_output_amount),
+      netOutputAmount: strOrNull(r.net_output_amount),
+      executionStatus: r.execution_status as TradeExecutionRecord["executionStatus"],
+      createdAt: String(r.created_at),
+    };
+  }
+
+  async listTradeExecutions(limit: number) {
+    const rows = await this.many(
+      this.db.from("trade_executions").select("*").order("created_at", { ascending: false }).limit(limit),
+    );
+    return rows.map((row) => {
+      const r = row as Row;
+      return {
+        id: String(r.id),
+        userId: String(r.user_id),
+        chainId: String(r.chain_id),
+        transactionHash: String(r.transaction_hash),
+        tradeType: r.trade_type as TradeExecutionRecord["tradeType"],
+        inputToken: String(r.input_token),
+        outputToken: String(r.output_token),
+        inputAmount: String(r.input_amount),
+        grossOutputAmount: strOrNull(r.gross_output_amount),
+        netOutputAmount: strOrNull(r.net_output_amount),
+        executionStatus: r.execution_status as TradeExecutionRecord["executionStatus"],
+        createdAt: String(r.created_at),
+      };
+    });
+  }
+
+  private tradingFeeFromRow(r: Row): TradingFeeRecord {
+    return {
+      id: String(r.id),
+      tradeId: strOrNull(r.trade_id),
+      executionId: strOrNull(r.execution_id),
+      userId: String(r.user_id),
+      chainId: String(r.chain_id),
+      transactionHash: String(r.transaction_hash),
+      tradeType: r.trade_type as TradingFeeRecord["tradeType"],
+      feeRateBps: Number(r.fee_rate_bps),
+      feeTokenAddress: String(r.fee_token_address),
+      feeTokenSymbol: strOrNull(r.fee_token_symbol),
+      feeAmountBaseUnits: String(r.fee_amount_base_units),
+      feeUsdValue: r.fee_usd_value == null ? null : Number(r.fee_usd_value),
+      treasuryAddress: String(r.treasury_address),
+      status: r.status as TradingFeeRecord["status"],
+      confirmedAt: strOrNull(r.confirmed_at),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  async recordTradingFee(input: Omit<TradingFeeRecord, "id" | "createdAt" | "confirmedAt">) {
+    const row = await this.one(
+      this.db
+        .from("trading_fees")
+        .upsert(
+          {
+            trade_id: input.tradeId,
+            execution_id: input.executionId,
+            user_id: input.userId,
+            chain_id: input.chainId,
+            transaction_hash: input.transactionHash,
+            trade_type: input.tradeType,
+            fee_rate_bps: input.feeRateBps,
+            fee_token_address: input.feeTokenAddress,
+            fee_token_symbol: input.feeTokenSymbol,
+            fee_amount_base_units: input.feeAmountBaseUnits,
+            fee_usd_value: input.feeUsdValue,
+            treasury_address: input.treasuryAddress,
+            status: input.status,
+            confirmed_at: input.status === "confirmed" ? new Date().toISOString() : null,
+          },
+          { onConflict: "chain_id,transaction_hash,fee_token_address" },
+        )
+        .select("*")
+        .single(),
+    );
+    return this.tradingFeeFromRow(row as Row);
+  }
+
+  async listTradingFees(limit: number, chainId?: string) {
+    let q = this.db.from("trading_fees").select("*").order("created_at", { ascending: false }).limit(limit);
+    if (chainId) q = q.eq("chain_id", chainId);
+    const rows = await this.many(q);
+    return rows.map((r) => this.tradingFeeFromRow(r as Row));
+  }
+
+  async listUserTradingFees(userId: string, limit: number) {
+    const rows = await this.many(
+      this.db.from("trading_fees").select("*").eq("user_id", userId).order("created_at", { ascending: false }).limit(limit),
+    );
+    return rows.map((r) => this.tradingFeeFromRow(r as Row));
+  }
+
+  async recordTreasuryTransfer(input: Omit<TreasuryTransferRecord, "id" | "createdAt">) {
+    const row = await this.one(
+      this.db
+        .from("treasury_transfers")
+        .upsert(
+          {
+            chain_id: input.chainId,
+            token_address: input.tokenAddress,
+            amount: input.amount,
+            destination_address: input.destinationAddress,
+            transaction_hash: input.transactionHash,
+            status: input.status,
+            initiated_by: input.initiatedBy,
+          },
+          { onConflict: "chain_id,transaction_hash" },
+        )
+        .select("*")
+        .single(),
+    );
+    const r = row as Row;
+    return {
+      id: String(r.id),
+      chainId: String(r.chain_id),
+      tokenAddress: String(r.token_address),
+      amount: String(r.amount),
+      destinationAddress: String(r.destination_address),
+      transactionHash: strOrNull(r.transaction_hash),
+      status: r.status as TreasuryTransferRecord["status"],
+      initiatedBy: strOrNull(r.initiated_by),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  async listTreasuryTransfers(limit: number) {
+    const rows = await this.many(
+      this.db.from("treasury_transfers").select("*").order("created_at", { ascending: false }).limit(limit),
+    );
+    return rows.map((r) => {
+      const row = r as Row;
+      return {
+        id: String(row.id),
+        chainId: String(row.chain_id),
+        tokenAddress: String(row.token_address),
+        amount: String(row.amount),
+        destinationAddress: String(row.destination_address),
+        transactionHash: strOrNull(row.transaction_hash),
+        status: row.status as TreasuryTransferRecord["status"],
+        initiatedBy: strOrNull(row.initiated_by),
+        createdAt: String(row.created_at),
       };
     });
   }

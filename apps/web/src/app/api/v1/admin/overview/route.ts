@@ -2,6 +2,8 @@ import { withApi, json } from "@/lib/api";
 import { assertAdmin, requireSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 import { getPublicConfig } from "@/lib/env";
+import { ensureLiveFeed, liveStats, providerStatuses } from "@/lib/market/live";
+import { candleStats } from "@/lib/market/candle-stats";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +32,13 @@ export const GET = withApi(async (_req, meta) => {
   }
 
   const config = getPublicConfig();
+
+  // Live market engine diagnostics — starts the feed if it is not already
+  // running so counters reflect real ingestion rather than a cold store.
+  ensureLiveFeed();
+  const live = liveStats();
+  const providers = providerStatuses();
+
   return json(
     {
       counts,
@@ -48,6 +57,11 @@ export const GET = withApi(async (_req, meta) => {
         note: "Aggregated across the profiles visible to this store. Production should compute this with a database view.",
       },
       audit,
+      live: {
+        ...live,
+        providerList: providers,
+        candleStats: candleStats(),
+      },
       configuration: {
         authMode: config.auth.supabaseConfigured ? "supabase" : config.auth.localAuthAllowed ? "local" : "none",
         storeMode: store.mode,

@@ -141,7 +141,7 @@ export function CalloutDetail({ id }: { id: string }) {
                     ) : (
                       <span className="text-ink-3">Deleted user</span>
                     )}
-                    <span className="text-ink-3">{timeAgo(comment.createdAt)}</span>
+                    <span className="text-ink-3" suppressHydrationWarning>{timeAgo(comment.createdAt)}</span>
                   </div>
                   <p className={cn("mt-0.5 whitespace-pre-wrap text-[12px] leading-relaxed text-ink-2")}>{comment.body}</p>
                 </div>

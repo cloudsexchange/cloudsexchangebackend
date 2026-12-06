@@ -17,6 +17,14 @@ interface OverviewResponse {
   reports: { open: number; total: number; recent: { id: string; reason: string; targetType: string; status: string; createdAt: string }[] };
   fees: { entries: number; feeUsd: number; grossNotionalUsd: number; feeBps: number; note: string };
   audit: { id: string; actorId: string | null; action: string; targetType: string | null; targetId: string | null; createdAt: string }[];
+  live: {
+    tokens: number;
+    trades: number;
+    counters: { chainEvents: number; tradesEmitted: number; indexerErrors: number; lastChainEventAt: string | null; avgIngestMs: number | null };
+    providers: Record<string, string>;
+    providerList: { name: string; configured: boolean; status: string; lastEventAt: string | null; detail?: string }[];
+    candleStats: Record<string, { requests: number; empty: number; availability: number | null; lastCount: number; lastAt: string | null }>;
+  };
   configuration: {
     authMode: string;
     storeMode: string;
@@ -26,6 +34,65 @@ interface OverviewResponse {
     evmExecution: boolean;
     workerConfigured: boolean;
   };
+}
+
+interface TreasuryResponse {
+  wallets: {
+    id: string;
+    chainId: string;
+    chainName: string | null;
+    address: string;
+    asset: string;
+    status: string;
+    balances:
+      | { error?: string; totalUsd?: number | null; native?: { symbol: string; uiAmount: number }; tokens?: { symbol: string | null; mint: string; uiAmount: number; valueUsd: number | null }[] }
+      | undefined;
+  }[];
+  feeRate: { feeType: string; feeRateBps: number; enabled: boolean; effectiveFrom: string | null };
+  aggregates: {
+    totalFees: number;
+    confirmedFees: number;
+    pendingFees: number;
+    totalUsd: number;
+    pendingUsd: number;
+    buyUsd: number;
+    sellUsd: number;
+    byChain: { chainId: string; count: number; usd: number; pending: number }[];
+    byToken: { token: string; count: number; usd: number }[];
+  };
+  fees: {
+    id: string;
+    chainId: string;
+    transactionHash: string;
+    tradeType: string;
+    feeRateBps: number;
+    feeTokenSymbol: string | null;
+    feeTokenAddress: string;
+    feeAmountBaseUnits: string;
+    feeUsdValue: number | null;
+    treasuryAddress: string;
+    status: string;
+    createdAt: string;
+    confirmedAt: string | null;
+  }[];
+  executions: {
+    id: string;
+    chainId: string;
+    transactionHash: string;
+    tradeType: string;
+    executionStatus: string;
+    createdAt: string;
+  }[];
+  transfers: {
+    id: string;
+    chainId: string;
+    tokenAddress: string;
+    amount: string;
+    destinationAddress: string;
+    transactionHash: string | null;
+    status: string;
+    createdAt: string;
+  }[];
 }
 
 interface ReportRow {
@@ -58,6 +125,13 @@ export function AdminView() {
     queryKey: ["admin-reports", statusFilter],
     queryFn: () => api<{ reports: ReportRow[] }>(`/api/v1/admin/reports?status=${statusFilter}`),
     enabled: isAdmin,
+  });
+
+  const treasury = useQuery({
+    queryKey: ["admin-treasury"],
+    queryFn: () => api<TreasuryResponse>("/api/v1/admin/treasury"),
+    enabled: isAdmin,
+    refetchInterval: 60_000,
   });
 
   const resolve = async (id: string, status: string) => {
@@ -158,6 +232,56 @@ export function AdminView() {
           </div>
         </Panel>
 
+        <Panel title="Live market engine" dense>
+          <div className="space-y-1.5 px-3 py-2 text-[12px]">
+            <Row label="Tracked tokens" value={data.live.tokens.toLocaleString("en-US")} />
+            <Row label="Buffered trades" value={data.live.trades.toLocaleString("en-US")} />
+            <Row label="Chain events" value={data.live.counters.chainEvents.toLocaleString("en-US")} />
+            <Row label="Trades emitted" value={data.live.counters.tradesEmitted.toLocaleString("en-US")} />
+            <Row
+              label="Indexer errors"
+              value={String(data.live.counters.indexerErrors)}
+            />
+            <Row
+              label="Avg ingest latency"
+              value={data.live.counters.avgIngestMs != null ? `${data.live.counters.avgIngestMs} ms` : "—"}
+            />
+            <Row
+              label="Last chain event"
+              value={data.live.counters.lastChainEventAt ? new Date(data.live.counters.lastChainEventAt).toLocaleTimeString("en-US", { hour12: false }) : "—"}
+            />
+            <div className="border-t border-line pt-1.5">
+              <div className="pb-1 text-[10px] uppercase tracking-wide text-ink-3">Candles by timeframe</div>
+              {Object.keys(data.live.candleStats).length === 0 ? (
+                <div className="py-0.5 text-[11px] text-ink-3">No candle requests recorded yet.</div>
+              ) : (
+                Object.entries(data.live.candleStats).map(([tf, s]) => (
+                  <div key={tf} className="flex items-center justify-between gap-2 py-0.5 text-[11px]">
+                    <span className="num text-ink-2">{tf}</span>
+                    <span className="num text-ink-3">
+                      {s.requests} req · {s.availability != null ? `${Math.round(s.availability * 100)}% ok` : "—"} · last {s.lastCount}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="border-t border-line pt-1.5">
+              {data.live.providerList.map((p) => (
+                <div key={p.name} className="flex items-center justify-between gap-2 py-0.5 text-[11px]">
+                  <span className="text-ink-3">
+                    {p.name}
+                    {!p.configured ? " (unconfigured)" : ""}
+                  </span>
+                  <span className={cn("num", p.status === "open" ? "text-up" : p.status === "error" ? "text-down" : "text-ink-2")}>
+                    {p.status}
+                    {p.detail ? ` · ${p.detail}` : ""}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </Panel>
+
         <Panel title="Latest audit events" dense>
           <ul className="divide-y divide-line">
             {data.audit.slice(0, 8).map((event) => (
@@ -180,6 +304,9 @@ export function AdminView() {
             <TabsList className="h-9 bg-transparent p-0">
               <TabsTrigger value="reports" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">
                 Reports · {data.reports.open} open
+              </TabsTrigger>
+              <TabsTrigger value="treasury" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">
+                Treasury
               </TabsTrigger>
               <TabsTrigger value="audit" className="h-9 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">
                 Audit log
@@ -252,6 +379,184 @@ export function AdminView() {
                 </tbody>
               </table>
             </div>
+          </TabsContent>
+
+          <TabsContent value="treasury" className="m-0">
+            {treasury.isLoading || !treasury.data ? (
+              <div className="px-3 py-8 text-center text-[12px] text-ink-3">Loading treasury…</div>
+            ) : treasury.error ? (
+              <div className="px-3 py-8 text-center text-[12px] text-down">{errorMessage(treasury.error)}</div>
+            ) : (
+              <div className="space-y-3 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-3 text-[11px] text-ink-3">
+                    <span>
+                      Trade fee: <span className="num text-ink-2">{(treasury.data.feeRate.feeRateBps / 100).toFixed(2)}%</span>
+                      {treasury.data.feeRate.enabled ? "" : " (disabled)"}
+                    </span>
+                    <span>· {treasury.data.aggregates.confirmedFees} confirmed / {treasury.data.aggregates.pendingFees} pending fee records</span>
+                  </div>
+                  <a
+                    href="/api/v1/admin/treasury?format=csv"
+                    className="focus-ring h-7 rounded-md border border-line px-2.5 text-[11px] text-ink-2 hover:bg-panel-2"
+                    download
+                  >
+                    Export CSV
+                  </a>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {[
+                    { label: "Fees collected (USD)", value: `$${treasury.data.aggregates.totalUsd.toFixed(2)}` },
+                    { label: "Buy fees", value: `$${treasury.data.aggregates.buyUsd.toFixed(2)}` },
+                    { label: "Sell fees", value: `$${treasury.data.aggregates.sellUsd.toFixed(2)}` },
+                    { label: "Pending (USD)", value: `$${treasury.data.aggregates.pendingUsd.toFixed(2)}` },
+                  ].map((item) => (
+                    <div key={item.label} className="panel px-3 py-2.5">
+                      <div className="text-[10px] uppercase tracking-wide text-ink-3">{item.label}</div>
+                      <div className="num mt-0.5 text-[16px] font-medium text-ink">{item.value}</div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid gap-3 lg:grid-cols-2">
+                  <Panel title="Treasury wallets" dense>
+                    {treasury.data.wallets.length === 0 ? (
+                      <p className="px-3 py-6 text-center text-[12px] text-ink-3">
+                        No treasury wallets configured. Add one via POST /api/v1/admin/treasury or the treasury_wallets table.
+                      </p>
+                    ) : (
+                      <ul className="divide-y divide-line">
+                        {treasury.data.wallets.map((wallet) => {
+                          const b = wallet.balances as { error?: string; totalUsd?: number | null; native?: { symbol: string; uiAmount: number }; tokens?: { symbol: string | null; uiAmount: number; valueUsd: number | null }[] } | undefined;
+                          return (
+                            <li key={wallet.id} className="px-3 py-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="text-[11px] text-ink-2">
+                                    {wallet.chainName} <span className="text-ink-3">· {wallet.asset}</span>
+                                  </div>
+                                  <div className="num truncate text-[10px] text-ink-3" title={wallet.address}>{wallet.address}</div>
+                                </div>
+                                <Badge variant="outline" className={cn("text-[10px]", wallet.status === "active" ? "border-up/30 text-up" : "text-ink-3")}>
+                                  {wallet.status}
+                                </Badge>
+                              </div>
+                              <div className="mt-1 text-[10px] text-ink-3">
+                                {b && "error" in b && b.error ? (
+                                  <span className="text-warn">Balance unavailable: {b.error}</span>
+                                ) : b?.native ? (
+                                  <span>
+                                    {b.native.uiAmount.toLocaleString("en-US", { maximumFractionDigits: 4 })} {b.native.symbol}
+                                    {b.totalUsd != null ? ` · $${b.totalUsd.toFixed(2)}` : ""}
+                                    {(b.tokens?.length ?? 0) > 0 ? ` · +${b.tokens!.length} token${b.tokens!.length === 1 ? "" : "s"}` : ""}
+                                  </span>
+                                ) : (
+                                  "…"
+                                )}
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </Panel>
+
+                  <Panel title="Fees by chain / token" dense>
+                    <div className="grid grid-cols-2 gap-3 px-3 py-2">
+                      <div>
+                        <div className="mb-1 text-[10px] uppercase tracking-wide text-ink-3">By chain</div>
+                        <ul className="space-y-1">
+                          {treasury.data.aggregates.byChain.map((row) => (
+                            <li key={row.chainId} className="flex items-center justify-between text-[11px]">
+                              <span className="text-ink-2">{row.chainId}</span>
+                              <span className="num text-ink-3">${row.usd.toFixed(2)} · {row.count}</span>
+                            </li>
+                          ))}
+                          {treasury.data.aggregates.byChain.length === 0 ? <li className="text-[11px] text-ink-3">No fees yet.</li> : null}
+                        </ul>
+                      </div>
+                      <div>
+                        <div className="mb-1 text-[10px] uppercase tracking-wide text-ink-3">By token</div>
+                        <ul className="space-y-1">
+                          {treasury.data.aggregates.byToken.map((row) => (
+                            <li key={row.token} className="flex items-center justify-between text-[11px]">
+                              <span className="truncate text-ink-2">{row.token}</span>
+                              <span className="num text-ink-3">${row.usd.toFixed(2)}</span>
+                            </li>
+                          ))}
+                          {treasury.data.aggregates.byToken.length === 0 ? <li className="text-[11px] text-ink-3">No fees yet.</li> : null}
+                        </ul>
+                      </div>
+                    </div>
+                  </Panel>
+                </div>
+
+                <Panel title={`Fee records · ${treasury.data.fees.length}`} dense>
+                  <div className="overflow-x-auto">
+                    <table className="dt min-w-[860px]">
+                      <thead>
+                        <tr>
+                          <th className="pl-3">Date</th>
+                          <th>Chain</th>
+                          <th>Type</th>
+                          <th>Token</th>
+                          <th className="text-right">Amount</th>
+                          <th className="text-right">USD</th>
+                          <th>Tx</th>
+                          <th className="pr-3">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {treasury.data.fees.map((fee) => (
+                          <tr key={fee.id}>
+                            <td className="num pl-3 text-[10px] text-ink-3">{new Date(fee.createdAt).toLocaleString("en-US", { hour12: false })}</td>
+                            <td className="text-[11px] text-ink-2">{fee.chainId}</td>
+                            <td className="text-[11px] text-ink-2">{fee.tradeType}</td>
+                            <td className="text-[11px] text-ink-2">{fee.feeTokenSymbol ?? fee.feeTokenAddress.slice(0, 8)}</td>
+                            <td className="num text-right text-[11px] text-ink-2">{fee.feeAmountBaseUnits}</td>
+                            <td className="num text-right text-[11px] text-ink-2">{fee.feeUsdValue != null ? `$${fee.feeUsdValue.toFixed(2)}` : "—"}</td>
+                            <td className="num text-[10px] text-ink-3" title={fee.transactionHash}>{fee.transactionHash.slice(0, 10)}…</td>
+                            <td className="pr-3"><Badge variant="outline" className={cn("text-[10px]", fee.status === "confirmed" ? "border-up/30 text-up" : fee.status === "pending" ? "border-warn/40 text-warn" : "text-ink-3")}>{fee.status}</Badge></td>
+                          </tr>
+                        ))}
+                        {treasury.data.fees.length === 0 ? <tr><td colSpan={8} className="px-3 py-8 text-center text-[12px] text-ink-3">No trading fee records yet.</td></tr> : null}
+                      </tbody>
+                    </table>
+                  </div>
+                </Panel>
+
+                <Panel title={`Treasury transfers · ${treasury.data.transfers.length}`} dense>
+                  <div className="overflow-x-auto">
+                    <table className="dt min-w-[720px]">
+                      <thead>
+                        <tr>
+                          <th className="pl-3">Date</th>
+                          <th>Chain</th>
+                          <th>Token</th>
+                          <th className="text-right">Amount</th>
+                          <th>Destination</th>
+                          <th className="pr-3">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {treasury.data.transfers.map((t) => (
+                          <tr key={t.id}>
+                            <td className="num pl-3 text-[10px] text-ink-3">{new Date(t.createdAt).toLocaleString("en-US", { hour12: false })}</td>
+                            <td className="text-[11px] text-ink-2">{t.chainId}</td>
+                            <td className="num text-[10px] text-ink-3">{t.tokenAddress.slice(0, 10)}…</td>
+                            <td className="num text-right text-[11px] text-ink-2">{t.amount}</td>
+                            <td className="num text-[10px] text-ink-3" title={t.destinationAddress}>{t.destinationAddress.slice(0, 10)}…</td>
+                            <td className="pr-3"><Badge variant="outline" className="text-[10px]">{t.status}</Badge></td>
+                          </tr>
+                        ))}
+                        {treasury.data.transfers.length === 0 ? <tr><td colSpan={6} className="px-3 py-8 text-center text-[12px] text-ink-3">No treasury transfers recorded.</td></tr> : null}
+                      </tbody>
+                    </table>
+                  </div>
+                </Panel>
+              </div>
+            )}
           </TabsContent>
 
           <TabsContent value="audit" className="m-0">

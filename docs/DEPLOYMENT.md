@@ -1,0 +1,191 @@
+# Deployment
+
+## Requirements
+
+- Node.js 20+
+- PostgreSQL (Supabase) for production identity and persistence
+- Optional Upstash Redis for shared market cache, rate limits, and multi-instance
+  consistency
+- Optional provider keys listed in `.env.example`
+
+## Vercel
+
+The repository deploys as a monorepo:
+
+- install: `npm install`
+- build: `npm run build`
+- output: `apps/web/.next`
+
+`vercel.json` already encodes these settings. Set the environment variables in
+the project dashboard. At minimum for a functional read-only deployment:
+
+```
+NEXT_PUBLIC_APP_URL
+SESSION_SECRET
+```
+
+For production accounts and persistence:
+
+```
+NEXT_PUBLIC_SUPABASE_URL
+NEXT_PUBLIC_SUPABASE_ANON_KEY
+SUPABASE_SERVICE_ROLE_KEY
+```
+
+For execution, add the trading variables from [Trading](TRADING.md). Never set
+`ALLOW_LOCAL_AUTH=true` in production.
+
+## Database
+
+Apply the migrations before the first production boot:
+
+```bash
+supabase link --project-ref <ref>
+supabase db push
+```
+
+Verify RLS is enabled and that the service-role key is available only to server
+runtime. Run a smoke test that a second user cannot read another user's wallets,
+orders, or fees.
+
+## Worker
+
+`services/worker` evaluates limit orders, copy signals, and referral
+reconciliation. Run it as an always-on Node process (Fly.io, Railway, Render, a
+small VM) or trigger `/api/v1/internal/worker/run` from a scheduler.
+
+Set:
+
+```
+WORKER_SECRET
+NEXT_PUBLIC_APP_URL (or the internal service URL)
+```
+
+The worker must reach the web app's API. It never holds user private keys. When
+embedded-wallet delegation is not enabled, triggered orders are recorded as
+skipped with a reason rather than executed.
+
+## Solana indexer worker (Railway)
+
+`services/solana-indexer` is a standalone Node process that streams Solana DEX
+swaps from the Helius enhanced WebSocket and publishes them to Upstash Redis.
+It never starts Next.js and never holds wallet keys.
+
+Railway service settings:
+
+- Root directory: repository root (leave empty / `/` so `railway.json` applies)
+- Build command: `npm ci`
+- Start command: `npm run worker:solana`
+- Health check path: `/health`
+
+`railway.json` already encodes build, start, and health-check settings.
+
+Environment variables for the Railway service:
+
+```
+HELIUS_API_KEY
+UPSTASH_REDIS_REST_URL
+UPSTASH_REDIS_REST_TOKEN
+```
+
+Optional tuning: `SOLANA_INDEXER_TRADES_KEY`, `SOLANA_INDEXER_HEALTH_KEY`,
+`SOLANA_INDEXER_PUBLISH_BATCH_MS`, `SOLANA_INDEXER_HEARTBEAT_MS`,
+`SOLANA_INDEXER_MAX_LIST`, `SOLANA_PRICE_REFRESH_MS`, `WORKER_ID`.
+`PORT` is injected by Railway.
+
+The worker exits non-zero with a structured log listing every missing variable
+when `HELIUS_API_KEY` or the Upstash pair is absent. `UPSTASH_REDIS_REST_URL`
+must be the public `https://` endpoint: Vercel cannot reach Railway private
+networking. `SOLANA_INDEXER_ALLOW_LOCAL_ONLY=true` exists only for local
+diagnostics and disables distribution to the app.
+
+On Vercel, set:
+
+```
+SOLANA_INDEXER_MODE=external
+UPSTASH_REDIS_REST_URL
+UPSTASH_REDIS_REST_TOKEN
+SOLANA_INDEXER_TRADES_KEY (only if you changed it on the worker)
+SOLANA_INDEXER_HEALTH_KEY (only if you changed it on the worker)
+```
+
+In external mode the app does not open its own Helius socket; it reads the
+worker's bounded trade list from Redis while an SSE subscriber is connected and
+overlays the worker heartbeat on the Helius provider status. Leave
+`SOLANA_INDEXER_MODE` unset to keep the original in-process indexer.
+
+Verify real event processing:
+
+```bash
+# Railway logs: one line per decoded swap plus a 60s summary
+# {"level":"info","service":"solana-indexer","message":"Solana swap processed", ...}
+
+# Public diagnostics (503 when Redis is missing or the heartbeat is stale)
+curl -s https://<vercel-domain>/api/v1/indexer/solana/health | jq
+
+# Provider status on the live feed
+curl -s https://<vercel-domain>/api/v1/market/live | jq '.providers[] | select(.name=="Helius")'
+```
+
+A healthy worker shows `connected: true`, an increasing `counters.trades`, a
+recent `lastTradeAt`, and a `heartbeatAt` within the last 45 seconds.
+
+## Live market data in serverless
+
+Without the external indexer the ingestion engine is an in-process module. On
+Vercel, multiple instances can exist, each with its own live store:
+
+- REST snapshots and SSE are consistent within an instance.
+- Different users may briefly see different live rows.
+- GeckoTerminal rate limits are per instance, not global.
+
+With `SOLANA_INDEXER_MODE=external`, Solana swaps arrive from the single Railway
+worker through Upstash, so every Vercel instance reads the same Solana trade
+stream. The remaining REST providers stay per-instance until a shared store is
+introduced; the provider and SSE interfaces are isolated in
+`lib/market/live.ts`.
+
+## Headers and framing
+
+`apps/web/next.config.ts` sets:
+
+- `X-Frame-Options: SAMEORIGIN`
+- CSP with `frame-ancestors 'self'`
+- `nosniff`, strict referrer policy, restrictive permissions policy
+
+If a legitimate embedding use case appears, relax only `frame-ancestors` for the
+specific origin, not globally.
+
+## Monitoring
+
+- `GET /api/v1/health` — process health and provider configuration.
+- `GET /api/v1/market/live` — provider status array (`configured`, `status`,
+  `lastEventAt`, `detail`).
+- `GET /api/v1/indexer/solana/health` — standalone worker heartbeat, counters,
+  and last decoded swap; returns 503 when the worker is stale or Redis is
+  unconfigured.
+- `SENTRY_DSN` enables error reporting when configured.
+- Watch for repeated `429` from GeckoTerminal; the scheduler backs off globally,
+  and discovery remains served by DexScreener.
+
+## Post-deploy smoke test
+
+1. `/discover` renders rows on Top, New Pairs, New Pools, New Tokens, Trending,
+   Callouts, and All.
+2. `/api/v1/market/pools` returns non-empty `pools` across more than one chain.
+3. `/api/v1/market/live` returns `providers` with DexScreener `polling`.
+4. `/api/v1/market/live/stream` emits `stats` then `upsert` frames.
+5. A token page loads price, chart, trades, and artwork.
+6. Sign-in creates a session; the wallet panel shows a real address.
+7. With execution keys, a small quote reaches prepare; without them, the exact
+   missing variable is displayed.
+8. Confirm a trade in a staging wallet and verify the fee row plus treasury
+   transfer.
+
+## Rollback
+
+- Application: redeploy the previous Vercel build.
+- Database: migrations are additive. Roll back the app first; only reverse
+  schema changes after confirming no worker reads the new columns.
+- Cache: clear Upstash keys with the `clouds:` prefix if a provider adapter
+  changes shape.

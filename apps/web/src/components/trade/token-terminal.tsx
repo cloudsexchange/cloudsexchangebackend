@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Check, ChevronRight, Copy, ExternalLink, Loader2, RefreshCw, Share2 } from "lucide-react";
 import { getChain, shortAddress } from "@clouds/core";
 import type { CalloutView, TokenDetailView } from "@/lib/view-types";
 import type { Candle, MarketTrade, Timeframe } from "@/lib/market/types";
+import { SECOND_TIMEFRAMES, timeframeSeconds } from "@/lib/market/types";
+import type { LiveToken, LiveTrade } from "@/lib/market/live";
 import { api, errorMessage } from "@/lib/client";
 import { Change, Panel, Price, TokenAvatar } from "@/components/common/format";
 import { Button } from "@/components/ui/button";
@@ -34,29 +36,48 @@ const num = (value: number | null | undefined) =>
 export function TokenTerminal({ chain, address }: { chain: string; address: string }) {
   const [timeframe, setTimeframe] = useState<Timeframe>("1h");
   const [copied, setCopied] = useState(false);
+  const [liveTick, setLiveTick] = useState<{ priceUsd: number | null; at: number } | null>(null);
+  const candlesRefetchRef = useRef<(() => void) | null>(null);
+  const tradesRefetchRef = useRef<(() => void) | null>(null);
+  const lastCandlesRefetch = useRef(0);
+  const lastTradesRefetch = useRef(0);
+  const [freshTradeKeys, setFreshTradeKeys] = useState<Set<string>>(new Set());
+  const knownTradesRef = useRef<Set<string> | null>(null);
+  const [liveTrades, setLiveTrades] = useState<LiveTrade[]>([]);
 
   const detailQuery = useQuery({
     queryKey: ["token", chain, address],
     queryFn: () => api<TokenDetailView>(`/api/v1/market/token/${chain}/${address}`),
-    refetchInterval: 60_000,
+    refetchInterval: 20_000,
+    refetchOnWindowFocus: true,
   });
+
+  const subMinute = SECOND_TIMEFRAMES.has(timeframe);
 
   const candlesQuery = useQuery({
     queryKey: ["candles", chain, address, timeframe],
     queryFn: () =>
-      api<{ candles: Candle[]; timeframe: Timeframe; pool: string | null; reason: string | null }>(
+      api<{ candles: Candle[]; timeframe: Timeframe; pool: string | null; reason: string | null; source?: string }>(
         `/api/v1/market/token/${chain}/${address}/candles?timeframe=${timeframe}`,
       ),
     enabled: detailQuery.isSuccess,
-    staleTime: 30_000,
+    staleTime: subMinute ? 2_000 : 5_000,
+    // Poll tightly on every timeframe — the forming candle and latest trades
+    // keep moving without a page reload.
+    refetchInterval: subMinute ? 3_000 : 6_000,
+    refetchOnWindowFocus: true,
   });
+  candlesRefetchRef.current = () => void candlesQuery.refetch();
 
   const tradesQuery = useQuery({
     queryKey: ["trades", chain, address],
     queryFn: () => api<{ trades: MarketTrade[]; pool: string | null }>(`/api/v1/market/token/${chain}/${address}/trades`),
     enabled: detailQuery.isSuccess,
-    refetchInterval: 30_000,
+    staleTime: 1_500,
+    refetchInterval: 2_500,
+    refetchOnWindowFocus: true,
   });
+  tradesRefetchRef.current = () => void tradesQuery.refetch();
 
   const calloutsQuery = useQuery({
     queryKey: ["token-callouts", chain, address],
@@ -66,6 +87,48 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
       ),
     enabled: detailQuery.isSuccess,
   });
+
+  // Live token stream: instant price ticks + throttled candle refreshes when
+  // this specific token is updated by the ingestion engine.
+  useEffect(() => {
+    const key = `${chain}:${address}`.toLowerCase();
+    const es = new EventSource("/api/v1/market/live/stream");
+    es.onmessage = (message) => {
+      try {
+        const event = JSON.parse(message.data) as { type: string; token?: LiveToken; trade?: LiveTrade };
+        // Chain-level swap prints arrive ahead of provider polls — prepend
+        // them instantly; the polled feed reconciles duplicates by key.
+        if (event.type === "trade" && event.trade) {
+          const t = event.trade;
+          if (`${t.chain}:${t.tokenAddress}`.toLowerCase() === key) {
+            setLiveTrades((prev) => [t, ...prev.filter((p) => !(p.txHash === t.txHash && p.side === t.side))].slice(0, 50));
+          }
+          return;
+        }
+        if (event.type !== "upsert" || !event.token) return;
+        const t = event.token;
+        if (`${t.chain}:${t.tokenAddress}`.toLowerCase() !== key) return;
+        if (t.priceUsd != null && Number.isFinite(t.priceUsd)) {
+          setLiveTick({ priceUsd: t.priceUsd, at: Date.now() });
+        }
+        const now = Date.now();
+        if (now - lastCandlesRefetch.current > 2_500) {
+          lastCandlesRefetch.current = now;
+          candlesRefetchRef.current?.();
+        }
+        if (now - lastTradesRefetch.current > 1_200) {
+          lastTradesRefetch.current = now;
+          tradesRefetchRef.current?.();
+        }
+      } catch {
+        // ignore malformed frames
+      }
+    };
+    return () => es.close();
+  }, [chain, address]);
+
+  // Reset streamed prints when navigating between tokens.
+  useEffect(() => setLiveTrades([]), [chain, address]);
 
   const detail = detailQuery.data;
   const chainDef = getChain(chain);
@@ -101,6 +164,64 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
     return total > 0 ? Math.round((primaryPool.txns.h24.buys / total) * 100) : null;
   }, [primaryPool]);
 
+  // These hooks MUST stay above the early returns below — calling them only
+  // after data loads changes the hook count between renders (React #310).
+  const intervalSec = timeframeSeconds(timeframe);
+
+  // Patch the still-forming candle's close with the live tick so the chart
+  // moves between provider polls. Verified candles are never touched.
+  const chartCandles = useMemo(() => {
+    const list = candlesQuery.data?.candles ?? [];
+    if (!liveTick?.priceUsd || list.length === 0 || !intervalSec) return list;
+    const last = list[list.length - 1];
+    const currentBucket = Math.floor(Date.now() / 1000 / intervalSec) * intervalSec;
+    if (last.time !== currentBucket) return list;
+    const patched: Candle = {
+      ...last,
+      close: liveTick.priceUsd,
+      high: Math.max(last.high, liveTick.priceUsd),
+      low: Math.min(last.low, liveTick.priceUsd),
+    };
+    return [...list.slice(0, -1), patched];
+  }, [candlesQuery.data, liveTick, intervalSec]);
+
+  // Trades: merge SSE chain prints with the polled provider feed, dedupe,
+  // newest on top so fresh swaps flow in live without a refresh.
+  const trades = useMemo(() => {
+    const seen = new Set<string>();
+    const streamed: MarketTrade[] = liveTrades.map((t) => ({
+      txHash: t.txHash,
+      side: t.side,
+      volumeUsd: t.volumeUsd,
+      priceUsd: t.priceUsd,
+      baseAmount: t.baseAmount,
+      quoteAmount: t.quoteAmount,
+      wallet: t.wallet,
+      timestamp: t.timestamp,
+      block: null,
+    }));
+    return [...streamed, ...(tradesQuery.data?.trades ?? [])]
+      .filter((trade) => {
+        const key = `${trade.txHash}:${trade.timestamp}:${trade.side}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      .slice(0, 80);
+  }, [tradesQuery.data, liveTrades]);
+
+  // Flag trade rows that arrived after the first render so they animate in.
+  useEffect(() => {
+    const keys = new Set(trades.map((t) => `${t.txHash}:${t.timestamp}:${t.side}`));
+    const prev = knownTradesRef.current;
+    if (prev) {
+      const fresh = new Set([...keys].filter((k) => !prev.has(k)));
+      if (fresh.size > 0) setFreshTradeKeys(fresh);
+    }
+    knownTradesRef.current = keys;
+  }, [trades]);
+
   if (detailQuery.isLoading) {
     return (
       <div className="space-y-3">
@@ -134,6 +255,9 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
   const { token } = detail;
   const explorer = detail.chain.explorer;
 
+  // Instant price: prefer the freshest live tick, fall back to the last poll.
+  const displayPrice = liveTick?.priceUsd ?? token.priceUsd;
+
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-3">
@@ -150,7 +274,7 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
 
       <div className="panel flex flex-wrap items-start justify-between gap-3 px-3 py-3">
         <div className="flex min-w-0 items-start gap-3">
-          <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} chain={chain} size={38} />
+          <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} address={token.address} chain={chain} size={38} />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="truncate text-[20px] font-semibold leading-tight">{token.name}</h1>
@@ -185,7 +309,7 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
         <div className="flex items-end gap-5">
           <div>
             <div className="text-[10px] uppercase tracking-wide text-ink-3">Price</div>
-            <div className="text-[22px] font-semibold leading-tight"><Price value={token.priceUsd} /></div>
+            <div className="text-[22px] font-semibold leading-tight"><Price value={displayPrice} /></div>
           </div>
           <div className="flex gap-3 pb-1 text-[11px]">
             <div><div className="text-ink-3">5m</div><Change value={primaryPool?.change.m5} /></div>
@@ -198,12 +322,13 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
       <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="min-w-0 space-y-3">
           <CandleChart
-            candles={candlesQuery.data?.candles ?? []}
+            candles={chartCandles}
             timeframe={timeframe}
             onTimeframe={setTimeframe}
             loading={candlesQuery.isLoading}
             error={candlesQuery.error ? errorMessage(candlesQuery.error) : null}
             emptyReason={candlesQuery.data?.reason ?? null}
+            storageKey={`chart:${chain}:${address}`}
           />
 
           <div className="panel grid grid-cols-2 divide-x divide-line border-b-0 sm:grid-cols-4">
@@ -260,13 +385,15 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
                       {!tradesQuery.isLoading && !tradesQuery.error && (tradesQuery.data?.trades.length ?? 0) === 0 ? (
                         <tr><td colSpan={6} className="px-3 py-8 text-center text-[12px] text-ink-3">No recent trades were returned for this pool.</td></tr>
                       ) : null}
-                      {tradesQuery.data?.trades.slice(0, 40).map((trade) => (
-                        <tr key={`${trade.txHash}-${trade.timestamp}-${trade.side}`}>
+                      {trades.map((trade) => {
+                        const tradeKey = `${trade.txHash}:${trade.timestamp}:${trade.side}`;
+                        return (
+                        <tr key={tradeKey} className={freshTradeKeys.has(tradeKey) ? "feed-enter" : undefined}>
                           <td className={cn("pl-3 text-[11px] font-medium uppercase", trade.side === "buy" ? "text-up" : "text-down")}>{trade.side}</td>
                           <td className="text-right text-[11px]"><Price value={trade.priceUsd} /></td>
                           <td className="num text-right text-[11px] text-ink-2">{compact(trade.volumeUsd)}</td>
                           <td className="num text-[11px] text-ink-3">{trade.wallet ? shortAddress(trade.wallet, 4, 4) : "—"}</td>
-                          <td className="num text-right text-[10px] text-ink-3">{timeAgo(trade.timestamp)}</td>
+                          <td className="num text-right text-[10px] text-ink-3" suppressHydrationWarning>{timeAgo(trade.timestamp)}</td>
                           <td className="pr-3 text-right">
                             {explorer ? (
                               <a href={`${explorer.tx}${trade.txHash}`} target="_blank" rel="noreferrer noopener" aria-label="Open transaction" className="text-ink-3 hover:text-ink-2">
@@ -275,7 +402,8 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
                             ) : null}
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -375,7 +503,7 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
                   <span className={cn("text-[10px] font-medium uppercase", callout.direction === "bullish" ? "text-up" : callout.direction === "bearish" ? "text-down" : "text-ink-3")}>{callout.direction}</span>
                   <span className="text-[12px] font-medium text-ink">@{callout.author.username}</span>
                   <span className="min-w-0 flex-1 truncate text-[11px] text-ink-3">{callout.thesis}</span>
-                  <span className="num text-[10px] text-ink-3">{timeAgo(callout.createdAt)}</span>
+                  <span className="num text-[10px] text-ink-3" suppressHydrationWarning>{timeAgo(callout.createdAt)}</span>
                   <span className={cn("num text-[11px]", (callout.performance.returnBps ?? 0) > 0 ? "text-up" : (callout.performance.returnBps ?? 0) < 0 ? "text-down" : "text-ink-3")}>{formatBps(callout.performance.returnBps)}</span>
                 </Link>
               </li>

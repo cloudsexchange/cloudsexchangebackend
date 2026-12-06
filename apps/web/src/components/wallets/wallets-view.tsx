@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { Copy, Loader2, Plus, Trash2, TriangleAlert, Wallet } from "lucide-react";
@@ -15,6 +15,7 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { useSession } from "@/components/session-provider";
 import { Connection, PublicKey, SystemProgram, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { encodeFunctionData, erc20Abi } from "viem";
 import type { WalletBalances, TokenBalance } from "@/lib/balances";
@@ -36,9 +37,33 @@ const TOKEN_PROGRAM = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA
 const TOKEN_2022_PROGRAM = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const SYSTEM_PROGRAM = new PublicKey("11111111111111111111111111111111");
 const SOLANA_RPC = "https://api.mainnet-beta.solana.com";
+const WALLET_LIST_CACHE_PREFIX = "clouds.wallet-list.v1:";
+
+function walletListCacheKey(userId: string) {
+  return `${WALLET_LIST_CACHE_PREFIX}${userId}`;
+}
+
+function readWalletListCache(userId: string): { data: { wallets: LinkedWallet[] }; updatedAt: number } | undefined {
+  try {
+    const raw = window.localStorage.getItem(walletListCacheKey(userId));
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as { data?: { wallets: LinkedWallet[] }; updatedAt?: number };
+    if (!parsed.data || typeof parsed.updatedAt !== "number") return undefined;
+    return { data: parsed.data, updatedAt: parsed.updatedAt };
+  } catch {
+    return undefined;
+  }
+}
+
+function writeWalletListCache(userId: string, data: { wallets: LinkedWallet[] }, updatedAt: number) {
+  try {
+    window.localStorage.setItem(walletListCacheKey(userId), JSON.stringify({ data, updatedAt }));
+  } catch { /* storage is optional */ }
+}
 
 export function WalletsView() {
   const wallet = useWallet();
+  const { user } = useSession();
   const [chain, setChain] = useState("solana");
   const [address, setAddress] = useState("");
   const [label, setLabel] = useState("");
@@ -54,9 +79,21 @@ export function WalletsView() {
   const [sendError, setSendError] = useState<string | null>(null);
 
   const query = useQuery({
-    queryKey: ["wallets"],
+    queryKey: ["wallets", user?.id],
     queryFn: () => api<{ wallets: LinkedWallet[] }>("/api/v1/wallets"),
+    initialData: () => {
+      if (typeof window === "undefined" || !user?.id) return undefined;
+      return readWalletListCache(user.id)?.data;
+    },
+    initialDataUpdatedAt: () => {
+      if (typeof window === "undefined" || !user?.id) return undefined;
+      return readWalletListCache(user.id)?.updatedAt;
+    },
   });
+  useEffect(() => {
+    if (!user?.id || !query.data) return;
+    writeWalletListCache(user.id, query.data, query.dataUpdatedAt || Date.now());
+  }, [user?.id, query.data, query.dataUpdatedAt]);
 
   const connectedAddress = chain === "solana" ? wallet.wallet.solanaAddress : wallet.wallet.evmAddress;
   const sendAddress = sendChain === "solana" ? wallet.wallet.solanaAddress : wallet.wallet.evmAddress;

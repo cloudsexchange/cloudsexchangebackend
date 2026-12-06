@@ -10,7 +10,10 @@ import {
 import { getWorkerStore } from "@/lib/db/service";
 import { workerSecret } from "@/lib/env";
 import { tokenPrices } from "@/lib/market/prices";
-import type { CopyStrategyRecord, OrderRecord } from "@/lib/db/types";
+import { tokenDecimals } from "@/lib/trading/decimals";
+import { confirmEvm, confirmSolana } from "@/lib/trading/confirm";
+import { evmFeeRecipient, solanaFeeAccount, treasuryAddress } from "@/lib/treasury";
+import type { CopyStrategyRecord, OrderRecord, TradeRecord } from "@/lib/db/types";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -305,6 +308,140 @@ async function processCopyStrategies(store: Awaited<ReturnType<typeof getWorkerS
   return result;
 }
 
+/**
+ * Reconcile pending trades: re-check the chain for finality, verify the
+ * treasury fee transfer, and backfill trade_executions / trading_fees.
+ * Upserts on (chain, tx hash) make retries and duplicate runs idempotent.
+ */
+async function processTreasuryReconciliation(store: Awaited<ReturnType<typeof getWorkerStore>>) {
+  const trades = await store.listPendingTrades(50);
+  const result = { scanned: trades.length, confirmed: 0, failed: 0, stillPending: 0, feesRecorded: 0, errors: [] as string[] };
+  if (trades.length === 0) return result;
+
+  for (const trade of trades) {
+    try {
+      const feeRoute = trade.chain === "solana" ? await solanaFeeAccount(trade.outputMint) : null;
+      const evmRecipient = trade.chain === "solana" ? null : await evmFeeRecipient(trade.chain);
+      const treasury =
+        trade.chain === "solana"
+          ? await treasuryAddress("solana")
+          : evmRecipient
+            ? { address: evmRecipient.address }
+            : null;
+
+      const confirmation =
+        trade.chain === "solana"
+          ? await confirmSolana(trade.txHash, trade.outputMint, trade.walletAddress, feeRoute?.treasuryOwner || null)
+          : await confirmEvm(
+              trade.chain,
+              trade.txHash,
+              trade.outputMint,
+              trade.walletAddress,
+              evmRecipient?.address ?? null,
+              trade.outputMint,
+            );
+
+      if (confirmation.status === "pending") {
+        result.stillPending += 1;
+        continue;
+      }
+
+      if (confirmation.status === "failed") {
+        await store.updateTrade(trade.id, { status: "failed", error: confirmation.error });
+        if (treasury) {
+          await store.recordTradingFee({
+            tradeId: trade.id,
+            executionId: null,
+            userId: trade.userId,
+            chainId: trade.chain,
+            transactionHash: trade.txHash,
+            tradeType: trade.side,
+            feeRateBps: trade.feeBps ?? 75,
+            feeTokenAddress: trade.outputMint,
+            feeTokenSymbol: trade.tokenSymbol,
+            feeAmountBaseUnits: "0",
+            feeUsdValue: null,
+            treasuryAddress: treasury.address,
+            status: "void",
+          });
+        }
+        result.failed += 1;
+        continue;
+      }
+
+      // Confirmed on-chain.
+      await store.updateTrade(trade.id, {
+        status: "confirmed",
+        confirmedAt: new Date().toISOString(),
+        outputAmount: confirmation.receivedAmount ?? trade.outputAmount,
+      });
+
+      const execution = await store.recordTradeExecution({
+        userId: trade.userId,
+        chainId: trade.chain,
+        transactionHash: trade.txHash,
+        tradeType: trade.side,
+        inputToken: trade.inputMint,
+        outputToken: trade.outputMint,
+        inputAmount: trade.inputAmount,
+        grossOutputAmount: trade.outputAmount,
+        netOutputAmount: confirmation.receivedAmount ?? trade.outputAmount,
+        executionStatus: "confirmed",
+      });
+
+      if (treasury) {
+        const feeTokenAddress = confirmation.feeToken ?? trade.outputMint;
+        const feeAmountBase = confirmation.feeAmount ?? platformFee(BigInt(trade.outputAmount || "0"), BigInt(trade.feeBps ?? 75)).toString();
+        const decimals = await tokenDecimals(trade.chain, feeTokenAddress);
+        const feeHuman = decimals != null ? Number(feeAmountBase) / 10 ** decimals : null;
+        const prices = await tokenPrices([feeTokenAddress]);
+        const feeUsd = feeHuman != null && prices[feeTokenAddress]?.usd != null ? feeHuman * prices[feeTokenAddress]!.usd! : null;
+        await store.recordTradingFee({
+          tradeId: trade.id,
+          executionId: execution.id,
+          userId: trade.userId,
+          chainId: trade.chain,
+          transactionHash: trade.txHash,
+          tradeType: trade.side,
+          feeRateBps: trade.feeBps ?? 75,
+          feeTokenAddress,
+          feeTokenSymbol:
+            feeTokenAddress === trade.outputMint || feeTokenAddress === trade.inputMint
+              ? trade.tokenSymbol
+              : null,
+          feeAmountBaseUnits: feeAmountBase,
+          feeUsdValue: feeUsd,
+          treasuryAddress: treasury.address,
+          status: confirmation.feeAmount != null ? "confirmed" : "pending",
+        });
+        result.feesRecorded += 1;
+      }
+
+      if (trade.notionalUsd != null && trade.notionalUsd > 0) {
+        const grossCents = BigInt(Math.round(trade.notionalUsd * 100));
+        const feeCents = platformFee(grossCents, BigInt(trade.feeBps ?? 75));
+        await store.recordFee({
+          userId: trade.userId,
+          tradeId: trade.id,
+          chain: trade.chain,
+          txHash: trade.txHash,
+          grossNotionalUsdCents: grossCents.toString(),
+          feeUsdCents: feeCents.toString(),
+          feeAsset: "USD",
+          feeBps: trade.feeBps ?? 75,
+          basis: "Reconciled by worker after on-chain confirmation.",
+          status: "collected",
+        });
+        await store.updateTrade(trade.id, { feeUsdCents: feeCents.toString() });
+      }
+      result.confirmed += 1;
+    } catch (error) {
+      result.errors.push(`${trade.txHash.slice(0, 12)}…: ${error instanceof Error ? error.message : "unknown"}`);
+    }
+  }
+  return result;
+}
+
 export async function POST(request: Request) {
   const auth = authorized(request);
   if (!auth.ok) {
@@ -314,17 +451,18 @@ export async function POST(request: Request) {
   try {
     const store = await getWorkerStore();
     const startedAt = Date.now();
-    const [orders, referrals, copy] = await Promise.all([
+    const [orders, referrals, copy, treasury] = await Promise.all([
       processOrders(store),
       processReferrals(store),
       processCopyStrategies(store),
+      processTreasuryReconciliation(store),
     ]);
     await store.appendAudit({
       actorId: null,
       action: "worker.run",
       targetType: "system",
       targetId: null,
-      metadata: { orders, referrals, copy, durationMs: Date.now() - startedAt },
+      metadata: { orders, referrals, copy, treasury, durationMs: Date.now() - startedAt },
     });
     return NextResponse.json({
       ok: true,
@@ -333,6 +471,7 @@ export async function POST(request: Request) {
       orders,
       referrals,
       copy,
+      treasury,
     });
   } catch (error) {
     return NextResponse.json(

@@ -64,7 +64,13 @@ export interface ZeroExRequestInput {
   slippageBps: number;
 }
 
-export function buildZeroExParams(input: ZeroExRequestInput): URLSearchParams {
+export interface ZeroExFeeOptions {
+  feeRecipient?: string | null;
+  feeBps?: number;
+  feeToken?: string | null;
+}
+
+export function buildZeroExParams(input: ZeroExRequestInput, fee?: ZeroExFeeOptions): URLSearchParams {
   const chain = requireChain(input.chain);
   if (!chain.evmChainId) throw new ZeroExError("Chain is not EVM.", 400);
 
@@ -79,19 +85,19 @@ export function buildZeroExParams(input: ZeroExRequestInput): URLSearchParams {
     params.set("taker", input.taker);
   }
 
-  const feeRecipient = process.env.EVM_FEE_RECIPIENT;
+  const feeRecipient = fee?.feeRecipient ?? process.env.EVM_FEE_RECIPIENT;
   if (feeRecipient) {
     params.set("swapFeeRecipient", feeRecipient);
-    params.set("swapFeeBps", "75");
-    params.set("swapFeeToken", input.buyToken || input.sellToken);
+    params.set("swapFeeBps", String(fee?.feeBps ?? 75));
+    params.set("swapFeeToken", fee?.feeToken ?? input.buyToken ?? input.sellToken);
   }
   return params;
 }
 
-async function fetchZeroEx<T>(path: "/swap/allowance-holder/price" | "/swap/allowance-holder/quote", input: ZeroExRequestInput): Promise<T> {
+async function fetchZeroEx<T>(path: "/swap/allowance-holder/price" | "/swap/allowance-holder/quote", input: ZeroExRequestInput, fee?: ZeroExFeeOptions): Promise<T> {
   const key = process.env.ZEROEX_API_KEY;
   if (!key) throw new ZeroExError("0x API key is not configured.", 503);
-  const params = buildZeroExParams(input);
+  const params = buildZeroExParams(input, fee);
 
   try {
     return await fetchJson<T>(`${ZEROX_BASE}${path}?${params.toString()}`, {
@@ -110,12 +116,12 @@ async function fetchZeroEx<T>(path: "/swap/allowance-holder/price" | "/swap/allo
   }
 }
 
-export async function zeroExPrice(input: ZeroExRequestInput): Promise<ZeroExPrice> {
-  return fetchZeroEx<ZeroExPrice>("/swap/allowance-holder/price", input);
+export async function zeroExPrice(input: ZeroExRequestInput, fee?: ZeroExFeeOptions): Promise<ZeroExPrice> {
+  return fetchZeroEx<ZeroExPrice>("/swap/allowance-holder/price", input, fee);
 }
 
-export async function zeroExQuote(input: ZeroExRequestInput & { taker: string }): Promise<ZeroExQuote> {
-  return fetchZeroEx<ZeroExQuote>("/swap/allowance-holder/quote", input);
+export async function zeroExQuote(input: ZeroExRequestInput & { taker: string }, fee?: ZeroExFeeOptions): Promise<ZeroExQuote> {
+  return fetchZeroEx<ZeroExQuote>("/swap/allowance-holder/quote", input, fee);
 }
 
 /**

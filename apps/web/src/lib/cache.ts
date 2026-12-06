@@ -3,6 +3,7 @@ import { Redis } from "@upstash/redis";
 type Entry = { value: unknown; expiresAt: number; staleUntil: number };
 
 const memory = new Map<string, Entry>();
+const inflight = new Map<string, Promise<unknown>>();
 const MAX_ENTRIES = 800;
 
 const redis =
@@ -69,29 +70,44 @@ export async function cached<T>(
     return { value: local.value as T, stale: false };
   }
 
-  const remote = await readRedis<T>(key);
-  if (remote != null) {
-    memory.set(key, { value: remote, expiresAt: now + ttlSeconds * 1000, staleUntil: now + staleSeconds * 1000 });
-    return { value: remote, stale: false };
-  }
+  // Coalesce concurrent misses so a burst of requests performs one upstream
+  // call. This matters for rate-limited providers (GeckoTerminal) where a
+  // dozen table mounts can otherwise fire a dozen identical requests.
+  const pending = inflight.get(key);
+  if (pending) return pending as Promise<CachedResult<T>>;
 
-  try {
-    const value = await loader();
-    memory.set(key, {
-      value,
-      expiresAt: now + ttlSeconds * 1000,
-      staleUntil: now + staleSeconds * 1000,
-    });
-    prune();
-    await writeRedis(key, value, Math.max(ttlSeconds, staleSeconds));
-    return { value, stale: false };
-  } catch (error) {
-    if (local && local.staleUntil > now) {
-      return { value: local.value as T, stale: true };
+  const run = (async (): Promise<CachedResult<T>> => {
+    const remote = await readRedis<T>(key);
+    if (remote != null) {
+      memory.set(key, { value: remote, expiresAt: now + ttlSeconds * 1000, staleUntil: now + staleSeconds * 1000 });
+      return { value: remote, stale: false };
     }
-    const fallback = await readRedis<T>(key);
-    if (fallback != null) return { value: fallback, stale: true };
-    throw error;
+
+    try {
+      const value = await loader();
+      memory.set(key, {
+        value,
+        expiresAt: now + ttlSeconds * 1000,
+        staleUntil: now + staleSeconds * 1000,
+      });
+      prune();
+      await writeRedis(key, value, Math.max(ttlSeconds, staleSeconds));
+      return { value, stale: false };
+    } catch (error) {
+      if (local && local.staleUntil > now) {
+        return { value: local.value as T, stale: true };
+      }
+      const fallback = await readRedis<T>(key);
+      if (fallback != null) return { value: fallback, stale: true };
+      throw error;
+    }
+  })();
+
+  inflight.set(key, run);
+  try {
+    return await run;
+  } finally {
+    inflight.delete(key);
   }
 }
 
@@ -104,6 +120,16 @@ export async function cacheGet<T>(key: string): Promise<T | null> {
 export async function cacheSet(key: string, value: unknown, ttlSeconds: number): Promise<void> {
   memory.set(key, { value, expiresAt: Date.now() + ttlSeconds * 1000, staleUntil: Date.now() + ttlSeconds * 6000 });
   await writeRedis(key, value, ttlSeconds);
+}
+
+/**
+ * Synchronous look at the in-process cache, including stale entries. Used by
+ * stale-while-revalidate readers that must return instantly and refresh in
+ * the background instead of blocking a page on a slow provider.
+ */
+export function cachePeek<T>(key: string): T | null {
+  const entry = memory.get(key);
+  return entry ? (entry.value as T) : null;
 }
 
 export async function cacheDelete(key: string): Promise<void> {

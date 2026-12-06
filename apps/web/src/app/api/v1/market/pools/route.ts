@@ -1,9 +1,10 @@
 import { NextRequest } from "next/server";
 import { withApi, json, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { listPools, summarize, FEED_CHAINS, type PoolFeed } from "@/lib/market";
+import { ensureLiveFeed, liveIntervalStats } from "@/lib/market/live";
 import { CHAINS, getChain } from "@clouds/core";
 
-const FEEDS: PoolFeed[] = ["trending", "new", "volume", "gainers", "losers", "liquidity", "activity"];
+const FEEDS: PoolFeed[] = ["trending", "new", "volume", "marketcap", "gainers", "losers", "liquidity", "activity"];
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +30,10 @@ export const GET = withApi(async (req, meta) => {
   const minLiquidity = params.get("minLiquidity");
   const query = params.get("q")?.trim() || undefined;
 
+  // Warm the live ingestion engine so trade-buffer interval stats are
+  // populated for tokens the indexers are already tracking.
+  ensureLiveFeed();
+
   const result = await listPools({
     chains,
     feed,
@@ -40,7 +45,10 @@ export const GET = withApi(async (req, meta) => {
 
   return json(
     {
-      pools: result.pools,
+      pools: result.pools.map((pool) => ({
+        ...pool,
+        intervals: liveIntervalStats(pool.chain, pool.baseToken.address),
+      })),
       stats: summarize(result.pools),
       failures: result.failures.map((id) => ({ chain: id, name: getChain(id)?.name ?? id })),
       partial: result.partial,

@@ -1,0 +1,807 @@
+import { CHAINS } from "@clouds/core";
+import { birdeyeConfigured, birdeyeTokenOverview, birdeyeTrending, connectBirdeyeWs, type BirdeyeWsEvent } from "@/lib/birdeye";
+import { startSolanaIndexer } from "@/lib/indexer/solana";
+import { startRemoteSolanaIndexer } from "@/lib/market/remote-solana";
+import { startEvmIndexer } from "@/lib/indexer/evm";
+import { tokenPrices } from "@/lib/market/prices";
+import { dexDiscoveryPools, dexPairsForToken, dexTokenImages } from "@/lib/market/dexscreener";
+import { geckoPools } from "@/lib/market/gecko";
+import { displayMarketCap } from "@/lib/market/plausible";
+import type { IntervalStats, DiscoveryInterval } from "@/lib/market/intervals";
+import type { MarketPool } from "@/lib/market/types";
+
+/**
+ * Live market ingestion engine.
+ *
+ * One module-level store per server process. Sources:
+ *  - Birdeye WebSocket (new pairs / new listings / price) when BIRDEYE_API_KEY set
+ *  - Birdeye trending REST poll
+ *  - DexScreener token profiles + boosts poll (new project announcements)
+ *  - GeckoTerminal new_pools poll per chain (backfill + createdAt)
+ *
+ * Events are normalized into LiveToken, deduplicated by chain:address, and
+ * fanned out to SSE subscribers in ~300ms batches. The store is best-effort:
+ * provider failures degrade gracefully and never throw to callers.
+ */
+
+export interface LiveToken {
+  chain: string;
+  tokenAddress: string;
+  poolAddress: string | null;
+  dex: string | null;
+  name: string;
+  symbol: string;
+  imageUrl: string | null;
+  priceUsd: number | null;
+  marketCapUsd: number | null;
+  fdvUsd: number | null;
+  liquidityUsd: number | null;
+  volume: { m5: number | null; h1: number | null; h6: number | null; h24: number | null };
+  change: { m5: number | null; m15: number | null; m30: number | null; h1: number | null; h6: number | null; h24: number | null };
+  txns: { m5: { buys: number; sells: number }; h1: { buys: number; sells: number }; h24: { buys: number; sells: number } };
+  createdAt: string | null;
+  discoveredAt: string;
+  updatedAt: string;
+  source: string;
+  boosted: boolean;
+  holders: number | null;
+  launchpad: string | null;
+  /** Recent price ticks (oldest→newest, capped) powering live sparklines. */
+  priceHistory?: number[];
+  /** Trade-buffer-derived stats for provider-missing intervals (attached at emit time). */
+  intervals?: IntervalStats;
+}
+
+/** A single observed swap, decoded from a chain-level indexer event. */
+export interface LiveTrade {
+  chain: string;
+  tokenAddress: string;
+  poolAddress: string | null;
+  txHash: string;
+  side: "buy" | "sell";
+  priceUsd: number | null;
+  volumeUsd: number | null;
+  baseAmount: number | null;
+  quoteAmount: number | null;
+  wallet: string | null;
+  /** Provider/chain event time (ISO). */
+  timestamp: string;
+  /** When our ingestion pipeline received it (ISO). */
+  ingestedAt: string;
+}
+
+export interface LiveEvent {
+  type: "upsert" | "remove" | "stats" | "trade";
+  token?: LiveToken;
+  trade?: LiveTrade;
+  stats?: { tokens: number; providers: Record<string, string>; counters?: LiveCounters };
+}
+
+export interface LiveCounters {
+  chainEvents: number;
+  tradesEmitted: number;
+  indexerErrors: number;
+  lastChainEventAt: string | null;
+  avgIngestMs: number | null;
+}
+
+export interface ProviderStatus {
+  name: string;
+  configured: boolean;
+  status: "connecting" | "open" | "polling" | "error" | "off";
+  lastEventAt: string | null;
+  detail?: string;
+}
+
+const MAX_TOKENS = 2500;
+const FLUSH_MS = 300;
+
+const store = new Map<string, LiveToken>();
+const listeners = new Set<(events: LiveEvent[]) => void>();
+const pending = new Map<string, LiveToken>();
+const pendingTrades: LiveTrade[] = [];
+/** Recent trades per token key — powers instant trade feeds and dedupe. */
+const tradeBuffer = new Map<string, LiveTrade[]>();
+const MAX_TRADES_PER_TOKEN = 60;
+const MAX_TRADE_BUFFER_KEYS = 800;
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+let started = false;
+let statsTimer: ReturnType<typeof setInterval> | null = null;
+
+const counters: LiveCounters = {
+  chainEvents: 0,
+  tradesEmitted: 0,
+  indexerErrors: 0,
+  lastChainEventAt: null,
+  avgIngestMs: null,
+};
+const ingestSamples: number[] = [];
+/** Solana swaps are produced by the standalone Railway worker, not this process. */
+const externalSolanaIndexer = process.env.SOLANA_INDEXER_MODE === "external";
+function noteChainEvent(ingestMs?: number) {
+  counters.chainEvents += 1;
+  counters.lastChainEventAt = new Date().toISOString();
+  if (ingestMs != null && Number.isFinite(ingestMs)) {
+    ingestSamples.push(ingestMs);
+    if (ingestSamples.length > 200) ingestSamples.shift();
+    counters.avgIngestMs = Math.round(ingestSamples.reduce((a, b) => a + b, 0) / ingestSamples.length);
+  }
+}
+export function noteIndexerError() {
+  counters.indexerErrors += 1;
+}
+
+const providers = new Map<string, ProviderStatus>([
+  ["birdeye", { name: "Birdeye", configured: birdeyeConfigured(), status: "off", lastEventAt: null }],
+  ["dexscreener", { name: "DexScreener", configured: true, status: "polling", lastEventAt: null }],
+  ["geckoterminal", { name: "GeckoTerminal", configured: true, status: "polling", lastEventAt: null }],
+  ["helius", { name: "Helius", configured: externalSolanaIndexer || Boolean(process.env.HELIUS_API_KEY), status: "off", lastEventAt: null }],
+  ["alchemy", { name: "Alchemy", configured: Boolean(process.env.ALCHEMY_API_KEY), status: "off", lastEventAt: null }],
+]);
+
+function keyOf(chain: string, address: string) {
+  return `${chain}:${address.toLowerCase()}`;
+}
+
+function emptyVolume() {
+  return { m5: null, h1: null, h6: null, h24: null } as LiveToken["volume"];
+}
+function emptyChange() {
+  return { m5: null, m15: null, m30: null, h1: null, h6: null, h24: null } as LiveToken["change"];
+}
+function emptyTxns() {
+  return {
+    m5: { buys: 0, sells: 0 },
+    h1: { buys: 0, sells: 0 },
+    h24: { buys: 0, sells: 0 },
+  } as LiveToken["txns"];
+}
+
+function poolToLive(pool: MarketPool, source: string): LiveToken {
+  return {
+    chain: pool.chain,
+    tokenAddress: pool.baseToken.address,
+    poolAddress: pool.poolAddress,
+    dex: pool.dex,
+    name: pool.baseToken.name,
+    symbol: pool.baseToken.symbol,
+    imageUrl: pool.imageUrl ?? null,
+    priceUsd: pool.priceUsd,
+    marketCapUsd: pool.marketCapUsd,
+    fdvUsd: pool.fdvUsd,
+    liquidityUsd: pool.liquidityUsd,
+    volume: pool.volume,
+    change: pool.change,
+    txns: pool.txns,
+    createdAt: pool.createdAt,
+    discoveredAt: pool.createdAt ?? new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    source,
+    boosted: false,
+    holders: null,
+    launchpad: null,
+  };
+}
+
+function merge(existing: LiveToken | undefined, incoming: Partial<LiveToken> & { chain: string; tokenAddress: string }): LiveToken {
+  const now = new Date().toISOString();
+  const base: LiveToken = existing ?? {
+    chain: incoming.chain,
+    tokenAddress: incoming.tokenAddress,
+    poolAddress: null,
+    dex: null,
+    name: incoming.symbol ?? incoming.tokenAddress.slice(0, 6),
+    symbol: incoming.symbol ?? "?",
+    imageUrl: null,
+    priceUsd: null,
+    marketCapUsd: null,
+    fdvUsd: null,
+    liquidityUsd: null,
+    volume: emptyVolume(),
+    change: emptyChange(),
+    txns: emptyTxns(),
+    createdAt: null,
+    discoveredAt: now,
+    updatedAt: now,
+    source: incoming.source ?? "unknown",
+    boosted: false,
+    holders: null,
+    launchpad: null,
+  };
+  // Never let an older/emptier payload wipe fresher fields: only overwrite
+  // non-null incoming values, and prefer the provider with the richer record.
+  const pick = <T>(next: T | null | undefined, prev: T | null | undefined) => (next != null ? next : prev ?? null);
+  // Append price ticks to a capped history for live sparklines.
+  let priceHistory = base.priceHistory;
+  if (incoming.priceUsd != null && Number.isFinite(incoming.priceUsd) && incoming.priceUsd > 0) {
+    const last = priceHistory?.[priceHistory.length - 1];
+    if (last == null || Math.abs(incoming.priceUsd - last) / last > 0.0005) {
+      priceHistory = [...(priceHistory ?? []), incoming.priceUsd].slice(-40);
+    }
+  }
+  return {
+    ...base,
+    poolAddress: pick(incoming.poolAddress, base.poolAddress),
+    dex: pick(incoming.dex, base.dex),
+    name: pick(incoming.name, base.name) ?? base.name,
+    symbol: pick(incoming.symbol, base.symbol) ?? base.symbol,
+    imageUrl: pick(incoming.imageUrl, base.imageUrl),
+    priceUsd: pick(incoming.priceUsd, base.priceUsd),
+    marketCapUsd: pick(incoming.marketCapUsd, base.marketCapUsd),
+    fdvUsd: pick(incoming.fdvUsd, base.fdvUsd),
+    liquidityUsd: pick(incoming.liquidityUsd, base.liquidityUsd),
+    volume: { ...base.volume, ...Object.fromEntries(Object.entries(incoming.volume ?? {}).filter(([, v]) => v != null)) } as LiveToken["volume"],
+    change: { ...base.change, ...Object.fromEntries(Object.entries(incoming.change ?? {}).filter(([, v]) => v != null)) } as LiveToken["change"],
+    txns: incoming.txns ?? base.txns,
+    createdAt: pick(incoming.createdAt, base.createdAt),
+    discoveredAt: base.discoveredAt,
+    updatedAt: now,
+    source: incoming.source ?? base.source,
+    boosted: base.boosted || incoming.boosted === true,
+    holders: pick(incoming.holders, base.holders),
+    launchpad: pick(incoming.launchpad, base.launchpad),
+    priceHistory,
+  };
+}
+
+function enqueue(token: LiveToken) {
+  store.set(keyOf(token.chain, token.tokenAddress), token);
+  pending.set(keyOf(token.chain, token.tokenAddress), token);
+  prune();
+  scheduleFlush();
+}
+
+function prune() {
+  if (store.size <= MAX_TOKENS) return;
+  // Drop oldest-updated entries beyond the cap.
+  const entries = [...store.entries()].sort((a, b) => a[1].updatedAt.localeCompare(b[1].updatedAt));
+  for (const [key] of entries.slice(0, store.size - MAX_TOKENS)) {
+    store.delete(key);
+    pending.delete(key);
+  }
+}
+
+function scheduleFlush() {
+  if (flushTimer) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    if ((pending.size === 0 && pendingTrades.length === 0) || listeners.size === 0) {
+      pending.clear();
+      pendingTrades.length = 0;
+      return;
+    }
+    const events: LiveEvent[] = [
+      ...[...pending.values()].map((token) => ({
+        type: "upsert" as const,
+        token: { ...token, intervals: liveIntervalStats(token.chain, token.tokenAddress) },
+      })),
+      ...pendingTrades.splice(0).map((trade) => ({ type: "trade" as const, trade })),
+    ];
+    pending.clear();
+    for (const listener of listeners) {
+      try { listener(events); } catch { /* subscriber error must not break ingestion */ }
+    }
+  }, FLUSH_MS);
+}
+
+/**
+ * Record an observed on-chain swap. Updates the token's price/txn counters,
+ * buffers the print for SSE subscribers, and returns the stored trade.
+ * Idempotent per (chain, txHash, token, side) within the buffer window.
+ */
+export function recordLiveTrade(trade: LiveTrade): LiveTrade | null {
+  const key = keyOf(trade.chain, trade.tokenAddress);
+  const list = tradeBuffer.get(key) ?? [];
+  if (list.some((t) => t.txHash === trade.txHash && t.side === trade.side && t.timestamp === trade.timestamp)) {
+    return null;
+  }
+  list.unshift(trade);
+  if (list.length > MAX_TRADES_PER_TOKEN) list.length = MAX_TRADES_PER_TOKEN;
+  tradeBuffer.set(key, list);
+  if (tradeBuffer.size > MAX_TRADE_BUFFER_KEYS) {
+    const oldest = [...tradeBuffer.keys()].slice(0, tradeBuffer.size - MAX_TRADE_BUFFER_KEYS);
+    for (const k of oldest) tradeBuffer.delete(k);
+  }
+
+  // Keep the aggregate token state roughly in sync with observed flow.
+  const existing = store.get(key);
+  if (existing) {
+    const txns = {
+      ...existing.txns,
+      m5: {
+        buys: existing.txns.m5.buys + (trade.side === "buy" ? 1 : 0),
+        sells: existing.txns.m5.sells + (trade.side === "sell" ? 1 : 0),
+      },
+    };
+    enqueue(merge(existing, {
+      chain: trade.chain,
+      tokenAddress: trade.tokenAddress,
+      priceUsd: trade.priceUsd ?? existing.priceUsd ?? undefined,
+      poolAddress: trade.poolAddress ?? undefined,
+      txns,
+      source: "chain",
+    }));
+  } else {
+    // Unknown token — seed a stub so it appears in feeds and gets enriched.
+    enqueue(merge(undefined, {
+      chain: trade.chain,
+      tokenAddress: trade.tokenAddress,
+      poolAddress: trade.poolAddress ?? undefined,
+      source: "chain",
+    }));
+  }
+
+  pendingTrades.push(trade);
+  counters.tradesEmitted += 1;
+  scheduleFlush();
+  return trade;
+}
+
+const INTERVAL_WINDOWS: { id: DiscoveryInterval; ms: number }[] = [
+  { id: "1m", ms: 60_000 },
+  { id: "5m", ms: 300_000 },
+  { id: "30m", ms: 1_800_000 },
+  { id: "1h", ms: 3_600_000 },
+  { id: "24h", ms: 86_400_000 },
+];
+
+/**
+ * Real per-interval metrics computed from the observed trade buffer. Used
+ * for windows the market providers do not expose (1m everything, 30m
+ * volume/txns). Returns {} when the token has no buffered trades.
+ */
+export function liveIntervalStats(chain: string, tokenAddress: string): IntervalStats {
+  const trades = tradeBuffer.get(keyOf(chain, tokenAddress));
+  if (!trades || trades.length === 0) return {};
+  const now = Date.now();
+  const partial = trades.length >= MAX_TRADES_PER_TOKEN;
+  const out: IntervalStats = {};
+  for (const { id, ms } of INTERVAL_WINDOWS) {
+    const cutoff = now - ms;
+    const inWindow = trades.filter((t) => new Date(t.timestamp).getTime() >= cutoff);
+    if (inWindow.length === 0) continue;
+    // Buffer is newest-first; first/last priced trade bracket the window move.
+    const priced = inWindow.filter((t) => t.priceUsd != null && t.priceUsd > 0);
+    let changePct: number | null = null;
+    if (priced.length >= 2) {
+      const newest = priced[0].priceUsd!;
+      const oldest = priced[priced.length - 1].priceUsd!;
+      if (oldest > 0) changePct = ((newest - oldest) / oldest) * 100;
+    }
+    const hasVolume = inWindow.some((t) => t.volumeUsd != null);
+    out[id] = {
+      changePct,
+      volumeUsd: hasVolume ? inWindow.reduce((sum, t) => sum + (t.volumeUsd ?? 0), 0) : null,
+      buys: inWindow.filter((t) => t.side === "buy").length,
+      sells: inWindow.filter((t) => t.side === "sell").length,
+      trades: inWindow.length,
+      partial,
+    };
+  }
+  return out;
+}
+
+/** Recent buffered trades for a token (newest first) — REST backstop for SSE. */
+export function recentTrades(chain: string, tokenAddress: string, limit = 50): LiveTrade[] {
+  return (tradeBuffer.get(keyOf(chain, tokenAddress)) ?? []).slice(0, limit);
+}
+
+function setProvider(name: string, status: ProviderStatus["status"], detail?: string) {
+  const existing = providers.get(name);
+  if (existing) {
+    existing.status = status;
+    if (detail !== undefined) existing.detail = detail;
+    if (status === "open" || status === "polling") existing.lastEventAt = new Date().toISOString();
+  }
+}
+
+/** Subscribe to batched live events. Returns an unsubscribe function. */
+export function subscribeLive(listener: (events: LiveEvent[]) => void): () => void {
+  listeners.add(listener);
+  ensureLiveFeed();
+  // Send a stats snapshot immediately so clients know provider health.
+  try {
+    listener([{ type: "stats", stats: liveStats() }]);
+  } catch { /* ignore */ }
+  return () => { listeners.delete(listener); };
+}
+
+/**
+ * Instant lookup inside the live ingestion store. Matches symbol, name,
+ * token address, and pool address. Used by search so tokens discovered
+ * seconds ago are findable before DexScreener indexes them.
+ */
+export function searchLive(query: string, limit = 20): LiveToken[] {
+  const q = query.trim().toLowerCase();
+  if (q.length < 2) return [];
+  const exact = q.length >= 20;
+  const out: LiveToken[] = [];
+  for (const token of store.values()) {
+    if (exact) {
+      if (
+        token.tokenAddress.toLowerCase() === q ||
+        token.poolAddress?.toLowerCase() === q
+      ) {
+        out.push(token);
+        if (out.length >= limit) break;
+      }
+      continue;
+    }
+    if (
+      token.symbol.toLowerCase().includes(q) ||
+      token.name.toLowerCase().includes(q)
+    ) {
+      out.push(token);
+      if (out.length >= limit) break;
+    }
+  }
+  // Most recently updated first.
+  out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return out.slice(0, limit);
+}
+
+export function liveStats() {
+  return {
+    tokens: store.size,
+    trades: [...tradeBuffer.values()].reduce((sum, list) => sum + list.length, 0),
+    counters: { ...counters },
+    providers: Object.fromEntries([...providers.values()].map((p) => [p.name.toLowerCase(), `${p.status}${p.detail ? `:${p.detail}` : ""}`])),
+  };
+}
+
+export function providerStatuses(): ProviderStatus[] {
+  return [...providers.values()];
+}
+
+/** Snapshot for initial page load. */
+export function liveSnapshot(view: "new-pairs" | "new-pools" | "new-tokens" | "trenches" | "trending" | "callouts" | "all", limit = 200): LiveToken[] {
+  const all = [...store.values()];
+  const now = Date.now();
+  // "New" views only cover pairs actually created recently. Established
+  // blue chips stay in All/Trending instead of polluting launch feeds.
+  const newCutoff = now - 7 * 24 * 3600_000;
+  const createdAtMs = (token: LiveToken) => {
+    const raw = token.createdAt ?? token.discoveredAt;
+    const ms = raw ? new Date(raw).getTime() : NaN;
+    return Number.isFinite(ms) ? ms : 0;
+  };
+  switch (view) {
+    case "new-pairs":
+      // A pair exists only when a poolAddress and an on-chain creation time
+      // were resolved. Unknown-age rows stay out of launch feeds rather than
+      // pretending they just appeared.
+      return all
+        .filter((t) => t.poolAddress != null && t.createdAt != null && createdAtMs(t) >= newCutoff)
+        .sort((a, b) => createdAtMs(b) - createdAtMs(a))
+        .slice(0, limit);
+    case "new-pools":
+      // Strictly the last 24 hours, so this stays a "just opened" view even
+      // while the wider New Pairs feed covers a week.
+      return all
+        .filter((t) => t.poolAddress != null && t.createdAt != null && createdAtMs(t) >= now - 24 * 3600_000)
+        .sort((a, b) => createdAtMs(b) - createdAtMs(a))
+        .slice(0, limit);
+    case "new-tokens":
+      // Token launches — ranked by on-chain creation time. Announcements
+      // without a verifiable creation time stay out of the launch feed.
+      return all
+        .filter((t) => t.createdAt != null && createdAtMs(t) >= newCutoff)
+        .sort((a, b) => createdAtMs(b) - createdAtMs(a))
+        .slice(0, limit);
+    case "all":
+      return all
+        .sort((a, b) => (displayMarketCap(b.marketCapUsd, b.fdvUsd)?.value ?? 0) - (displayMarketCap(a.marketCapUsd, a.fdvUsd)?.value ?? 0))
+        .slice(0, limit);
+    case "trenches": {
+      const fresh = all.filter((t) => now - new Date(t.discoveredAt).getTime() < 2 * 3600_000);
+      const hot = [...all].sort((a, b) => (b.volume.h1 ?? 0) - (a.volume.h1 ?? 0)).slice(0, Math.floor(limit / 3));
+      const gainers = [...all].filter((t) => (t.change.h1 ?? 0) > 0).sort((a, b) => (b.change.h1 ?? 0) - (a.change.h1 ?? 0)).slice(0, Math.floor(limit / 3));
+      const seen = new Set<string>();
+      return [...fresh, ...hot, ...gainers].filter((t) => {
+        const k = keyOf(t.chain, t.tokenAddress);
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      }).slice(0, limit);
+    }
+    case "callouts":
+      return all.filter((t) => t.boosted).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit);
+    case "trending":
+    default:
+      return all
+        .map((t) => ({ t, score: (t.volume.h1 ?? 0) / Math.max(1, t.liquidityUsd ?? 1) + Math.max(0, t.change.h1 ?? 0) / 100 }))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, limit)
+        .map((x) => x.t);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Feed orchestration                                                  */
+/* ------------------------------------------------------------------ */
+
+const FEED_CHAINS = CHAINS.filter((c) => c.marketNetwork !== null && c.status !== "coming_soon").map((c) => c.id);
+const WS_CHAINS = ["solana", "base", "ethereum"];
+
+function extractAddress(raw: Record<string, unknown>): string | null {
+  for (const key of ["address", "mint", "tokenAddress", "baseAddress", "token_address", "contractAddress"]) {
+    const value = raw[key];
+    if (typeof value === "string" && value.length >= 20) return value;
+  }
+  const nested = raw.data ?? raw.token ?? raw.pair;
+  if (nested && typeof nested === "object") return extractAddress(nested as Record<string, unknown>);
+  return null;
+}
+
+export async function enrichAndStore(chain: string, address: string, source: string, hint?: Partial<LiveToken>) {
+  if (!address || address.length < 20) return;
+  const key = keyOf(chain, address);
+  const existing = store.get(key);
+  if (existing && existing.priceUsd != null && Date.now() - new Date(existing.updatedAt).getTime() < 20_000) return;
+  const [overview, dexPairs] = await Promise.all([
+    birdeyeConfigured() ? birdeyeTokenOverview(chain, address) : Promise.resolve(null),
+    dexPairsForToken(address).catch(() => []),
+  ]);
+  const dexPool = dexPairs.find((p) => p.chain === chain) ?? dexPairs[0] ?? null;
+  const incoming: Partial<LiveToken> & { chain: string; tokenAddress: string } = {
+    chain,
+    tokenAddress: address,
+    source,
+    poolAddress: hint?.poolAddress ?? dexPool?.poolAddress ?? existing?.poolAddress ?? null,
+    dex: hint?.dex ?? dexPool?.dex ?? existing?.dex ?? null,
+    name: overview?.name ?? dexPool?.baseToken.name ?? existing?.name,
+    symbol: overview?.symbol ?? dexPool?.baseToken.symbol ?? existing?.symbol,
+    imageUrl: overview?.logo ?? dexPool?.imageUrl ?? existing?.imageUrl ?? null,
+    priceUsd: overview?.priceUsd ?? dexPool?.priceUsd ?? existing?.priceUsd ?? null,
+    marketCapUsd: overview?.marketCapUsd ?? dexPool?.marketCapUsd ?? existing?.marketCapUsd ?? null,
+    fdvUsd: overview?.fdvUsd ?? dexPool?.fdvUsd ?? existing?.fdvUsd ?? null,
+    liquidityUsd: overview?.liquidityUsd ?? dexPool?.liquidityUsd ?? existing?.liquidityUsd ?? null,
+    volume: dexPool ? dexPool.volume : existing?.volume,
+    change: dexPool ? dexPool.change : existing?.change,
+    txns: dexPool ? dexPool.txns : existing?.txns,
+    createdAt: overview?.createdAt ?? dexPool?.createdAt ?? existing?.createdAt ?? null,
+    boosted: hint?.boosted ?? existing?.boosted ?? false,
+    holders: overview?.holderCount ?? existing?.holders ?? null,
+    launchpad: overview?.launchpad ?? existing?.launchpad ?? null,
+  };
+  enqueue(merge(existing, incoming));
+}
+
+function priceFromRaw(raw: Record<string, unknown>): number | null {
+  for (const key of ["price", "priceUsd", "value", "usdPrice", "price_usd"]) {
+    const value = raw[key];
+    const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  const nested = raw.data ?? raw.token ?? raw.price;
+  if (nested && typeof nested === "object") return priceFromRaw(nested as Record<string, unknown>);
+  return null;
+}
+
+function onBirdeyeEvent(event: BirdeyeWsEvent) {
+  const p = providers.get("birdeye");
+  if (p) p.lastEventAt = new Date().toISOString();
+  const address = extractAddress(event.raw);
+  if (!address) return;
+  // Price ticks update the stored record directly — no REST enrichment.
+  if (event.kind === "price") {
+    const price = priceFromRaw(event.raw);
+    if (price == null) return;
+    const existing = store.get(keyOf(event.chain, address));
+    if (!existing) return;
+    enqueue(merge(existing, { chain: event.chain, tokenAddress: address, priceUsd: price, source: "birdeye" }));
+    return;
+  }
+  void enrichAndStore(event.chain, address, "birdeye", { dex: "birdeye" });
+}
+
+async function pollDexProfiles() {
+  try {
+    // One batched, cached read of announced/boosted tokens already carries
+    // their best pair (price, volume, liquidity, artwork). No per-token calls.
+    const pools = await dexDiscoveryPools();
+    for (const pool of pools) {
+      const key = keyOf(pool.chain, pool.baseToken.address);
+      const existing = store.get(key);
+      enqueue(merge(existing, {
+        ...poolToLive(pool, "dexscreener"),
+        boosted: pool.boosted === true,
+      }));
+    }
+    setProvider("dexscreener", "polling", pools.length ? `${pools.length} tokens` : "no new profiles");
+  } catch (error) {
+    setProvider("dexscreener", "error", error instanceof Error ? error.message.slice(0, 80) : "poll failed");
+  }
+}
+
+async function pollBirdeyeTrending() {
+  if (!birdeyeConfigured()) { setProvider("birdeye", "off"); return; }
+  try {
+    const tokens = await birdeyeTrending(100);
+    for (const t of tokens) {
+      if (!t.address) continue;
+      enqueue(merge(store.get(keyOf(t.chain, t.address)), {
+        chain: t.chain,
+        tokenAddress: t.address,
+        source: "birdeye",
+        name: t.name ?? undefined,
+        symbol: t.symbol ?? undefined,
+        imageUrl: t.logo ?? undefined,
+        priceUsd: t.priceUsd,
+        marketCapUsd: t.marketCapUsd,
+        fdvUsd: t.fdvUsd,
+        liquidityUsd: t.liquidityUsd,
+        volume: { ...emptyVolume(), h24: t.volume24hUsd },
+        change: { ...emptyChange(), h24: t.priceChange24h },
+        txns: { ...emptyTxns(), h24: { buys: t.tradeCount24h ?? 0, sells: 0 } },
+      }));
+    }
+    setProvider("birdeye", "polling");
+  } catch (error) {
+    setProvider("birdeye", "error", error instanceof Error ? error.message.slice(0, 80) : "poll failed");
+  }
+}
+
+// New-pool polling rotates through chains so the free tier is never burst.
+// Every chain is covered within a few minutes; DexScreener fills the gaps
+// instantly with announced launches.
+let geckoChainCursor = 0;
+const GECKO_LIVE_BATCH = 3;
+function nextGeckoChains(): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < Math.min(GECKO_LIVE_BATCH, FEED_CHAINS.length); i++) {
+    out.push(FEED_CHAINS[geckoChainCursor % FEED_CHAINS.length]);
+    geckoChainCursor += 1;
+  }
+  return out;
+}
+
+async function pollGeckoNewPools() {
+  try {
+    const results = await Promise.allSettled(nextGeckoChains().map((chain) => geckoPools(chain, "new", 1)));
+    const collected: MarketPool[] = [];
+    for (const result of results) {
+      if (result.status !== "fulfilled") continue;
+      collected.push(...result.value.slice(0, 40));
+    }
+    // GeckoTerminal new-pool rows usually have no logo. Resolve missing
+    // artwork in one batched DexScreener lookup instead of leaving rows bare.
+    const missing = collected.filter((pool) => !pool.imageUrl).slice(0, 90);
+    if (missing.length > 0) {
+      const images = await dexTokenImages(missing.map((pool) => pool.baseToken.address)).catch(() => []);
+      const byKey = new Map(images.map((item) => [`${item.chain}:${item.address.toLowerCase()}`, item.imageUrl]));
+      for (const pool of collected) {
+        if (pool.imageUrl) continue;
+        const image = byKey.get(`${pool.chain}:${pool.baseToken.address.toLowerCase()}`);
+        if (image) pool.imageUrl = image;
+      }
+    }
+    for (const pool of collected) enqueue(poolToLive(pool, "geckoterminal"));
+    setProvider("geckoterminal", "polling", collected.length ? `${collected.length} pools` : undefined);
+  } catch (error) {
+    setProvider("geckoterminal", "error", error instanceof Error ? error.message.slice(0, 80) : "poll failed");
+  }
+}
+
+/** Idempotent feed bootstrap. Safe to call from every request. */
+export function ensureLiveFeed() {
+  if (started) return;
+  started = true;
+
+  // Initial backfill so the first snapshot is not empty.
+  void Promise.allSettled([pollGeckoNewPools(), pollDexProfiles(), pollBirdeyeTrending()]);
+
+  // Recurring polls.
+  const timers: ReturnType<typeof setInterval>[] = [
+    setInterval(() => void pollGeckoNewPools(), 60_000),
+    setInterval(() => void pollDexProfiles(), 30_000),
+    setInterval(() => void pollBirdeyeTrending(), 45_000),
+  ];
+
+  // Chain-level indexers (best-effort, auto-reconnect inside each adapter).
+  // Helius streams Solana DEX transactions -> decoded swap prints + new mints.
+  // Alchemy streams EVM factory PairCreated logs -> new pool detection.
+  // In external mode the Railway worker owns the Helius socket and this process
+  // only consumes its Redis feed, so the same swap is never ingested twice.
+  if (externalSolanaIndexer) {
+    startRemoteSolanaIndexer({
+      active: () => listeners.size > 0,
+      onTrade: (trade) => {
+        noteChainEvent();
+        recordLiveTrade(trade);
+      },
+      onToken: (chain, address, source) => void enrichAndStore(chain, address, source),
+      onStatus: (status, detail) => {
+        if (status === "open") setProvider("helius", "open", detail);
+        else if (status === "connecting") setProvider("helius", "connecting", detail);
+        else if (status === "error") setProvider("helius", "error", detail);
+        else setProvider("helius", "polling", detail ?? "external worker");
+      },
+    });
+  } else {
+    startSolanaIndexer({
+      onTrade: (trade) => {
+        noteChainEvent();
+        recordLiveTrade(trade);
+      },
+      onToken: (chain, address, source) => void enrichAndStore(chain, address, source),
+      onError: () => noteIndexerError(),
+      onStatus: (status, detail) => {
+        if (status === "open") setProvider("helius", "open");
+        else if (status === "connecting") setProvider("helius", "connecting");
+        else if (status === "error") setProvider("helius", "error", detail);
+        else setProvider("helius", "polling", detail ?? "reconnecting");
+      },
+    }, async () => {
+      const SOL = "So11111111111111111111111111111111111111112";
+      const prices: Record<string, { usd?: number | null }> = await tokenPrices([SOL]).catch(() => ({}));
+      return prices[SOL]?.usd ?? null;
+    });
+  }
+
+  // Seed the EVM swap watch-set with pools we already know about, so
+  // established pairs stream trades immediately instead of waiting for the
+  // next PairCreated event.
+  const evmSeedPairs = () => {
+    const perChain = new Map<string, Set<string>>();
+    const out: { chain: string; pair: string }[] = [];
+    for (const token of store.values()) {
+      if (!token.poolAddress || token.chain === "solana") continue;
+      const set = perChain.get(token.chain) ?? new Set<string>();
+      if (set.size >= 40 || set.has(token.poolAddress)) continue;
+      set.add(token.poolAddress);
+      perChain.set(token.chain, set);
+      out.push({ chain: token.chain, pair: token.poolAddress });
+    }
+    return out;
+  };
+
+  startEvmIndexer({
+    onToken: (chain, address, source, hint) => void enrichAndStore(chain, address, source, hint),
+    onTrade: (trade) => {
+      noteChainEvent();
+      recordLiveTrade(trade);
+    },
+    onError: () => noteIndexerError(),
+    onStatus: (chain, status, detail) => {
+      if (status === "open") setProvider("alchemy", "open", chain);
+      else if (status === "connecting") setProvider("alchemy", "connecting", chain);
+      else if (status === "error") setProvider("alchemy", "error", detail);
+      else setProvider("alchemy", "polling", `${chain} reconnecting`);
+    },
+  }, evmSeedPairs);
+
+  // WebSocket feeds (best-effort, auto-reconnect inside the adapter).
+  if (birdeyeConfigured()) {
+    for (const chain of WS_CHAINS) {
+      try {
+        const handle = connectBirdeyeWs(chain, onBirdeyeEvent, (status, detail) => {
+          if (status === "open") setProvider("birdeye", "open");
+          else if (status === "error") setProvider("birdeye", "error", detail);
+          else if (status === "closed") setProvider("birdeye", "polling", "ws closed, REST fallback active");
+        });
+        if (handle) {
+          // Keep handle referenced so it is not GC'd; closed on process exit.
+          void handle.ready.catch(() => undefined);
+        }
+      } catch {
+        setProvider("birdeye", "error", "ws init failed");
+      }
+    }
+  }
+
+  statsTimer = setInterval(() => {
+    if (listeners.size === 0) return;
+    for (const listener of listeners) {
+      try { listener([{ type: "stats", stats: liveStats() }]); } catch { /* ignore */ }
+    }
+  }, 15_000);
+
+  // Allow shutdown in tests / hot reload.
+  if (typeof process !== "undefined") {
+    process.on("beforeExit", () => {
+      for (const t of timers) clearInterval(t);
+      if (statsTimer) clearInterval(statsTimer);
+    });
+  }
+}

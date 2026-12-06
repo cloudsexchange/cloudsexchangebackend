@@ -1,0 +1,57 @@
+import { withApi } from "@/lib/api";
+import { ensureLiveFeed, liveStats, subscribeLive, type LiveEvent } from "@/lib/market/live";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+/**
+ * Server-Sent Events stream of normalized market events.
+ * The ingestion engine batches store updates every ~300ms; each LiveEvent is
+ * sent as one SSE frame. Clients merge `upsert` payloads by chain:address.
+ */
+export const GET = withApi(async (_req, meta) => {
+  ensureLiveFeed();
+
+  const encoder = new TextEncoder();
+  let unsubscribe: (() => void) | null = null;
+  let heartbeat: ReturnType<typeof setInterval> | null = null;
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const send = (payload: unknown) => {
+        try {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+        } catch {
+          // client gone
+        }
+      };
+
+      send({ type: "stats", stats: liveStats() } satisfies LiveEvent);
+
+      unsubscribe = subscribeLive((events) => {
+        for (const event of events.slice(0, 250)) send(event);
+      });
+
+      heartbeat = setInterval(() => {
+        try {
+          controller.enqueue(encoder.encode(`: ping ${Date.now()}\n\n`));
+        } catch {
+          // ignore
+        }
+      }, 25_000);
+    },
+    cancel() {
+      unsubscribe?.();
+      if (heartbeat) clearInterval(heartbeat);
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    },
+  });
+});

@@ -87,7 +87,7 @@ export function NotificationsMenu() {
                     <div className="min-w-0">
                       <div className="truncate text-[12px] font-medium">{notification.title}</div>
                       <div className="line-clamp-2 text-[11px] leading-relaxed text-ink-3">{notification.body}</div>
-                      <div className="mt-0.5 text-[10px] text-ink-3">{timeAgo(notification.createdAt)}</div>
+                      <div className="mt-0.5 text-[10px] text-ink-3" suppressHydrationWarning>{timeAgo(notification.createdAt)}</div>
                     </div>
                   </div>
                 </Link>

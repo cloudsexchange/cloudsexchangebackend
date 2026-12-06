@@ -20,19 +20,18 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { MarketTable, PoolSummary } from "@/components/market/market-table";
+import { IntervalPicker, useDiscoveryInterval } from "@/components/market/discovery-interval";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
-export type FeedId = "trending" | "new" | "volume" | "gainers" | "losers" | "liquidity" | "activity";
+export type FeedId = "trending" | "new" | "volume" | "gainers" | "activity";
 
 export const FEEDS: { id: FeedId; label: string; hint: string }[] = [
   { id: "trending", label: "Trending", hint: "Turnover relative to liquidity" },
   { id: "new", label: "New pools", hint: "Newest live liquidity pools" },
   { id: "volume", label: "Volume", hint: "Highest 24h volume" },
-  { id: "gainers", label: "Gainers", hint: "Largest 24h gains in the current feed" },
-  { id: "losers", label: "Losers", hint: "Largest 24h losses in the current feed" },
-  { id: "liquidity", label: "Liquidity", hint: "Deepest pools" },
-  { id: "activity", label: "Activity", hint: "Most 24h transactions" },
+  { id: "gainers", label: "Gainers", hint: "Largest gains in the current window" },
+  { id: "activity", label: "Activity", hint: "Most transactions" },
 ];
 
 interface PoolsResponse {
@@ -82,6 +81,7 @@ export function PulseBoard() {
   const [presetName, setPresetName] = useState("");
   const [quickBuy, setQuickBuy] = useState("0.25");
   const [activePresetSlot, setActivePresetSlot] = useState<"P1" | "P2" | "P3">("P1");
+  const [interval, setInterval] = useDiscoveryInterval();
   const mounted = useRef(false);
 
   useEffect(() => {
@@ -170,6 +170,7 @@ export function PulseBoard() {
           </div>
 
           <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            <IntervalPicker value={interval} onChange={setInterval} />
             <div className="flex h-7 items-center rounded-md border border-line bg-elevated px-1.5 text-[11px]">
               <span className="mr-1.5 text-ink-3">Quick Buy</span>
               <input
@@ -323,13 +324,13 @@ export function PulseBoard() {
           </div>
         ) : null}
 
-        <MarketTable pools={query.data?.pools ?? []} loading={query.isLoading} quickBuyAmount={quickBuy} />
+        <MarketTable pools={query.data?.pools ?? []} loading={query.isLoading} quickBuyAmount={quickBuy} interval={interval} />
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-3 py-2 text-[11px] text-ink-3">
           <span>
             {query.data?.source ?? "GeckoTerminal + DexScreener"} · {FEEDS.find((f) => f.id === feed)?.hint}
           </span>
-          <span>
+          <span suppressHydrationWarning>
             {query.data ? `${query.data.pools.length} live pools` : "Loading live pools"} · Updated {updatedLabel ?? "…"}
             {query.data?.partial ? " · partial" : ""}
           </span>

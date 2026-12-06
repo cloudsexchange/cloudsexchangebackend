@@ -1,36 +1,17 @@
 import Link from "next/link";
 import { cn } from "@/lib/utils";
+import { displayMarketCap } from "@/lib/market/plausible";
 import { formatPct, formatUsd } from "@clouds/core";
+import { TokenAvatar as TokenAvatarClient } from "@/components/common/token-avatar";
 
-export function TokenAvatar({
-  symbol,
-  imageUrl,
-  size = 28,
-  chain,
-}: {
+export function TokenAvatar(props: {
   symbol: string | null | undefined;
   imageUrl?: string | null;
+  address?: string | null;
   size?: number;
   chain?: string | null;
 }) {
-  const initials = (symbol ?? "?").slice(0, 3).toUpperCase();
-  return (
-    <span
-      className="relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-line bg-elevated font-semibold text-ink-2"
-      style={{ width: size, height: size, fontSize: Math.max(9, Math.round(size * 0.34)) }}
-      aria-hidden
-    >
-      {imageUrl ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={imageUrl} alt="" className="h-full w-full object-cover" loading="lazy" />
-      ) : (
-        initials
-      )}
-      {chain ? (
-        <span className="absolute -bottom-px -right-px h-2 w-2 rounded-full border border-bg bg-brand" />
-      ) : null}
-    </span>
-  );
+  return <TokenAvatarClient {...props} />;
 }
 
 export function Change({
@@ -73,6 +54,47 @@ export function Price({ value, className }: { value: number | null | undefined; 
 function formatPriceTiny(value: number): string {
   if (value < 0.00000001) return `$${value.toExponential(2)}`;
   return `$${value.toPrecision(4).replace(/0+$/, "").replace(/\.$/, "")}`;
+}
+
+const compactUsd = (value: number) => {
+  if (value >= 1_000_000_000) return `$${(value / 1_000_000_000).toFixed(2)}B`;
+  if (value >= 1_000_000) return `$${(value / 1_000_000).toFixed(2)}M`;
+  if (value >= 1_000) return `$${(value / 1_000).toFixed(1)}K`;
+  return `$${value.toFixed(0)}`;
+};
+
+/**
+ * Market-cap display that distinguishes verified circulating-supply MC from
+ * FDV fallbacks. FDV-only values are prefixed with ~ and labeled on hover —
+ * never presented as verified market cap.
+ */
+export function MarketCapValue({
+  marketCapUsd,
+  fdvUsd,
+  className,
+}: {
+  marketCapUsd: number | null | undefined;
+  fdvUsd?: number | null;
+  className?: string;
+}) {
+  const resolved = displayMarketCap(marketCapUsd, fdvUsd);
+  if (!resolved) return <span className={cn("num text-ink-3", className)}>—</span>;
+  if (resolved.kind === "marketcap") {
+    return (
+      <span className={cn("num tabular-nums", className)} title={`Market cap: ${compactUsd(resolved.value)}`}>
+        {compactUsd(resolved.value)}
+      </span>
+    );
+  }
+  return (
+    <span
+      className={cn("num tabular-nums text-ink-3", className)}
+      title={`Estimated FDV (fully diluted valuation) — circulating supply unknown: ${compactUsd(resolved.value)}`}
+    >
+      ~{compactUsd(resolved.value)}
+      <span className="ml-0.5 text-[9px] uppercase tracking-wide">fdv</span>
+    </span>
+  );
 }
 
 export function StatusDot({ tone = "live", label }: { tone?: "live" | "warn" | "down" | "idle"; label?: string }) {

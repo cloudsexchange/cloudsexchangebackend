@@ -1,50 +1,86 @@
-import { PageHeader, Panel } from "@/components/common/format";
+import Link from "next/link";
+import {
+  Bell,
+  Compass,
+  Flame,
+  LineChart,
+  Megaphone,
+  Rocket,
+  Settings,
+  TrendingUp,
+  Zap,
+} from "lucide-react";
+import { PageHeader } from "@/components/common/format";
 import { DiscoverSearch } from "@/components/market/discover-search";
-import { PulseBoard } from "@/components/market/pulse-board";
+import { DiscoverBoard } from "@/components/market/discover-board";
+import { cn } from "@/lib/utils";
 
 export const metadata = { title: "Discover" };
 export const dynamic = "force-dynamic";
 
+const RAIL = [
+  { href: "/discover", label: "Discover", icon: Compass, active: true },
+  { href: "/trenches", label: "Trenches", icon: Flame },
+  { href: "/new-pairs", label: "New pairs", icon: Rocket },
+  { href: "/trending", label: "Trending", icon: TrendingUp },
+  { href: "/", label: "Pulse", icon: Zap },
+  { href: "/smart-money", label: "Smart money", icon: LineChart },
+  { href: "/social", label: "Callouts", icon: Megaphone },
+  { href: "/callouts", label: "Alerts", icon: Bell },
+];
+
 export default function DiscoverPage() {
   return (
-    <div className="mx-auto max-w-[1280px] space-y-4">
+    <div className="mx-auto max-w-[1680px]">
       <PageHeader
-        eyebrow="Token discovery"
+        eyebrow="Markets"
         title="Discover"
-        description="Search every indexed live pair, open a token by contract address, then narrow the market with saved filters."
+        description="Search any token across every supported chain. Results link straight into the trade terminal."
       />
 
       <DiscoverSearch />
 
-      <div>
-        <div className="mb-2 flex items-end justify-between gap-3">
-          <div>
-            <h2 className="text-[15px] font-medium">Live universe</h2>
-            <p className="text-[12px] text-ink-3">Filtered pool data refreshes every 45 seconds. Presets persist in this browser.</p>
+      <div className="flex items-start gap-3">
+        {/* Side toolbar */}
+        <nav
+          className="sticky top-20 hidden w-11 shrink-0 flex-col items-center gap-1 rounded-lg border border-line bg-panel py-2 lg:flex"
+          aria-label="Discovery views"
+        >
+          {RAIL.map((item) => {
+            const Icon = item.icon;
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                title={item.label}
+                aria-label={item.label}
+                className={cn(
+                  "focus-ring grid h-9 w-9 place-items-center rounded-md transition-colors",
+                  item.active
+                    ? "bg-brand-dim text-brand-bright"
+                    : "text-ink-3 hover:bg-hover hover:text-ink",
+                )}
+              >
+                <Icon className="h-[18px] w-[18px]" />
+              </Link>
+            );
+          })}
+          <div className="mt-auto flex flex-col items-center gap-1 border-t border-line pt-2">
+            <Link
+              href="/settings"
+              title="Settings"
+              aria-label="Settings"
+              className="focus-ring grid h-9 w-9 place-items-center rounded-md text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+            >
+              <Settings className="h-[18px] w-[18px]" />
+            </Link>
           </div>
-        </div>
-        <PulseBoard />
-      </div>
+        </nav>
 
-      <Panel title="How discovery resolves tokens">
-        <div className="grid gap-3 text-[12px] leading-relaxed text-ink-2 sm:grid-cols-3">
-          <div>
-            <div className="mb-1 font-medium text-ink">Search</div>
-            Search runs against live DEX pairs from DexScreener. A token with no live pair is not tradable and will not
-            appear here.
-          </div>
-          <div>
-            <div className="mb-1 font-medium text-ink">Address</div>
-            Pasting a contract address opens the token page directly. The link only resolves if a pool exists for that
-            chain and address.
-          </div>
-          <div>
-            <div className="mb-1 font-medium text-ink">Filters</div>
-            Chain, liquidity, feed, and query are combined server-side. When a provider rate-limits one chain, the rest
-            of the result is shown and marked partial.
-          </div>
+        <div className="min-w-0 flex-1">
+          <DiscoverBoard />
         </div>
-      </Panel>
+      </div>
     </div>
   );
 }

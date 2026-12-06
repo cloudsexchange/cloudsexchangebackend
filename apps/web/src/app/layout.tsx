@@ -17,7 +17,13 @@ export const metadata: Metadata = {
     "Clouds is a multi-chain trading terminal with live market discovery, token risk data, smart-money tracking, social callouts, and non-custodial execution.",
   applicationName: "Clouds",
   robots: { index: false, follow: false },
-  icons: { icon: "/clouds-exchange-mark.png" },
+  icons: {
+    icon: [
+      { url: "/clouds-exchange-icon.png", type: "image/png", sizes: "919x919" },
+      { url: "/clouds-exchange-nobg.png", type: "image/png", sizes: "919x919" },
+    ],
+    apple: "/clouds-exchange-icon.png",
+  },
   openGraph: {
     title: "Clouds — Multi-chain trading terminal",
     description:

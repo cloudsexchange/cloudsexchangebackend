@@ -4,6 +4,9 @@ import { requireSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 import { getStoredQuote } from "@/lib/trading";
 import { confirmEvm, confirmSolana } from "@/lib/trading/confirm";
+import { tokenDecimals } from "@/lib/trading/decimals";
+import { tokenPrices } from "@/lib/market/prices";
+import { evmFeeRecipient, solanaFeeAccount, treasuryAddress } from "@/lib/treasury";
 import { CLOUDS_FEE_BPS, BPS_DENOMINATOR, platformFee } from "@clouds/core";
 
 export const dynamic = "force-dynamic";
@@ -30,10 +33,33 @@ export const POST = withApi(async (req, meta) => {
     return json({ trade: existing, fee: null, idempotent: true }, meta);
   }
 
+  // Resolve the treasury that should receive the platform fee so the
+  // confirmation can verify the actual on-chain transfer — never trust the
+  // quote's estimated amount as the collected fee.
+  const feeRoute =
+    quote.chain === "solana"
+      ? await solanaFeeAccount(quote.outputMint)
+      : null;
+  const evmRecipient =
+    quote.chain === "solana" ? null : await evmFeeRecipient(quote.chain);
+  const treasury =
+    quote.chain === "solana"
+      ? await treasuryAddress("solana")
+      : evmRecipient
+        ? { address: evmRecipient.address, source: evmRecipient.source }
+        : null;
+
   const confirmation =
     quote.chain === "solana"
-      ? await confirmSolana(input.txHash, quote.outputMint, input.walletAddress)
-      : await confirmEvm(quote.chain, input.txHash, quote.outputMint, input.walletAddress);
+      ? await confirmSolana(input.txHash, quote.outputMint, input.walletAddress, feeRoute?.treasuryOwner || null)
+      : await confirmEvm(
+          quote.chain,
+          input.txHash,
+          quote.outputMint,
+          input.walletAddress,
+          evmRecipient?.address ?? null,
+          quote.outputMint,
+        );
 
   const trade = await store.createTrade({
     userId: user.id,
@@ -49,49 +75,112 @@ export const POST = withApi(async (req, meta) => {
     outputAmount: confirmation.receivedAmount ?? quote.outputAmount,
     notionalUsd: quote.notionalUsd,
     feeUsdCents: null,
-    feeBps: Number(CLOUDS_FEE_BPS),
+    feeBps: quote.feeBps,
     status: confirmation.status,
     error: confirmation.error,
   });
 
-  let fee = null;
-  if (confirmation.status === "confirmed" && quote.notionalUsd != null && quote.notionalUsd > 0) {
-    const grossCents = BigInt(Math.round(quote.notionalUsd * 100));
-    const feeCents = platformFee(grossCents, CLOUDS_FEE_BPS);
-    fee = await store.recordFee({
-      userId: user.id,
-      tradeId: trade.id,
-      chain: quote.chain,
-      txHash: input.txHash,
-      grossNotionalUsdCents: grossCents.toString(),
-      feeUsdCents: feeCents.toString(),
-      feeAsset: "USD",
-      feeBps: Number(CLOUDS_FEE_BPS),
-      basis: "Quote notional at signing × 75 bps, floor-rounded to the cent. The on-chain aggregator fee is the authoritative collected amount when a platform fee account is configured.",
-      status: "collected",
-    });
-    await store.updateTrade(trade.id, {
-      status: "confirmed",
-      confirmedAt: new Date().toISOString(),
-      feeUsdCents: feeCents.toString(),
-      outputAmount: confirmation.receivedAmount ?? quote.outputAmount,
-      notionalUsd: quote.notionalUsd,
-    });
+  // Verified execution record — deduplicated on (chain, tx hash).
+  const execution = await store.recordTradeExecution({
+    userId: user.id,
+    chainId: quote.chain,
+    transactionHash: input.txHash,
+    tradeType: quote.side,
+    inputToken: quote.inputMint,
+    outputToken: quote.outputMint,
+    inputAmount: quote.inputAmount,
+    grossOutputAmount: quote.outputAmount,
+    netOutputAmount: confirmation.receivedAmount ?? quote.outputAmount,
+    executionStatus: confirmation.status,
+  });
 
-    const attribution = (await store.listAttributions(user.id)).length;
-    if (attribution === 0) {
-      // no-op: referred users get their attribution processed by the worker
+  let fee = null;
+  if (confirmation.status === "confirmed") {
+    const feeTokenAddress = confirmation.feeToken ?? quote.outputMint;
+    const feeDecimals =
+      feeTokenAddress === quote.outputMint
+        ? quote.outputDecimals
+        : await tokenDecimals(quote.chain, feeTokenAddress);
+    const feeAmountBase = confirmation.feeAmount ?? quote.feeAmount;
+    const feeHuman = feeDecimals != null ? Number(feeAmountBase) / 10 ** feeDecimals : null;
+    const prices = await tokenPrices([feeTokenAddress]);
+    const feeUsd =
+      feeHuman != null && prices[feeTokenAddress]?.usd != null
+        ? feeHuman * prices[feeTokenAddress]!.usd!
+        : quote.feeUsd;
+
+    if (treasury) {
+      const verified = confirmation.feeAmount != null;
+      fee = await store.recordTradingFee({
+        tradeId: trade.id,
+        executionId: execution.id,
+        userId: user.id,
+        chainId: quote.chain,
+        transactionHash: input.txHash,
+        tradeType: quote.side,
+        feeRateBps: quote.feeBps,
+        feeTokenAddress,
+        feeTokenSymbol:
+          feeTokenAddress === quote.outputMint
+            ? quote.outputSymbol
+            : feeTokenAddress === quote.inputMint
+              ? quote.inputSymbol
+              : null,
+        feeAmountBaseUnits: feeAmountBase,
+        feeUsdValue: feeUsd,
+        treasuryAddress: treasury.address,
+        status: verified ? "confirmed" : "pending",
+      });
     }
 
-    await store.createNotification({
-      userId: user.id,
-      type: "trade",
-      title: `${quote.side === "buy" ? "Buy" : "Sell"} confirmed · ${quote.side === "buy" ? quote.outputSymbol ?? "token" : quote.inputSymbol ?? "token"}`,
-      body: `Notional ${quote.notionalUsd.toFixed(2)} USD · platform fee ${(Number(feeCents) / 100).toFixed(2)} USD (0.75%).`,
-      href: "/portfolio",
-    });
+    if (quote.notionalUsd != null && quote.notionalUsd > 0) {
+      const grossCents = BigInt(Math.round(quote.notionalUsd * 100));
+      const feeCents = platformFee(grossCents, BigInt(quote.feeBps));
+      await store.recordFee({
+        userId: user.id,
+        tradeId: trade.id,
+        chain: quote.chain,
+        txHash: input.txHash,
+        grossNotionalUsdCents: grossCents.toString(),
+        feeUsdCents: feeCents.toString(),
+        feeAsset: "USD",
+        feeBps: quote.feeBps,
+        basis: `Quote notional at signing × ${quote.feeBps} bps, floor-rounded to the cent. ${confirmation.feeAmount != null ? "Amount verified on-chain from the treasury transfer." : "On-chain fee amount pending reconciliation."}`,
+        status: "collected",
+      });
+      await store.updateTrade(trade.id, {
+        status: "confirmed",
+        confirmedAt: new Date().toISOString(),
+        feeUsdCents: feeCents.toString(),
+        outputAmount: confirmation.receivedAmount ?? quote.outputAmount,
+        notionalUsd: quote.notionalUsd,
+      });
+
+      await store.createNotification({
+        userId: user.id,
+        type: "trade",
+        title: `${quote.side === "buy" ? "Buy" : "Sell"} confirmed · ${quote.side === "buy" ? quote.outputSymbol ?? "token" : quote.inputSymbol ?? "token"}`,
+        body: `Notional ${quote.notionalUsd.toFixed(2)} USD · platform fee ${(Number(feeCents) / 100).toFixed(2)} USD (${(quote.feeBps / 100).toFixed(2)}%).`,
+        href: "/portfolio",
+      });
+    }
   } else if (confirmation.status === "failed") {
     await store.updateTrade(trade.id, { status: "failed", error: confirmation.error });
+    await store.recordTradingFee({
+      tradeId: trade.id,
+      executionId: execution.id,
+      userId: user.id,
+      chainId: quote.chain,
+      transactionHash: input.txHash,
+      tradeType: quote.side,
+      feeRateBps: quote.feeBps,
+      feeTokenAddress: quote.outputMint,
+      feeTokenSymbol: quote.outputSymbol,
+      feeAmountBaseUnits: "0",
+      feeUsdValue: null,
+      treasuryAddress: treasury?.address ?? "unconfigured",
+      status: "void",
+    });
   }
 
   await store.appendAudit({
@@ -103,7 +192,8 @@ export const POST = withApi(async (req, meta) => {
       chain: quote.chain,
       txHash: input.txHash,
       status: confirmation.status,
-      feeBps: Number(CLOUDS_FEE_BPS),
+      feeBps: quote.feeBps,
+      feeVerifiedOnChain: confirmation.feeAmount != null,
       basisPointsDenominator: BPS_DENOMINATOR.toString(),
     },
   });

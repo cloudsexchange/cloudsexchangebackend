@@ -13,6 +13,7 @@ import { ApiError } from "@/lib/api";
 import { tokenDecimals } from "./decimals";
 import { encodeExactApproval, needsApproval, zeroExAvailable, zeroExQuote, type ZeroExQuote } from "./evm";
 import { feeAccountMint, jupiterBuild, jupiterSwapTransaction, type JupiterBuildResponse } from "./jupiter";
+import { evmFeeRecipient, solanaFeeAccount, tradingFeeBps, treasuryAddress } from "@/lib/treasury";
 
 export interface RouteHop {
   label: string;
@@ -65,16 +66,18 @@ interface StoredQuote {
 
 const QUOTE_TTL_SECONDS = 45;
 
-function executionState(chain: string): { enabled: boolean; reason: string | null } {
+async function executionState(chain: string): Promise<{ enabled: boolean; reason: string | null }> {
   const config = getPublicConfig();
   if (chain === "solana") {
-    if (!config.trading.solana.feeAccountConfigured) {
+    const treasury = await treasuryAddress("solana");
+    if (!treasury && !process.env.SOLANA_FEE_ACCOUNT) {
       return {
         enabled: false,
         reason:
-          "Live Solana execution is disabled: SOLANA_FEE_ACCOUNT is not configured, so the 0.75% Clouds fee cannot be collected in the swap transaction.",
+          "Live Solana execution is disabled: no treasury wallet is configured (treasury_wallets table or SOLANA_TREASURY_ADDRESS), so the platform fee cannot be collected in the swap transaction.",
       };
     }
+    void config;
     return { enabled: true, reason: null };
   }
   if (!config.trading.evm.zeroExConfigured) {
@@ -83,10 +86,11 @@ function executionState(chain: string): { enabled: boolean; reason: string | nul
       reason: "Live EVM execution is disabled: ZEROEX_API_KEY is not configured on the server.",
     };
   }
-  if (!config.trading.evm.feeRecipientConfigured) {
+  const recipient = await evmFeeRecipient(chain);
+  if (!recipient) {
     return {
       enabled: false,
-      reason: "Live EVM execution is disabled: EVM_FEE_RECIPIENT is not configured, so the 0.75% fee cannot be collected.",
+      reason: `Live ${chain} execution is disabled: no treasury wallet is configured for this chain, so the platform fee cannot be collected.`,
     };
   }
   return { enabled: true, reason: null };
@@ -121,7 +125,8 @@ export async function createQuote(input: {
   }
   if (amountBase <= 0n) throw new ApiError(422, "invalid_amount", "Amount must be greater than zero.");
 
-  const state = executionState(input.chain);
+  const state = await executionState(input.chain);
+  const feeBps = await tradingFeeBps();
   const createdAt = new Date();
   const expiresAt = new Date(createdAt.getTime() + QUOTE_TTL_SECONDS * 1000);
 
@@ -129,7 +134,8 @@ export async function createQuote(input: {
     if (!input.walletAddress) {
       throw new ApiError(422, "wallet_required", "Connect a Solana wallet before requesting a quote.");
     }
-    const feeAccount = process.env.SOLANA_FEE_ACCOUNT ?? null;
+    const feeRoute = await solanaFeeAccount(outputMint);
+    const feeAccount = feeRoute?.feeAccount ?? null;
     const configuredFeeMint = feeAccount ? await feeAccountMint(solanaRpcUrl(), feeAccount) : null;
     const feeAccountMatchesOutput = configuredFeeMint === outputMint;
     const solanaExecutionState = !feeAccount
@@ -139,8 +145,8 @@ export async function createQuote(input: {
         : {
             enabled: false,
             reason: configuredFeeMint
-              ? "Live Solana execution is disabled for this output token: SOLANA_FEE_ACCOUNT must hold the output token to collect the Clouds fee."
-              : "Live Solana execution is disabled: SOLANA_FEE_ACCOUNT could not be verified on Solana mainnet.",
+              ? `Live Solana execution is disabled for this output token: the treasury fee account does not hold this mint (${outputMint.slice(0, 8)}…). Create the treasury ATA for this mint before enabling fee collection.`
+              : "Live Solana execution is disabled: the treasury fee account could not be verified on Solana mainnet.",
           };
     const quote = await jupiterBuild(
       inputMint,
@@ -149,8 +155,9 @@ export async function createQuote(input: {
       input.slippageBps,
       input.walletAddress,
       feeAccountMatchesOutput ? feeAccount : null,
+      feeBps,
     );
-    const feeAmount = platformFee(BigInt(quote.outAmount), CLOUDS_FEE_BPS).toString();
+    const feeAmount = platformFee(BigInt(quote.outAmount), feeBps).toString();
     const route = (quote.routePlan ?? []).map((hop) => ({
       label: hop.swapInfo?.label ?? "AMM",
       percent: hop.percent ?? 0,
@@ -179,7 +186,7 @@ export async function createQuote(input: {
       inputSymbol: prices[inputMint]?.symbol ?? null,
       outputSymbol: prices[outputMint]?.symbol ?? null,
       notionalUsd: notionalUsd && Number.isFinite(notionalUsd) ? notionalUsd : null,
-      feeBps: Number(CLOUDS_FEE_BPS),
+      feeBps: Number(feeBps),
       feeAmount,
       feeUsd: feeHuman != null && prices[outputMint]?.usd != null ? feeHuman * prices[outputMint]!.usd! : null,
       priceImpactPct: Math.abs(Number(quote.priceImpactPct) * 100),
@@ -193,7 +200,7 @@ export async function createQuote(input: {
       warnings: [
         "Quotes move with the market. Execution re-validates the route and minimum received amount before signing.",
         ...(!feeAccountMatchesOutput
-          ? ["The displayed 0.75% fee is calculated separately and this quote cannot execute until a fee account for its output token is configured."]
+          ? ["The displayed platform fee is calculated separately and this quote cannot execute until the treasury holds an account for its output token."]
           : []),
       ],
     };
@@ -211,20 +218,26 @@ export async function createQuote(input: {
   }
   if (!input.walletAddress) throw new ApiError(422, "wallet_required", "Connect a wallet before requesting an EVM quote.");
 
-  const quote = await zeroExQuote({
-    chain: input.chain,
-    sellToken: inputMint,
-    buyToken: outputMint,
-    sellAmount: amountBase.toString(),
-    taker: input.walletAddress,
-    slippageBps: input.slippageBps,
-  });
+  const feeRecipient = await evmFeeRecipient(input.chain);
+  const quote = await zeroExQuote(
+    {
+      chain: input.chain,
+      sellToken: inputMint,
+      buyToken: outputMint,
+      sellAmount: amountBase.toString(),
+      taker: input.walletAddress,
+      slippageBps: input.slippageBps,
+    },
+    feeRecipient
+      ? { feeRecipient: feeRecipient.address, feeBps: Number(feeBps), feeToken: outputMint }
+      : undefined,
+  );
   if (!quote.liquidityAvailable) {
     throw new ApiError(422, "no_liquidity", "No executable route is available for this trade.");
   }
 
   const integratorFee = quote.fees?.integratorFee ?? null;
-  const feeAmount = integratorFee?.amount ?? platformFee(BigInt(quote.buyAmount), CLOUDS_FEE_BPS).toString();
+  const feeAmount = integratorFee?.amount ?? platformFee(BigInt(quote.buyAmount), feeBps).toString();
   const prices = await tokenPrices([inputMint, outputMint]);
   const feeTokenAddress = integratorFee?.token ?? outputMint;
   const feeDecimals =
@@ -261,7 +274,7 @@ export async function createQuote(input: {
     inputSymbol: prices[inputMint]?.symbol ?? null,
     outputSymbol: prices[outputMint]?.symbol ?? null,
     notionalUsd: notionalUsd && Number.isFinite(notionalUsd) ? notionalUsd : null,
-    feeBps: Number(CLOUDS_FEE_BPS),
+    feeBps: Number(feeBps),
     feeAmount,
     feeUsd: feeHuman != null && prices[feeTokenAddress]?.usd != null ? feeHuman * prices[feeTokenAddress]!.usd! : null,
     fees: quote.fees ? { integratorFee } : undefined,
@@ -317,11 +330,14 @@ export async function prepareSwap(quoteId: string, walletAddress: string): Promi
   }
 
   if (stored.view.chain === "solana") {
-    const feeAccount = process.env.SOLANA_FEE_ACCOUNT;
-    if (!feeAccount) throw new ApiError(503, "fee_not_configured", "SOLANA_FEE_ACCOUNT is not configured.");
+    const feeRoute = await solanaFeeAccount(stored.view.outputMint);
+    const feeAccount = feeRoute?.feeAccount ?? null;
+    if (!feeAccount) {
+      throw new ApiError(503, "fee_not_configured", "No Solana treasury fee account is configured.");
+    }
     const mint = await feeAccountMint(solanaRpcUrl(), feeAccount);
     if (!mint) {
-      throw new ApiError(409, "fee_account_invalid", "The configured fee token account could not be read on-chain.");
+      throw new ApiError(409, "fee_account_invalid", "The treasury fee account could not be read on-chain.");
     }
     if (mint !== stored.view.outputMint) {
       throw new ApiError(

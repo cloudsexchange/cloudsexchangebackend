@@ -235,7 +235,9 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
         warning: string | null;
       }>(`/api/v1/balances?chain=${detail.chain.id}&address=${walletAddress}`),
     enabled: Boolean(walletAddress),
-    staleTime: 30_000,
+    staleTime: 10_000,
+    refetchInterval: 15_000,
+    refetchOnWindowFocus: true,
   });
 
   const sellBalance = useMemo(() => {

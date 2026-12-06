@@ -1,6 +1,9 @@
 import { withApiContext, json, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { isAddressForChain, getChain } from "@clouds/core";
 import { getCandles, getTokenDetail, TIMEFRAMES, type Timeframe } from "@/lib/market";
+import { birdeyeConfigured, birdeyeOhlcv, type BirdeyeCandle } from "@/lib/birdeye";
+import { aggregateCandles, fallbackTimeframe, isSubMinute, subMinuteCandles, tradeCandles, timeframeSeconds } from "@/lib/market/candles";
+import { noteCandles } from "@/lib/market/candle-stats";
 
 export const dynamic = "force-dynamic";
 
@@ -9,6 +12,9 @@ interface Context {
 }
 
 const VALID = new Set(TIMEFRAMES.map((t) => t.id));
+
+const toCandles = (rows: BirdeyeCandle[]) =>
+  rows.map((c) => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume }));
 
 export const GET = withApiContext<Context>(async (req, context, meta) => {
   const { chain, address } = await context.params;
@@ -21,16 +27,105 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
   const poolParam = req.nextUrl.searchParams.get("pool");
   await enforceRateLimit(`market:candles:${clientIp(req)}`, 60, 60, meta);
 
+  // Birdeye is the primary OHLCV source when configured — it serves real
+  // second-level candles and is not subject to GeckoTerminal's rate limits.
+  const preferBirdeye = birdeyeConfigured();
+
   let pool = poolParam;
+  if (!pool && !preferBirdeye) {
+    const detail = await getTokenDetail(chain, address);
+    pool = detail?.primaryPool?.poolAddress ?? null;
+  }
+  if (!pool && !isSubMinute(timeframe) && !preferBirdeye) {
+    noteCandles(timeframe, 0);
+    return json({ candles: [], timeframe, pool: null, reason: "No pool exists for this token yet." }, meta);
+  }
+
+  if (preferBirdeye) {
+    const birdeye = toCandles(await birdeyeOhlcv(chain, address, timeframe, 500));
+    if (birdeye.length > 0) {
+      noteCandles(timeframe, birdeye.length);
+      return json(
+        {
+          candles: birdeye,
+          timeframe,
+          pool,
+          count: birdeye.length,
+          reason: null,
+          source: "Birdeye OHLCV",
+        },
+        meta,
+      );
+    }
+    // Fall through to GeckoTerminal / trade aggregation when Birdeye has no
+    // history for this token yet.
+  }
+
+  if (isSubMinute(timeframe)) {
+    // Trade aggregation needs the pool for the GeckoTerminal fallback —
+    // resolve it lazily here too (it is skipped above when Birdeye is the
+    // primary source).
+    if (!pool) {
+      const detail = await getTokenDetail(chain, address);
+      pool = detail?.primaryPool?.poolAddress ?? null;
+    }
+    const candles = await subMinuteCandles(chain, address, pool, timeframe);
+    noteCandles(timeframe, candles.length);
+    return json(
+      {
+        candles,
+        timeframe,
+        pool,
+        count: candles.length,
+        reason:
+          candles.length === 0
+            ? "No trades were returned for this token yet. Second-level candles appear as soon as swaps execute."
+            : null,
+        source: "Trade aggregation (Birdeye + GeckoTerminal)",
+      },
+      meta,
+    );
+  }
+
   if (!pool) {
     const detail = await getTokenDetail(chain, address);
     pool = detail?.primaryPool?.poolAddress ?? null;
   }
   if (!pool) {
+    noteCandles(timeframe, 0);
     return json({ candles: [], timeframe, pool: null, reason: "No pool exists for this token yet." }, meta);
   }
 
-  const candles = await getCandles(chain, pool, timeframe);
+  let candles = await getCandles(chain, pool, timeframe);
+  let source = "GeckoTerminal OHLCV";
+  let aggregatedFrom: Timeframe | null = null;
+
+  // Fallback 1: provider has no candles at this resolution — fetch the nearest
+  // smaller supported timeframe and aggregate it up. Still real OHLCV data.
+  if (candles.length === 0) {
+    const smaller = fallbackTimeframe(timeframe);
+    if (smaller) {
+      const base = await getCandles(chain, pool, smaller);
+      if (base.length > 0) {
+        candles = aggregateCandles(base, timeframeSeconds(timeframe) ?? 0);
+        aggregatedFrom = smaller;
+        source = `GeckoTerminal ${smaller} aggregated`;
+      }
+    }
+  }
+
+  // Fallback 2: no OHLCV at any resolution — aggregate real trade prints.
+  // Coverage is limited to what the trade endpoints return, so this is honest
+  // partial history, not fabricated candles.
+  if (candles.length === 0) {
+    const seconds = timeframeSeconds(timeframe);
+    if (seconds != null) {
+      candles = await tradeCandles(chain, address, pool, seconds, `${timeframe}:${pool}`);
+      if (candles.length > 0) source = "Trade aggregation (recent swaps only)";
+    }
+  }
+
+  noteCandles(timeframe, candles.length);
   return json(
     {
       candles,
@@ -40,8 +135,10 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
       reason:
         candles.length === 0
           ? "The provider returned no candles for this pool and timeframe. It may be too new or inactive."
-          : null,
-      source: "GeckoTerminal OHLCV",
+          : aggregatedFrom
+            ? `No ${timeframe} candles were available; showing real ${aggregatedFrom} candles aggregated into ${timeframe}.`
+            : null,
+      source,
     },
     meta,
   );

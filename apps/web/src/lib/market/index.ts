@@ -1,6 +1,8 @@
 import { CHAINS, requireChain } from "@clouds/core";
-import { dexPairsForToken, dexSearch } from "./dexscreener";
-import { buildTokenDetail, geckoCandles, geckoPools, geckoTrades } from "./gecko";
+import { birdeyeOhlcv, birdeyeTokenOverview, birdeyeTrades } from "@/lib/birdeye";
+import { dexDiscoveryPools, dexPairsForToken, dexSearch, dexTokenImages } from "./dexscreener";
+import { buildTokenDetail, geckoCandles, geckoPoolsMemo, geckoTrades } from "./gecko";
+import { displayMarketCap } from "./plausible";
 import type { Candle, MarketPool, MarketTrade, PoolFeed, Timeframe, TokenDetail } from "./types";
 
 export * from "./types";
@@ -36,27 +38,35 @@ export type ListPoolsResult = {
   partial: boolean;
 };
 
-/** Merge live pool feeds across chains, deduplicated to one row per token. */
+/**
+ * Merge live pool feeds across chains, deduplicated to one row per token.
+ *
+ * GeckoTerminal supplies the broad market but is rate-limited, so its pool
+ * lists are read from a background-warmed cache. DexScreener's public
+ * profile/boost feed supplies fresh, reliable rows (and artwork) and is what
+ * keeps Discover populated when Gecko throttles the process.
+ */
 export async function listPools(options: ListPoolsOptions): Promise<ListPoolsResult> {
   const chains = options.chains.filter((id) => requireChain(id).marketNetwork);
-  // A single chain gets two pages; an aggregate view fetches one page per chain
-  // to stay inside the provider's free-tier rate limit.
-  const pages = chains.length === 1 ? [1, 2] : [1];
+  const geckoFeed = options.feed === "new" ? "new" : options.feed === "trending" ? "trending" : "volume";
 
-  const results = await Promise.allSettled(
-    chains.map(async (chain) => {
-      const geckoFeed = options.feed === "new" ? "new" : options.feed === "trending" ? "trending" : "volume";
-      const pagesData = await Promise.all(pages.map((p) => geckoPools(chain, geckoFeed, p)));
-      return pagesData.flat();
-    }),
-  );
+  // Instant stale-while-revalidate reads; never block the page on the queue.
+  const geckoRows = chains.flatMap((chain) => geckoPoolsMemo(chain, geckoFeed, 1));
+  const discovery = await dexDiscoveryPools().catch(() => [] as MarketPool[]);
 
   const failures: string[] = [];
-  let pools: MarketPool[] = [];
-  results.forEach((result, i) => {
-    if (result.status === "fulfilled") pools.push(...result.value);
-    else failures.push(chains[i]);
-  });
+  // Gecko is authoritative for the broad market and carries correct market
+  // caps for majors. DexScreener adds breadth and fresh launches, but its rows
+  // must not duplicate a symbol Gecko already priced (aggregators sometimes
+  // misreport bridged stablecoin supply). Symbols present in Gecko win.
+  const geckoKeys = new Set(geckoRows.map((row) => `${row.chain}:${row.baseToken.symbol.toUpperCase()}`));
+  const discoveryExtra = discovery.filter(
+    (row) => !geckoKeys.has(`${row.chain}:${row.baseToken.symbol.toUpperCase()}`),
+  );
+  let pools: MarketPool[] = [...geckoRows, ...discoveryExtra];
+  // Placeholder identities ("ERC20", "TOKEN", "?") are not real market rows.
+  const PLACEHOLDER_SYMBOL = /^(erc20|token|unknown|tba|\?+)$/i;
+  pools = pools.filter((row) => !PLACEHOLDER_SYMBOL.test(row.baseToken.symbol.trim()));
 
   if (options.query) {
     const q = options.query.toLowerCase();
@@ -83,6 +93,13 @@ export async function listPools(options: ListPoolsOptions): Promise<ListPoolsRes
     case "liquidity":
       pools.sort((a, b) => (b.liquidityUsd ?? 0) - (a.liquidityUsd ?? 0));
       break;
+    case "marketcap":
+      pools.sort(
+        (a, b) =>
+          (displayMarketCap(b.marketCapUsd, b.fdvUsd)?.value ?? 0) -
+          (displayMarketCap(a.marketCapUsd, a.fdvUsd)?.value ?? 0),
+      );
+      break;
     case "activity":
       pools.sort((a, b) => (b.txns.h24.buys + b.txns.h24.sells) - (a.txns.h24.buys + a.txns.h24.sells));
       break;
@@ -100,20 +117,40 @@ export async function listPools(options: ListPoolsOptions): Promise<ListPoolsRes
       pools.sort((a, b) => (b.volume.h24 ?? 0) - (a.volume.h24 ?? 0));
   }
 
-  return {
-    pools: dedupePools(pools).slice(0, options.limit ?? 100),
-    failures,
-    partial: failures.length > 0,
-  };
+  const sliced = dedupePools(pools).slice(0, options.limit ?? 100);
+  return { pools: await enrichImages(sliced), failures, partial: failures.length > 0 };
+}
+
+/**
+ * Token logos must render without a click. GeckoTerminal pool rows carry no
+ * image, so missing logos are resolved in one batched DexScreener lookup per
+ * 30 addresses. Failures leave imageUrl null — the UI falls back to initials.
+ */
+async function enrichImages(pools: MarketPool[]): Promise<MarketPool[]> {
+  const missing = pools.filter((p) => !p.imageUrl);
+  if (missing.length === 0) return pools;
+  const addresses = [...new Set(missing.map((p) => p.baseToken.address))].slice(0, 120);
+  const images = await dexTokenImages(addresses).catch(() => [] as Awaited<ReturnType<typeof dexTokenImages>>);
+  if (images.length === 0) return pools;
+  const byKey = new Map(images.map((i) => [`${i.chain}:${i.address.toLowerCase()}`, i.imageUrl]));
+  return pools.map((pool) => {
+    if (pool.imageUrl) return pool;
+    const url = byKey.get(`${pool.chain}:${pool.baseToken.address.toLowerCase()}`);
+    return url ? { ...pool, imageUrl: url } : pool;
+  });
 }
 
 export async function getTokenDetail(chain: string, address: string): Promise<TokenDetail | null> {
-  const [geckoDetail, dexPairs] = await Promise.all([buildTokenDetail(chain, address), dexPairsForToken(address)]);
+  const [geckoDetail, dexPairs, birdeye] = await Promise.all([
+    buildTokenDetail(chain, address),
+    dexPairsForToken(address),
+    birdeyeTokenOverview(chain, address),
+  ]);
 
   const chainPairs = dexPairs.filter((p) => p.chain === chain);
   const bestDex = [...chainPairs].sort((a, b) => (b.liquidityUsd ?? 0) - (a.liquidityUsd ?? 0))[0] ?? null;
 
-  if (!geckoDetail && !bestDex) return null;
+  if (!geckoDetail && !bestDex && !birdeye) return null;
   const gecko = geckoDetail;
 
   const pairs = gecko ? [...gecko.pairs] : [];
@@ -138,21 +175,27 @@ export async function getTokenDetail(chain: string, address: string): Promise<To
     coingeckoId: null,
   };
 
+  const birdeyeSocials = (birdeye?.socials ?? []).map((s) => ({ type: s.type, url: s.url }));
+  const birdeyeWebsites = (birdeye?.websites ?? []).map((url) => ({ url }));
+
   return {
     token: {
       ...token,
-      imageUrl: token.imageUrl ?? bestDex?.imageUrl ?? null,
-      priceUsd: token.priceUsd ?? bestDex?.priceUsd ?? null,
-      liquidityUsd: token.liquidityUsd ?? bestDex?.liquidityUsd ?? null,
-      volume24hUsd: token.volume24hUsd ?? bestDex?.volume.h24 ?? null,
+      imageUrl: token.imageUrl ?? birdeye?.logo ?? bestDex?.imageUrl ?? null,
+      priceUsd: token.priceUsd ?? birdeye?.priceUsd ?? bestDex?.priceUsd ?? null,
+      liquidityUsd: token.liquidityUsd ?? birdeye?.liquidityUsd ?? bestDex?.liquidityUsd ?? null,
+      volume24hUsd: token.volume24hUsd ?? birdeye?.volume24hUsd ?? bestDex?.volume.h24 ?? null,
+      marketCapUsd: token.marketCapUsd ?? birdeye?.marketCapUsd ?? bestDex?.marketCapUsd ?? null,
+      fdvUsd: token.fdvUsd ?? birdeye?.fdvUsd ?? bestDex?.fdvUsd ?? null,
+      totalSupply: token.totalSupply ?? (birdeye?.supply.total != null ? String(birdeye.supply.total) : null),
     },
     pools: pairs,
     primaryPool: pairs[0] ?? null,
     pairs,
-    socials: bestDex?.socials ?? [],
-    websites: bestDex?.websites ?? [],
+    socials: bestDex?.socials?.length ? bestDex.socials : birdeyeSocials,
+    websites: bestDex?.websites?.length ? bestDex.websites : birdeyeWebsites,
     description: bestDex?.description ?? null,
-    source: [gecko ? "GeckoTerminal" : null, bestDex ? "DexScreener" : null].filter(Boolean).join(" + "),
+    source: [gecko ? "GeckoTerminal" : null, bestDex ? "DexScreener" : null, birdeye ? "Birdeye" : null].filter(Boolean).join(" + "),
   };
 }
 

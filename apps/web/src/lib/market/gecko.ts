@@ -1,5 +1,5 @@
-import { cached } from "@/lib/cache";
-import { fetchJson } from "@/lib/http";
+import { cachePeek, cached } from "@/lib/cache";
+import { fetchJson, HttpError } from "@/lib/http";
 import { requireChain } from "@clouds/core";
 import type { Candle, MarketPool, MarketToken, MarketTrade, PoolFeed, Timeframe, TokenDetail } from "./types";
 
@@ -15,6 +15,7 @@ interface GeckoPool {
   attributes: {
     address: string;
     name: string;
+    image_url?: string | null;
     base_token_price_usd: string;
     base_token_price_quote_token?: string;
     pool_created_at: string | null;
@@ -112,6 +113,7 @@ function normalizePool(pool: GeckoPool, chain: string, network: string): MarketP
     poolAddress: a.address,
     name: a.name,
     dex: pool.relationships.dex?.data?.id ?? "unknown",
+    imageUrl: a.image_url ?? null,
     baseToken: base,
     quoteToken: quote,
     priceUsd: num(a.base_token_price_usd),
@@ -158,12 +160,79 @@ function normalizeGeckoToken(token: GeckoToken, chain: string): MarketToken {
   };
 }
 
+/**
+ * GeckoTerminal's free tier allows ~30 requests/minute. This is a rolling
+ * window limiter rather than a serial queue: a multi-chain page load can fetch
+ * its chains concisely (small concurrency, minimum spacing) without ever
+ * exceeding the minute budget, and a 429 puts every caller into a shared
+ * cooldown instead of retrying into a longer ban.
+ */
+const GECKO_WINDOW_MS = 60_000;
+const GECKO_MAX_PER_WINDOW = 24;
+const GECKO_MIN_SPACING_MS = 300;
+const GECKO_MAX_CONCURRENT = 4;
+const geckoRecent: number[] = [];
+let geckoInFlight = 0;
+let geckoCooldownUntil = 0;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** True while GeckoTerminal is known to be rate-limiting this process. */
+export function geckoCoolingDown(): boolean {
+  return Date.now() < geckoCooldownUntil;
+}
+
+async function acquireGeckoSlot(): Promise<void> {
+  for (;;) {
+    const now = Date.now();
+    while (geckoRecent.length > 0 && now - geckoRecent[0] >= GECKO_WINDOW_MS) geckoRecent.shift();
+    if (now < geckoCooldownUntil) {
+      // Fail fast rather than holding a page request for a minute. Callers
+      // serve stale cache (or an honest empty state) until the cooldown ends.
+      throw new HttpError("GeckoTerminal rate limited", 429, BASE);
+    }
+    if (geckoInFlight >= GECKO_MAX_CONCURRENT) {
+      await sleep(100);
+      continue;
+    }
+    if (geckoRecent.length >= GECKO_MAX_PER_WINDOW) {
+      await sleep(Math.max(250, geckoRecent[0] + GECKO_WINDOW_MS - now + 50));
+      continue;
+    }
+    const last = geckoRecent[geckoRecent.length - 1] ?? 0;
+    if (now - last < GECKO_MIN_SPACING_MS) {
+      await sleep(GECKO_MIN_SPACING_MS - (now - last));
+      continue;
+    }
+    geckoRecent.push(now);
+    geckoInFlight += 1;
+    return;
+  }
+}
+
+async function geckoScheduled<T>(run: () => Promise<T>): Promise<T> {
+  await acquireGeckoSlot();
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 429) {
+      geckoCooldownUntil = Date.now() + 60_000;
+    }
+    throw error;
+  } finally {
+    geckoInFlight = Math.max(0, geckoInFlight - 1);
+  }
+}
+
 async function gecko<T>(path: string): Promise<T> {
-  return fetchJson<T>(`${BASE}${path}`, {
-    timeoutMs: 12_000,
-    retries: 1,
-    headers: { accept: "application/json;version=20230302" },
-  });
+  return geckoScheduled(() =>
+    fetchJson<T>(`${BASE}${path}`, {
+      timeoutMs: 12_000,
+      // 429 is handled by the shared cooldown instead of an inline retry.
+      retries: 0,
+      headers: { accept: "application/json;version=20230302" },
+    }),
+  );
 }
 
 function feedPath(network: string, feed: PoolFeed, page: number): string {
@@ -190,7 +259,9 @@ export async function geckoPools(chainId: string, feed: PoolFeed, page = 1): Pro
   try {
     const result = await cached(
       key,
-      75,
+      // Broad market lists are expensive on the free tier. A four-minute TTL
+      // keeps all chains warm at roughly 2-3 requests/minute.
+      240,
       async () => {
         const response = await gecko<GeckoPoolResponse>(feedPath(network, feed, page));
         return response.data.map((pool) => normalizePool(pool, chainId, network));
@@ -201,6 +272,20 @@ export async function geckoPools(chainId: string, feed: PoolFeed, page = 1): Pro
   } catch {
     return [];
   }
+}
+
+/**
+ * Stale-while-revalidate pool read: return whatever this process already has
+ * (even if older than its TTL) and refresh in the background. Page renders
+ * never block on GeckoTerminal's rate-limit queue.
+ */
+export function geckoPoolsMemo(chainId: string, feed: PoolFeed, page = 1): MarketPool[] {
+  const chain = requireChain(chainId);
+  if (!chain.marketNetwork) return [];
+  const key = `gecko:pools:${chainId}:${feed}:${page}`;
+  const hit = cachePeek<MarketPool[]>(key);
+  void geckoPools(chainId, feed, page).catch(() => undefined);
+  return hit ?? [];
 }
 
 export async function geckoTrendingMulti(chainId: string, pages: number[] = [1]): Promise<MarketPool[]> {
@@ -272,13 +357,16 @@ export async function geckoPool(chainId: string, poolAddress: string): Promise<M
   }
 }
 
-const TF_MAP: Record<Timeframe, { unit: "minute" | "hour" | "day"; aggregate: number }> = {
+const TF_MAP: Partial<Record<Timeframe, { unit: "minute" | "hour" | "day"; aggregate: number }>> = {
   "1m": { unit: "minute", aggregate: 1 },
+  "3m": { unit: "minute", aggregate: 3 },
   "5m": { unit: "minute", aggregate: 5 },
   "15m": { unit: "minute", aggregate: 15 },
+  "30m": { unit: "minute", aggregate: 30 },
   "1h": { unit: "hour", aggregate: 1 },
   "4h": { unit: "hour", aggregate: 4 },
   "1d": { unit: "day", aggregate: 1 },
+  "1w": { unit: "day", aggregate: 7 },
 };
 
 /** Provider supplies 1-minute candles at the finest; nothing is fabricated. */
@@ -286,6 +374,7 @@ export async function geckoCandles(chainId: string, poolAddress: string, timefra
   const chain = requireChain(chainId);
   if (!chain.marketNetwork) return [];
   const tf = TF_MAP[timeframe];
+  if (!tf) return [];
   try {
     const result = await cached(
       `gecko:ohlcv:${chainId}:${poolAddress}:${timeframe}`,

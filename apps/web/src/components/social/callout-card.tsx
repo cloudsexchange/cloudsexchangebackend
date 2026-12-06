@@ -171,7 +171,7 @@ export function CalloutCard({ callout, onChanged }: { callout: CalloutView; onCh
             </Link>
             <span className="text-[12px] text-ink-3">@{callout.author.username}</span>
             <span className="text-[11px] text-ink-3">·</span>
-            <Link href={`/social/${callout.id}`} className="text-[11px] text-ink-3 hover:text-ink-2">
+            <Link href={`/social/${callout.id}`} className="text-[11px] text-ink-3 hover:text-ink-2" suppressHydrationWarning>
               {timeAgo(callout.createdAt)}
             </Link>
             <span className={cn("ml-auto inline-flex items-center gap-1 text-[10px]", verification.className)} title={verification.title}>
@@ -357,7 +357,7 @@ export function CalloutMiniList({ limit = 4, chain }: { limit?: number; chain?: 
               <span className="text-[12px] font-medium text-ink group-hover:text-brand-bright">
                 {callout.tokenSymbol ?? shortAddress(callout.tokenAddress)}
               </span>
-              <span className="ml-auto text-[11px] text-ink-3">{timeAgo(callout.createdAt)}</span>
+              <span className="ml-auto text-[11px] text-ink-3" suppressHydrationWarning>{timeAgo(callout.createdAt)}</span>
             </div>
             <p className="mt-0.5 truncate text-[11px] text-ink-3">{callout.thesis}</p>
             <div className="mt-1 flex items-center justify-between text-[11px]">

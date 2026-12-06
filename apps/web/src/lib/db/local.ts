@@ -18,6 +18,11 @@ import type {
   ReferralAttributionRecord,
   ReferralCodeRecord,
   ReferralProgram,
+  FeeRateRecord,
+  TradeExecutionRecord,
+  TradingFeeRecord,
+  TreasuryTransferRecord,
+  TreasuryWalletRecord,
   ReferralRewardRecord,
   ReportRecord,
   StoreShape,
@@ -58,6 +63,11 @@ function emptyStore(): StoreShape {
     },
     trades: [],
     fees: [],
+    treasuryWallets: [],
+    feeRates: [],
+    tradeExecutions: [],
+    tradingFees: [],
+    treasuryTransfers: [],
     reports: [],
     audit: [],
   };
@@ -661,6 +671,122 @@ export class LocalStore implements CloudStore {
 
   async listAllFees(limit: number) {
     return this.read((d) => [...d.fees].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit));
+  }
+
+  async listPendingTrades(limit: number) {
+    return this.read((d) =>
+      d.trades
+        .filter((t) => t.status === "pending")
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+        .slice(0, limit),
+    );
+  }
+
+  async listTreasuryWallets() {
+    return this.read((d) => [...d.treasuryWallets].sort((a, b) => a.chainId.localeCompare(b.chainId)));
+  }
+
+  async upsertTreasuryWallet(input: Omit<TreasuryWalletRecord, "id" | "createdAt"> & { id?: string }) {
+    return this.mutate((d) => {
+      const existing = input.id
+        ? d.treasuryWallets.find((w) => w.id === input.id)
+        : d.treasuryWallets.find((w) => w.chainId === input.chainId && w.address === input.address && w.asset === input.asset);
+      if (existing) {
+        Object.assign(existing, {
+          chainName: input.chainName,
+          status: input.status,
+        });
+        return existing;
+      }
+      const record: TreasuryWalletRecord = { ...input, id: randomUUID(), createdAt: now() };
+      d.treasuryWallets.unshift(record);
+      return record;
+    });
+  }
+
+  async getFeeRate(feeType: string) {
+    return this.read((d) => {
+      const rates = d.feeRates
+        .filter((r) => r.feeType === feeType)
+        .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom));
+      return rates[0] ?? null;
+    });
+  }
+
+  async setFeeRate(input: Omit<FeeRateRecord, "id" | "createdAt">) {
+    return this.mutate((d) => {
+      const record: FeeRateRecord = { ...input, id: randomUUID(), createdAt: now() };
+      d.feeRates.unshift(record);
+      return record;
+    });
+  }
+
+  async recordTradeExecution(input: Omit<TradeExecutionRecord, "id" | "createdAt">) {
+    return this.mutate((d) => {
+      const existing = d.tradeExecutions.find(
+        (e) => e.chainId === input.chainId && e.transactionHash === input.transactionHash,
+      );
+      if (existing) return existing;
+      const record: TradeExecutionRecord = { ...input, id: randomUUID(), createdAt: now() };
+      d.tradeExecutions.unshift(record);
+      return record;
+    });
+  }
+
+  async listTradeExecutions(limit: number) {
+    return this.read((d) => [...d.tradeExecutions].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit));
+  }
+
+  async recordTradingFee(input: Omit<TradingFeeRecord, "id" | "createdAt" | "confirmedAt">) {
+    return this.mutate((d) => {
+      const existing = d.tradingFees.find(
+        (f) => f.chainId === input.chainId && f.transactionHash === input.transactionHash && f.feeTokenAddress === input.feeTokenAddress,
+      );
+      if (existing) {
+        // Reconciliation may upgrade a pending estimate to the verified
+        // on-chain amount; never overwrite a confirmed or void record.
+        if (existing.status !== "confirmed" && existing.status !== "void") {
+          Object.assign(existing, input, {
+            confirmedAt: input.status === "confirmed" ? now() : existing.confirmedAt,
+          });
+        }
+        return existing;
+      }
+      const record: TradingFeeRecord = { ...input, id: randomUUID(), createdAt: now(), confirmedAt: null };
+      d.tradingFees.unshift(record);
+      return record;
+    });
+  }
+
+  async listTradingFees(limit: number, chainId?: string) {
+    return this.read((d) =>
+      d.tradingFees
+        .filter((f) => !chainId || f.chainId === chainId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, limit),
+    );
+  }
+
+  async listUserTradingFees(userId: string, limit: number) {
+    return this.read((d) =>
+      d.tradingFees.filter((f) => f.userId === userId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit),
+    );
+  }
+
+  async recordTreasuryTransfer(input: Omit<TreasuryTransferRecord, "id" | "createdAt">) {
+    return this.mutate((d) => {
+      const existing = input.transactionHash
+        ? d.treasuryTransfers.find((t) => t.chainId === input.chainId && t.transactionHash === input.transactionHash)
+        : null;
+      if (existing) return existing;
+      const record: TreasuryTransferRecord = { ...input, id: randomUUID(), createdAt: now() };
+      d.treasuryTransfers.unshift(record);
+      return record;
+    });
+  }
+
+  async listTreasuryTransfers(limit: number) {
+    return this.read((d) => [...d.treasuryTransfers].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit));
   }
 
   async createReport(input: Omit<ReportRecord, "id" | "createdAt" | "status">) {

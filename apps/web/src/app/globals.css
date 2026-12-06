@@ -218,7 +218,7 @@
   }
   .dt td {
     padding: 0 10px;
-    height: 40px;
+    height: 46px;
     border-bottom: 1px solid rgba(29, 33, 41, 0.7);
     white-space: nowrap;
   }
@@ -249,4 +249,28 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+@keyframes feed-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.feed-enter {
+  animation: feed-in 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.live-dot {
+  animation: pulse-dot 1.6s ease-in-out infinite;
 }

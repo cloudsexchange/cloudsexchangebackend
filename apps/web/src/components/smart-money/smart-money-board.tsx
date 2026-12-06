@@ -87,7 +87,7 @@ export function SmartMoneyBoard() {
     const ids = new Set(trades.map((trade) => trade.id));
     if (seenTrades.current && alerts) {
       const fresh = trades.filter((trade) => !seenTrades.current?.has(trade.id));
-      if (fresh.length) toast.info(`${fresh.length} new GMGN-tagged wallet activity item${fresh.length === 1 ? "" : "s"}`);
+      if (fresh.length) toast.info(`${fresh.length} new wallet activity item${fresh.length === 1 ? "" : "s"}`);
     }
     seenTrades.current = ids;
   }, [activityQuery.data, alerts]);
@@ -113,10 +113,10 @@ export function SmartMoneyBoard() {
             >
               Liquidity momentum
             </button>
-            <button role="tab" aria-selected={tab === "activity"} onClick={() => setTab("activity")} className={cn("focus-ring h-7 rounded px-2.5 text-[12px]", tab === "activity" ? "bg-hover font-medium text-ink" : "text-ink-2 hover:text-ink")}>GMGN activity</button>
+            <button role="tab" aria-selected={tab === "activity"} onClick={() => setTab("activity")} className={cn("focus-ring h-7 rounded px-2.5 text-[12px]", tab === "activity" ? "bg-hover font-medium text-ink" : "text-ink-2 hover:text-ink")}>Wallet activity</button>
           </div>
           {tab === "activity" ? <>
-            <select value={gmgnChain} onChange={(event) => { setGmgnChain(event.target.value); setProfileWallet(null); seenTrades.current = null; }} aria-label="GMGN chain" className="h-7 rounded border border-line bg-panel px-2 text-[11px] text-ink-2">
+            <select value={gmgnChain} onChange={(event) => { setGmgnChain(event.target.value); setProfileWallet(null); seenTrades.current = null; }} aria-label="Activity chain" className="h-7 rounded border border-line bg-panel px-2 text-[11px] text-ink-2">
               <option value="solana">Solana</option><option value="base">Base</option><option value="bsc">BNB Chain</option><option value="ethereum">Ethereum</option>
             </select>
             <Button variant={alerts ? "secondary" : "ghost"} size="sm" className="h-7 gap-1 text-[11px]" onClick={() => setAlerts((value) => !value)}><Bell className="h-3 w-3"/>{alerts ? "Alerts on" : "Alert while open"}</Button>
@@ -135,7 +135,7 @@ export function SmartMoneyBoard() {
 
         {tab === "activity" ? (
           <div className="overflow-x-auto">
-            {!activityQuery.data?.configured && !activityQuery.isLoading ? <p className="p-8 text-center text-[12px] text-ink-3">Configure <code>GMGN_API_KEY</code> on the server to load GMGN-tagged wallet activity.</p> : null}
+            {!activityQuery.data?.configured && !activityQuery.isLoading ? <p className="p-8 text-center text-[12px] text-ink-3">Configure <code>GMGN_API_KEY</code> on the server to load tagged wallet activity.</p> : null}
             {activityQuery.error ? <p className="p-4 text-[12px] text-down">{errorMessage(activityQuery.error)}</p> : null}
             {activityQuery.data?.configured ? <table className="dt min-w-[900px]"><thead><tr><th className="pl-3">Wallet</th><th>Token</th><th>Side</th><th className="text-right">Value</th><th>Tags</th><th>Time</th><th className="pr-3 text-right">Profile</th></tr></thead><tbody>
               {activityQuery.data.trades.map((trade) => <tr key={trade.id}>
@@ -143,17 +143,17 @@ export function SmartMoneyBoard() {
                 <td><Link className="text-[11px] font-medium text-ink hover:text-brand-bright" href={`/trade/${trade.chain}/${trade.tokenAddress}`}>{trade.symbol}</Link></td>
                 <td className={cn("text-[10px] uppercase", trade.side === "buy" ? "text-up" : "text-down")}>{trade.side}{trade.openedOrAdded == null ? "" : trade.openedOrAdded ? " · open/add" : " · close/reduce"}</td>
                 <td className="num text-right text-[11px] text-ink-2">{compact(trade.amountUsd)}</td>
-                <td className="max-w-[240px] truncate text-[10px] text-ink-3">{trade.tags.join(" · ") || "GMGN tagged"}</td>
+                <td className="max-w-[240px] truncate text-[10px] text-ink-3">{trade.tags.join(" · ") || "Tagged"}</td>
                 <td className="text-[10px] text-ink-3">{trade.timestamp ? new Date(trade.timestamp).toLocaleString() : "—"}</td>
                 <td className="pr-3 text-right"><Button variant="ghost" size="sm" className="h-6 text-[10px]" onClick={() => setProfileWallet(trade.wallet)}>7d profile</Button></td>
               </tr>)}
-              {!activityQuery.data.trades.length ? <tr><td colSpan={7} className="p-8 text-center text-[11px] text-ink-3">No GMGN activity returned for this chain.</td></tr> : null}
+              {!activityQuery.data.trades.length ? <tr><td colSpan={7} className="p-8 text-center text-[11px] text-ink-3">No tagged wallet activity returned for this chain.</td></tr> : null}
             </tbody></table> : null}
             {profileWallet ? <div className="m-3 rounded border border-line bg-elevated/40 p-3">
               <div className="mb-2 flex items-center justify-between"><span className="text-[11px] font-medium">Wallet profile · 7d · {shortAddress(profileWallet, 6, 5)}</span><button className="text-[10px] text-ink-3 hover:text-ink" onClick={() => setProfileWallet(null)}>Close</button></div>
-              {!profileQuery.data?.configured ? <p className="text-[10px] text-ink-3">Wallet stats require GMGN_API_KEY.</p> : profileQuery.data.stats ? <div className="grid grid-cols-2 gap-2 text-[10px] sm:grid-cols-4"><ProfileStat label="Realized P&L" value={profileQuery.data.stats.realizedProfitUsd == null ? "—" : compact(profileQuery.data.stats.realizedProfitUsd)}/><ProfileStat label="ROI" value={profileQuery.data.stats.roiPct == null ? "—" : `${profileQuery.data.stats.roiPct.toFixed(1)}%`}/><ProfileStat label="Win rate" value={profileQuery.data.stats.winRatePct == null ? "—" : `${profileQuery.data.stats.winRatePct.toFixed(1)}%`}/><ProfileStat label="Buys / sells" value={`${profileQuery.data.stats.buys ?? "—"} / ${profileQuery.data.stats.sells ?? "—"}`}/><ProfileStat label="Tokens" value={String(profileQuery.data.stats.tokenCount ?? "—")}/><ProfileStat label="Avg hold" value={profileQuery.data.stats.averageHoldSeconds == null ? "—" : `${Math.round(profileQuery.data.stats.averageHoldSeconds / 3600)}h`}/><ProfileStat label="Created tokens" value={String(profileQuery.data.stats.createdTokenCount ?? "—")}/></div> : <p className="text-[10px] text-ink-3">{profileQuery.isLoading ? "Loading profile…" : "No wallet stats returned."}</p>}
+              {!profileQuery.data?.configured ? <p className="text-[10px] text-ink-3">Wallet stats require a wallet-intelligence provider key.</p> : profileQuery.data.stats ? <div className="grid grid-cols-2 gap-2 text-[10px] sm:grid-cols-4"><ProfileStat label="Realized P&L" value={profileQuery.data.stats.realizedProfitUsd == null ? "—" : compact(profileQuery.data.stats.realizedProfitUsd)}/><ProfileStat label="ROI" value={profileQuery.data.stats.roiPct == null ? "—" : `${profileQuery.data.stats.roiPct.toFixed(1)}%`}/><ProfileStat label="Win rate" value={profileQuery.data.stats.winRatePct == null ? "—" : `${profileQuery.data.stats.winRatePct.toFixed(1)}%`}/><ProfileStat label="Buys / sells" value={`${profileQuery.data.stats.buys ?? "—"} / ${profileQuery.data.stats.sells ?? "—"}`}/><ProfileStat label="Tokens" value={String(profileQuery.data.stats.tokenCount ?? "—")}/><ProfileStat label="Avg hold" value={profileQuery.data.stats.averageHoldSeconds == null ? "—" : `${Math.round(profileQuery.data.stats.averageHoldSeconds / 3600)}h`}/><ProfileStat label="Created tokens" value={String(profileQuery.data.stats.createdTokenCount ?? "—")}/></div> : <p className="text-[10px] text-ink-3">{profileQuery.isLoading ? "Loading profile…" : "No wallet stats returned."}</p>}
             </div> : null}
-            <p className="px-3 pb-3 text-[10px] text-ink-3">Alerts are browser notifications via toast while this view is open. GMGN-tagged activity is provider-labeled data, not a recommendation.</p>
+            <p className="px-3 pb-3 text-[10px] text-ink-3">Alerts are browser notifications via toast while this view is open. Tagged activity is provider-labeled data, not a recommendation.</p>
           </div>
         ) : tab === "wallets" ? (
           <div className="overflow-x-auto">

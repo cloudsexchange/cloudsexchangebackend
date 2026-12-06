@@ -59,6 +59,7 @@ export async function jupiterBuild(
   slippageBps: number,
   taker: string,
   feeAccount?: string | null,
+  feeBps?: bigint,
 ): Promise<JupiterBuildResponse> {
   const params = new URLSearchParams({
     inputMint,
@@ -71,7 +72,7 @@ export async function jupiterBuild(
     computeUnitPricePercentile: "high",
   });
   if (feeAccount) {
-    params.set("platformFeeBps", String(Number(CLOUDS_FEE_BPS)));
+    params.set("platformFeeBps", String(Number(feeBps ?? CLOUDS_FEE_BPS)));
     params.set("feeAccount", feeAccount);
   }
 

@@ -18,9 +18,9 @@ export function GmgnResearchPanel({ chain, address }: { chain: string; address: 
   });
   const data = query.data;
   const risk = data?.security;
-  return <Panel title={<span className="inline-flex items-center gap-1.5"><ShieldAlert className="h-3.5 w-3.5" /> GMGN risk & holders</span>} action={<span className="text-[10px] text-ink-3">GMGN</span>} dense>
+  return <Panel title={<span className="inline-flex items-center gap-1.5"><ShieldAlert className="h-3.5 w-3.5" /> Risk &amp; holders</span>} action={<span className="text-[10px] text-ink-3">Provider</span>} dense>
     {query.isLoading ? <div className="space-y-2 p-3"><div className="h-4 animate-pulse rounded bg-elevated"/><div className="h-4 animate-pulse rounded bg-elevated"/></div> : null}
-    {!query.isLoading && !data?.configured ? <p className="p-3 text-[11px] leading-relaxed text-ink-3">Add <code>GMGN_API_KEY</code> to the server environment to enable GMGN token risk and holder research.</p> : null}
+    {!query.isLoading && !data?.configured ? <p className="p-3 text-[11px] leading-relaxed text-ink-3">Add <code>GMGN_API_KEY</code> to the server environment to enable token risk and holder research.</p> : null}
     {query.error ? <p className="p-3 text-[11px] text-down">{query.error.message}</p> : null}
     {data?.configured ? <div className="space-y-3 p-3">
       {risk ? <div className="grid grid-cols-2 gap-x-3 gap-y-2 text-[11px]">

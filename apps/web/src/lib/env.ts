@@ -43,6 +43,10 @@ export interface PublicConfig {
     jupiter: boolean;
     sentry: boolean;
   };
+  onramp: {
+    /** MoonPay publishable API key — safe to expose to the browser. */
+    moonpayApiKey: string | null;
+  };
 }
 
 export function isSupabaseConfigured(): boolean {
@@ -99,6 +103,9 @@ export function getPublicConfig(): PublicConfig {
       alchemy: Boolean(process.env.ALCHEMY_API_KEY),
       jupiter: Boolean(process.env.JUPITER_API_KEY),
       sentry: Boolean(process.env.SENTRY_DSN),
+    },
+    onramp: {
+      moonpayApiKey: process.env.NEXT_PUBLIC_MOONPAY_API_KEY ?? process.env.MOONPAY_API_KEY ?? null,
     },
   };
 }

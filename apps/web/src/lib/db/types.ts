@@ -221,6 +221,71 @@ export interface FeeRecord {
   createdAt: string;
 }
 
+export interface TreasuryWalletRecord {
+  id: string;
+  chainId: string;
+  chainName: string | null;
+  address: string;
+  asset: string;
+  status: "active" | "disabled";
+  createdAt: string;
+}
+
+export interface FeeRateRecord {
+  id: string;
+  feeType: string;
+  feeRateBps: number;
+  enabled: boolean;
+  effectiveFrom: string;
+  createdAt: string;
+}
+
+export interface TradeExecutionRecord {
+  id: string;
+  userId: string;
+  chainId: string;
+  transactionHash: string;
+  tradeType: "buy" | "sell";
+  inputToken: string;
+  outputToken: string;
+  inputAmount: string;
+  grossOutputAmount: string | null;
+  netOutputAmount: string | null;
+  executionStatus: "pending" | "confirmed" | "failed";
+  createdAt: string;
+}
+
+export interface TradingFeeRecord {
+  id: string;
+  tradeId: string | null;
+  executionId: string | null;
+  userId: string;
+  chainId: string;
+  transactionHash: string;
+  tradeType: "buy" | "sell";
+  feeRateBps: number;
+  feeTokenAddress: string;
+  feeTokenSymbol: string | null;
+  feeAmountBaseUnits: string;
+  feeUsdValue: number | null;
+  treasuryAddress: string;
+  status: "pending" | "confirmed" | "failed" | "void";
+  confirmedAt: string | null;
+  createdAt: string;
+}
+
+export interface TreasuryTransferRecord {
+  id: string;
+  chainId: string;
+  tokenAddress: string;
+  amount: string;
+  destinationAddress: string;
+  transactionHash: string | null;
+  status: "pending" | "submitted" | "confirmed" | "failed" | "cancelled";
+  initiatedBy: string | null;
+  createdAt: string;
+}
+
 export interface ReportRecord {
   id: string;
   reporterId: string;
@@ -270,6 +335,11 @@ export interface StoreShape {
   referralProgram: ReferralProgram;
   trades: TradeRecord[];
   fees: FeeRecord[];
+  treasuryWallets: TreasuryWalletRecord[];
+  feeRates: FeeRateRecord[];
+  tradeExecutions: TradeExecutionRecord[];
+  tradingFees: TradingFeeRecord[];
+  treasuryTransfers: TreasuryTransferRecord[];
   reports: ReportRecord[];
   audit: AuditRecord[];
 }
@@ -375,6 +445,19 @@ export interface CloudStore {
   recordFee(input: Omit<FeeRecord, "id" | "createdAt">): Promise<FeeRecord>;
   listFees(userId: string, limit: number): Promise<FeeRecord[]>;
   listAllFees(limit: number): Promise<FeeRecord[]>;
+  listPendingTrades(limit: number): Promise<TradeRecord[]>;
+
+  listTreasuryWallets(): Promise<TreasuryWalletRecord[]>;
+  upsertTreasuryWallet(input: Omit<TreasuryWalletRecord, "id" | "createdAt"> & { id?: string }): Promise<TreasuryWalletRecord>;
+  getFeeRate(feeType: string): Promise<FeeRateRecord | null>;
+  setFeeRate(input: Omit<FeeRateRecord, "id" | "createdAt">): Promise<FeeRateRecord>;
+  recordTradeExecution(input: Omit<TradeExecutionRecord, "id" | "createdAt">): Promise<TradeExecutionRecord>;
+  listTradeExecutions(limit: number): Promise<TradeExecutionRecord[]>;
+  recordTradingFee(input: Omit<TradingFeeRecord, "id" | "createdAt" | "confirmedAt">): Promise<TradingFeeRecord>;
+  listTradingFees(limit: number, chainId?: string): Promise<TradingFeeRecord[]>;
+  listUserTradingFees(userId: string, limit: number): Promise<TradingFeeRecord[]>;
+  recordTreasuryTransfer(input: Omit<TreasuryTransferRecord, "id" | "createdAt">): Promise<TreasuryTransferRecord>;
+  listTreasuryTransfers(limit: number): Promise<TreasuryTransferRecord[]>;
 
   createReport(input: Omit<ReportRecord, "id" | "createdAt" | "status">): Promise<ReportRecord>;
   listReports(status?: string): Promise<ReportRecord[]>;

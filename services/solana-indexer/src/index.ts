@@ -821,6 +821,12 @@ async function main(): Promise<void> {
   void refreshSolPrice();
 
   if (config.pumpportalEnabled) {
+    log("info", "PumpPortal feed starting", {
+      apiKey: config.pumpportalApiKey ? "configured" : "missing",
+      hint: config.pumpportalApiKey
+        ? "subscribeTokenTrade requires the key to hold >=0.02 SOL; rejections surface as 'notice' logs."
+        : "Without PUMPPORTAL_API_KEY only discovery feeds (new token/migration) are available — no trade stream.",
+    });
     pumpPortal = new PumpPortalFeed(
       {
         url: config.pumpportalWsUrl,

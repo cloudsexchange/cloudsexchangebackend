@@ -26,7 +26,7 @@ export interface PumpPortalConfig {
 export interface PumpPortalHandlers {
   /** Called for every normalized discovery event (already deduplicated). */
   onEvent: (event: DecodedSolanaEvent) => void;
-  onStatus?: (status: "connecting" | "open" | "closed" | "error", detail?: string) => void;
+  onStatus?: (status: "connecting" | "open" | "closed" | "error" | "notice", detail?: string) => void;
 }
 
 interface PumpPortalFrame {
@@ -150,6 +150,16 @@ export class PumpPortalFeed {
   private handleFrame(raw: unknown): void {
     if (!raw || typeof raw !== "object") return;
     const frame = raw as PumpPortalFrame;
+
+    // Server-side notices (subscription acks, rejections like the funded-key
+    // requirement on subscribeTokenTrade) arrive as {message} frames. They
+    // carry no mint, so without this they would be silently dropped.
+    const notice = (frame as { message?: unknown }).message;
+    if (typeof notice === "string") {
+      this.handlers.onStatus?.("notice", notice.slice(0, 160));
+      return;
+    }
+
     const mint = frame.mint ?? frame.tokenMint;
     if (!mint || typeof mint !== "string") return;
 

@@ -405,7 +405,7 @@ export function CandleChart({
         background: { type: ColorType.Solid, color: "transparent" },
         textColor: "#717884",
         fontFamily: "var(--font-geist-sans), ui-sans-serif, sans-serif",
-        fontSize: 11,
+        fontSize: 12,
       },
       grid: {
         vertLines: { color: "rgba(29, 33, 41, 0.55)" },
@@ -1998,7 +1998,7 @@ export function CandleChart({
                 key={item.id}
                 onClick={() => onTimeframe(item.id)}
                 className={cn(
-                  "focus-ring h-6 shrink-0 rounded px-2 text-[11px] transition-colors",
+                  "focus-ring h-7 shrink-0 rounded px-2.5 text-[12px] transition-colors",
                   timeframe === item.id ? "bg-hover font-medium text-ink" : "text-ink-3 hover:text-ink-2",
                 )}
                 aria-pressed={timeframe === item.id}
@@ -2193,7 +2193,7 @@ export function CandleChart({
           </div>
         ) : null}
 
-        <div className="relative min-h-[340px] flex-1">
+        <div className="relative min-h-[440px] flex-1">
           <div ref={containerRef} className="absolute inset-0" />
           <canvas
             ref={overlayRef}

@@ -60,11 +60,15 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
 
   const subMinute = SECOND_TIMEFRAMES.has(timeframe);
 
+  const poolAddress = detailQuery.data?.primaryPool?.poolAddress ?? null;
+
   const candlesQuery = useQuery({
-    queryKey: ["candles", chain, address, timeframe],
+    // poolAddress in the key refetches once the detail resolves it — passing
+    // it to the route skips the expensive getTokenDetail lookup server-side.
+    queryKey: ["candles", chain, address, timeframe, poolAddress ?? ""],
     queryFn: () =>
       api<{ candles: Candle[]; timeframe: Timeframe; pool: string | null; reason: string | null; source?: string }>(
-        `/api/v1/market/token/${chain}/${address}/candles?timeframe=${timeframe}`,
+        `/api/v1/market/token/${chain}/${address}/candles?timeframe=${timeframe}${poolAddress ? `&pool=${encodeURIComponent(poolAddress)}` : ""}`,
       ),
     enabled: detailQuery.isSuccess,
     staleTime: subMinute ? 2_000 : 5_000,
@@ -131,6 +135,16 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
         const t = event.trade;
         if (`${t.chain}:${t.tokenAddress}`.toLowerCase() === key) {
           setLiveTrades((prev) => [t, ...prev.filter((p) => !(p.txHash === t.txHash && p.side === t.side))].slice(0, 50));
+          // Every real swap moves the forming candle — tick the price and
+          // schedule a candle refetch instead of waiting for the next poll.
+          if (t.priceUsd != null && Number.isFinite(t.priceUsd)) {
+            setLiveTick({ priceUsd: t.priceUsd, at: Date.now() });
+          }
+          const now = Date.now();
+          if (now - lastCandlesRefetch.current > 1_500) {
+            lastCandlesRefetch.current = now;
+            candlesRefetchRef.current?.();
+          }
         }
         return;
       }

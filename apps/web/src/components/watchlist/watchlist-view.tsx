@@ -7,6 +7,7 @@ import { getChain, shortAddress } from "@clouds/core";
 import { api, errorMessage } from "@/lib/client";
 import { Price, TokenAvatar } from "@/components/common/format";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
 interface WatchItem {
@@ -17,6 +18,7 @@ interface WatchItem {
   name: string | null;
   note: string | null;
   createdAt: string;
+  addedPriceUsd: number | null;
   priceUsd: number | null;
   imageUrl: string | null;
   chainName: string;
@@ -106,6 +108,13 @@ export function WatchlistView() {
                 </div>
                 <div className="text-right">
                   <Price value={watch.priceUsd} />
+                  {watch.addedPriceUsd != null ? (
+                    <WatchlistChange added={watch.addedPriceUsd} current={watch.priceUsd} />
+                  ) : (
+                    <div className="mt-0.5 text-[10px] text-ink-3" title={`Added ${new Date(watch.createdAt).toLocaleString("en-US")}`}>
+                      added {new Date(watch.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+                    </div>
+                  )}
                 </div>
                 <Button
                   variant="ghost"
@@ -121,6 +130,23 @@ export function WatchlistView() {
           })}
         </ul>
       )}
+    </div>
+  );
+}
+
+function WatchlistChange({ added, current }: { added: number; current: number | null }) {
+  if (current == null || !Number.isFinite(current) || added <= 0) {
+    return (
+      <div className="mt-0.5 text-[10px] text-ink-3">price unavailable</div>
+    );
+  }
+  const diff = current - added;
+  const pct = (diff / added) * 100;
+  const tone = diff > 0 ? "text-up" : diff < 0 ? "text-down" : "text-ink-3";
+  const sign = diff > 0 ? "+" : diff < 0 ? "−" : "";
+  return (
+    <div className={cn("mt-0.5 text-[10px] num", tone)} title={`Added at $${added.toPrecision(6)}`}>
+      {sign}${Math.abs(diff).toPrecision(3)} ({sign}{pct.toFixed(2)}%)
     </div>
   );
 }

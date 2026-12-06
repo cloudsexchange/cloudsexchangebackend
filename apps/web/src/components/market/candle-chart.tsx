@@ -374,6 +374,9 @@ export function CandleChart({
     orig: Drawing;
     startClient: { x: number; y: number };
     moved: boolean;
+    /** "move" translates the whole drawing; "endpoint" drags one anchor. */
+    mode: "move" | "endpoint";
+    endpoint?: "p1" | "p2" | "p3";
   } | null>(null);
   const drawingsRef = useRef<Drawing[]>([]);
   drawingsRef.current = state.drawings;
@@ -1576,12 +1579,36 @@ export function CandleChart({
       }
       if (hit) {
         setSelectedId(hit.id);
+        // Endpoint resize: pressing within ~10px of an anchor handle drags
+        // just that point instead of translating the whole drawing.
+        let endpoint: "p1" | "p2" | "p3" | null = null;
+        if (hit.tool !== "brush") {
+          const anchors: Array<["p1" | "p2" | "p3", ChartPoint | undefined]> = [
+            ["p1", hit.p1],
+            ["p2", hit.p2],
+            ["p3", hit.p3],
+          ];
+          let best = 10;
+          for (const [key, pt] of anchors) {
+            if (!pt) continue;
+            const ax = toX(pt.time);
+            const ay = toY(pt.price);
+            if (ax == null || ay == null) continue;
+            const dist = Math.hypot(ax - px, ay - py);
+            if (dist < best) {
+              best = dist;
+              endpoint = key;
+            }
+          }
+        }
         dragRef.current = {
           id: hit.id,
           snapshot: drawingsRef.current.map((d) => JSON.parse(JSON.stringify(d))),
           orig: JSON.parse(JSON.stringify(hit)) as Drawing,
           startClient: { x: event.clientX, y: event.clientY },
           moved: false,
+          mode: endpoint ? "endpoint" : "move",
+          endpoint: endpoint ?? undefined,
         };
       } else {
         setSelectedId(null);
@@ -1619,7 +1646,7 @@ export function CandleChart({
     draftRef.current = { drawing: { id: uid(), tool: t, p1: point }, point, startX: event.clientX, startY: event.clientY };
     setSelectedId(null);
     redraw();
-  }, [tool, textDraft, eventPoint, hitAt, commit, redraw]);
+  }, [tool, textDraft, eventPoint, hitAt, commit, redraw, toX, toY]);
 
   const onPointerMove = useCallback((event: React.PointerEvent) => {
     const hit0 = eventPoint(event);
@@ -1631,6 +1658,18 @@ export function CandleChart({
       const dx = event.clientX - drag.startClient.x;
       const dy = event.clientY - drag.startClient.y;
       if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+      if (drag.moved && drag.mode === "endpoint" && drag.endpoint) {
+        // Resize: move only the grabbed anchor to the cursor's time/price.
+        const key = drag.endpoint;
+        const orig = drag.orig;
+        const resized: Drawing = { ...orig, [key]: point };
+        setState((st) => ({
+          ...st,
+          drawings: st.drawings.map((d) => (d.id === drag.id ? resized : d)),
+        }));
+        redraw();
+        return;
+      }
       if (drag.moved) {
         // Translate the selected drawing by the pixel delta, converted back
         // into time/price through the chart's own scales.
@@ -2045,6 +2084,27 @@ export function CandleChart({
                 autoFocus
               />
             ) : null}
+            {(() => {
+              const selectedText = state.drawings.find((d) => d.id === selectedId && d.tool === "text");
+              return selectedText ? (
+                <input
+                  key={selectedText.id}
+                  defaultValue={selectedText.text ?? ""}
+                  onBlur={(e) => {
+                    const value = e.target.value.trim();
+                    if (value && value !== selectedText.text) {
+                      commit(drawingsRef.current.map((d) => (d.id === selectedText.id ? { ...d, text: value } : d)));
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                  }}
+                  placeholder="Edit annotation…"
+                  aria-label="Edit selected annotation"
+                  className="focus-ring h-6 w-44 rounded border border-line bg-elevated px-2 text-[11px] text-ink outline-none"
+                />
+              ) : null;
+            })()}
             {legend ? (
               <div className="num hidden items-center gap-2 text-[10px] text-ink-3 md:flex">
                 <span>O <span className="text-ink-2">{legend.open.toPrecision(5)}</span></span>

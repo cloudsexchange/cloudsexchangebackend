@@ -211,6 +211,10 @@ function merge(existing: LiveToken | undefined, incoming: Partial<LiveToken> & {
   // Never let an older/emptier payload wipe fresher fields: only overwrite
   // non-null incoming values, and prefer the provider with the richer record.
   const pick = <T>(next: T | null | undefined, prev: T | null | undefined) => (next != null ? next : prev ?? null);
+  // Placeholder metadata ("?", empty) must never overwrite a real symbol/name
+  // learned from another provider — that is how unrelated tickers used to win.
+  const meta = (v: string | null | undefined): string | null =>
+    v == null || v.trim() === "" || v.trim() === "?" ? null : v;
   // Append price ticks to a capped history for live sparklines.
   let priceHistory = base.priceHistory;
   if (incoming.priceUsd != null && Number.isFinite(incoming.priceUsd) && incoming.priceUsd > 0) {
@@ -223,8 +227,8 @@ function merge(existing: LiveToken | undefined, incoming: Partial<LiveToken> & {
     ...base,
     poolAddress: pick(incoming.poolAddress, base.poolAddress),
     dex: pick(incoming.dex, base.dex),
-    name: pick(incoming.name, base.name) ?? base.name,
-    symbol: pick(incoming.symbol, base.symbol) ?? base.symbol,
+    name: meta(pick(incoming.name, base.name)) ?? base.name,
+    symbol: meta(pick(incoming.symbol, base.symbol)) ?? base.symbol,
     imageUrl: pick(incoming.imageUrl, base.imageUrl),
     priceUsd: pick(incoming.priceUsd, base.priceUsd),
     marketCapUsd: pick(incoming.marketCapUsd, base.marketCapUsd),

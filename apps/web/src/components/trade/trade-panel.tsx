@@ -163,22 +163,45 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
     },
   });
 
+  const watchlistQuery = useQuery({
+    queryKey: ["watchlist"],
+    queryFn: () =>
+      api<{ watches: { id: string; chain: string; tokenAddress: string }[] }>("/api/v1/watchlist"),
+    enabled: Boolean(user?.id),
+    staleTime: 30_000,
+  });
+  const watched = (watchlistQuery.data?.watches ?? []).some(
+    (w) =>
+      w.chain === detail.chain.id &&
+      w.tokenAddress.toLowerCase() === detail.token.address.toLowerCase(),
+  );
+
   const watch = async () => {
     if (!user) {
       router.push(`/login?next=${encodeURIComponent(`/trade/${detail.chain.id}/${detail.token.address}`)}`);
       return;
     }
     try {
-      await api("/api/v1/watchlist", {
-        method: "POST",
-        body: JSON.stringify({
-          chain: detail.chain.id,
-          tokenAddress: detail.token.address,
-          symbol: detail.token.symbol,
-          name: detail.token.name,
-        }),
-      });
-      toast.success("Added to watchlist");
+      if (watched) {
+        await api(
+          `/api/v1/watchlist?chain=${encodeURIComponent(detail.chain.id)}&tokenAddress=${encodeURIComponent(detail.token.address)}`,
+          { method: "DELETE" },
+        );
+        toast.success("Removed from watchlist");
+      } else {
+        await api("/api/v1/watchlist", {
+          method: "POST",
+          body: JSON.stringify({
+            chain: detail.chain.id,
+            tokenAddress: detail.token.address,
+            symbol: detail.token.symbol,
+            name: detail.token.name,
+          }),
+        });
+        toast.success("Added to watchlist");
+      }
+      void queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+      void queryClient.invalidateQueries({ queryKey: ["watchlist-keys"] });
     } catch (error) {
       toast.error(errorMessage(error));
     }
@@ -534,7 +557,8 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
 
           <div className="flex gap-1.5">
             <Button variant="outline" size="sm" className="h-7 flex-1 gap-1 text-[11px]" onClick={() => void watch()}>
-              <Star className="h-3 w-3" /> Watch
+              <Star className={cn("h-3 w-3", watched && "fill-brand-bright text-brand-bright")} />
+              {watched ? "Watching" : "Watch"}
             </Button>
             <Button
               variant="outline"

@@ -81,6 +81,8 @@ export interface WatchRecord {
   symbol: string | null;
   name: string | null;
   note: string | null;
+  /** Market price (USD) captured when the token was added; null if unknown. */
+  addedPriceUsd: number | null;
   createdAt: string;
 }
 

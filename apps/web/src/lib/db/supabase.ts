@@ -80,6 +80,21 @@ function calloutFromRow(r: Row): CalloutRecord {
   };
 }
 
+function watchFromRow(row: unknown): WatchRecord {
+  const r = row as Row;
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    chain: String(r.chain),
+    tokenAddress: String(r.token_address),
+    symbol: strOrNull(r.symbol),
+    name: strOrNull(r.name),
+    note: strOrNull(r.note),
+    addedPriceUsd: num(r.added_price_usd),
+    createdAt: String(r.created_at),
+  };
+}
+
 const calloutToRow = (input: Partial<CalloutRecord>): Row => {
   const map: [keyof CalloutRecord, string][] = [
     ["userId", "user_id"],
@@ -497,50 +512,38 @@ export class SupabaseStore implements CloudStore {
     const rows = await this.many(
       this.db.from("token_watchlists").select("*").eq("user_id", userId).order("created_at", { ascending: false }),
     );
-    return rows.map((row) => {
-      const r = row as Row;
-      return {
-        id: String(r.id),
-        userId: String(r.user_id),
-        chain: String(r.chain),
-        tokenAddress: String(r.token_address),
-        symbol: strOrNull(r.symbol),
-        name: strOrNull(r.name),
-        note: strOrNull(r.note),
-        createdAt: String(r.created_at),
-      };
-    });
+    return rows.map(watchFromRow);
   }
 
   async addWatch(input: Omit<WatchRecord, "id" | "createdAt">) {
+    // Read-then-insert (not upsert) so re-starring an already-watched token
+    // preserves the original added_price_usd instead of overwriting it.
+    const existing = await this.many(
+      this.db
+        .from("token_watchlists")
+        .select("*")
+        .eq("user_id", input.userId)
+        .eq("chain", input.chain)
+        .ilike("token_address", input.tokenAddress)
+        .limit(1),
+    );
+    if (existing.length > 0) return watchFromRow(existing[0]);
     const row = await this.one(
       this.db
         .from("token_watchlists")
-        .upsert(
-          {
-            user_id: input.userId,
-            chain: input.chain,
-            token_address: input.tokenAddress,
-            symbol: input.symbol,
-            name: input.name,
-            note: input.note,
-          },
-          { onConflict: "user_id,chain,token_address" },
-        )
+        .insert({
+          user_id: input.userId,
+          chain: input.chain,
+          token_address: input.tokenAddress,
+          symbol: input.symbol,
+          name: input.name,
+          note: input.note,
+          added_price_usd: input.addedPriceUsd,
+        })
         .select("*")
         .single(),
     );
-    const r = row as Row;
-    return {
-      id: String(r.id),
-      userId: String(r.user_id),
-      chain: String(r.chain),
-      tokenAddress: String(r.token_address),
-      symbol: strOrNull(r.symbol),
-      name: strOrNull(r.name),
-      note: strOrNull(r.note),
-      createdAt: String(r.created_at),
-    };
+    return watchFromRow(row);
   }
 
   async removeWatch(userId: string, id: string) {

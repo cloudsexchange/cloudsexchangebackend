@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Check, Copy, ShieldCheck, Star, TrendingDown, TrendingUp, Zap } from "lucide-react";
 import { getChain, riskLevelLabel, type RiskLevel } from "@clouds/core";
 import type { MarketPool } from "@/lib/market/types";
@@ -99,6 +99,7 @@ export function MarketTable({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [now, setNow] = useState(0);
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { user } = useSession();
   const liveTokens = useLiveTokenMap();
   const watchlistKeys = useWatchlistKeys();
@@ -198,25 +199,37 @@ export function MarketTable({
       router.push(`/login?next=${encodeURIComponent(`/trade/${pool.chain}/${pool.baseToken.address}`)}`);
       return;
     }
+    const key = `${pool.chain}:${pool.baseToken.address.toLowerCase()}`;
+    const watched = watchlistKeys.has(key);
     try {
-      await fetch("/api/v1/watchlist", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          chain: pool.chain,
-          tokenAddress: pool.baseToken.address,
-          symbol: pool.baseToken.symbol,
-          name: pool.baseToken.name,
-        }),
-      }).then(async (response) => {
-        if (!response.ok) {
-          const payload = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
-          throw new Error(payload?.error?.message ?? "Could not add to watchlist.");
-        }
-      });
-      toast.success(`${pool.baseToken.symbol} added to watchlist`);
+      const response = watched
+        ? await fetch(
+            `/api/v1/watchlist?chain=${encodeURIComponent(pool.chain)}&tokenAddress=${encodeURIComponent(pool.baseToken.address)}`,
+            { method: "DELETE" },
+          )
+        : await fetch("/api/v1/watchlist", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              chain: pool.chain,
+              tokenAddress: pool.baseToken.address,
+              symbol: pool.baseToken.symbol,
+              name: pool.baseToken.name,
+            }),
+          });
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
+        throw new Error(payload?.error?.message ?? (watched ? "Could not remove from watchlist." : "Could not add to watchlist."));
+      }
+      void queryClient.invalidateQueries({ queryKey: ["watchlist-keys"] });
+      void queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+      toast.success(
+        watched
+          ? `${pool.baseToken.symbol} removed from watchlist`
+          : `${pool.baseToken.symbol} added to watchlist`,
+      );
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not add to watchlist.");
+      toast.error(error instanceof Error ? error.message : "Watchlist update failed.");
     }
   };
 
@@ -377,7 +390,7 @@ export function MarketTable({
                         watched ? "text-brand-bright" : "text-ink-3 hover:bg-hover hover:text-brand-bright",
                       )}
                       aria-label={watched ? `${pool.baseToken.symbol} is watchlisted` : `Add ${pool.baseToken.symbol} to watchlist`}
-                      title={watched ? "Watchlisted" : "Add to watchlist"}
+                      title={watched ? "Watchlisted — click to remove" : "Add to watchlist"}
                     >
                       <Star className={cn("h-3.5 w-3.5", watched && "fill-current")} />
                     </button>

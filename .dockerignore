@@ -1,0 +1,15 @@
+node_modules
+**/node_modules
+.next
+**/.next
+.git
+.vercel
+.env
+.env.*
+!.env.example
+apps/web/.data
+apps/web/tsconfig.tsbuildinfo
+.21st
+.agent
+.agents
+.impeccable

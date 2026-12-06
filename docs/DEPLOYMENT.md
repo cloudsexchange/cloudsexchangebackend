@@ -74,11 +74,16 @@ It never starts Next.js and never holds wallet keys.
 Railway service settings:
 
 - Root directory: repository root (leave empty / `/` so `railway.json` applies)
-- Build command: `npm ci`
+- Builder: Dockerfile (`Dockerfile` at the repository root, Node 22)
+- Build command: none — the Dockerfile runs
+  `npm ci --omit=dev --workspace @clouds/solana-indexer`
 - Start command: `npm run worker:solana`
 - Health check path: `/health`
 
-`railway.json` already encodes build, start, and health-check settings.
+`railway.json` selects the Dockerfile builder and encodes the start and
+health-check settings. The image installs only the worker workspace, so it does
+not download the web app's dependencies or run `next build`. This also pins
+Node 22 instead of Nixpacks' Node 18 default.
 
 Environment variables for the Railway service:
 

@@ -2,6 +2,9 @@
   "name": "clouds-exchange",
   "private": true,
   "version": "0.1.0",
+  "engines": {
+    "node": ">=20"
+  },
   "workspaces": [
     "apps/web",
     "packages/*",

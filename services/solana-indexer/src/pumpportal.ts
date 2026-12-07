@@ -70,6 +70,10 @@ export class PumpPortalFeed {
   private subscribed = new Set<string>();
   private watchTimer: ReturnType<typeof setInterval> | null = null;
   private reconcileQueued = false;
+  /** PumpPortal rejects paid subscriptions until the linked wallet holds
+   * >=0.02 SOL; while blocked we stop sending subscribes entirely so every
+   * new mint doesn't earn another rejection notice. */
+  private tradeWatchBlockedUntil = 0;
 
   constructor(
     private readonly config: PumpPortalConfig,
@@ -200,6 +204,7 @@ export class PumpPortalFeed {
   /** Diff watched vs subscribed and push subscribe/unsubscribe frames. */
   private reconcileWatches(): void {
     this.reconcileQueued = false;
+    if (Date.now() < this.tradeWatchBlockedUntil) return;
     const now = Date.now();
     this.pruneWatched();
     const desired = new Set(this.watched.keys());
@@ -238,6 +243,9 @@ export class PumpPortalFeed {
     const notice = (frame as { message?: unknown }).message;
     if (typeof notice === "string") {
       this.handlers.onStatus?.("notice", notice.slice(0, 160));
+      if (notice.includes("funded with at least")) {
+        this.tradeWatchBlockedUntil = Date.now() + 5 * 60_000;
+      }
       return;
     }
 

@@ -433,7 +433,12 @@ async function handleTransaction(tx: HeliusTransaction, job: QueueJob): Promise<
   for (const event of events) {
     counters.events += 1;
     if (event.category === "swap") counters.trades += 1;
-    if (event.category === "discovery") counters.discoveries += 1;
+    if (event.category === "discovery") {
+      counters.discoveries += 1;
+      // Launches found through the RPC decode path get the same metered
+      // PumpPortal trade coverage as feed-discovered mints.
+      if (event.tokenMint) pumpPortal?.watchMint(event.tokenMint);
+    }
 
     const record = {
       v: 2,

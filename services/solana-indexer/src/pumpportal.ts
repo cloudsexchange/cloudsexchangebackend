@@ -43,7 +43,17 @@ interface PumpPortalFrame {
   tokenAmount?: number | string;
 }
 
-const SUBSCRIPTIONS = ["subscribeNewToken", "subscribeMigration", "subscribeTokenTrade"] as const;
+const SUBSCRIPTIONS = ["subscribeNewToken", "subscribeMigration"] as const;
+/**
+ * subscribeTokenTrade is per-token and metered (0.01 SOL / 10k events), so
+ * it cannot be a firehose. We watch mints discovered in the last
+ * WATCH_TTL_MS — exactly the launch window Trenches/Discover surfaces —
+ * capped at MAX_WATCH_MINTS, and unsubscribe as they age out.
+ */
+const TRADE_WATCH_TTL_MS = 30 * 60_000;
+const MAX_WATCH_MINTS = 300;
+const WATCH_RECONCILE_MS = 20_000;
+const SUBSCRIBE_CHUNK = 100;
 const MAX_SEEN_MINTS = 50_000;
 const MAX_SEEN_SIGS = 50_000;
 
@@ -54,6 +64,12 @@ export class PumpPortalFeed {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private seenMints = new Set<string>();
   private seenSigs = new Set<string>();
+  /** mint -> expiry ms for the metered trade subscription. */
+  private watched = new Map<string, number>();
+  /** Mints currently covered by subscribeTokenTrade on the live socket. */
+  private subscribed = new Set<string>();
+  private watchTimer: ReturnType<typeof setInterval> | null = null;
+  private reconcileQueued = false;
 
   constructor(
     private readonly config: PumpPortalConfig,
@@ -68,12 +84,18 @@ export class PumpPortalFeed {
   stop(): void {
     this.stopped = true;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.watchTimer) clearInterval(this.watchTimer);
+    this.watchTimer = null;
     try {
       this.socket?.close(1000, "shutdown");
     } catch {
       // ignore
     }
     this.socket = null;
+    this.subscribed.clear();
+    if (!this.watchTimer) {
+      this.watchTimer = setInterval(() => this.reconcileWatches(), WATCH_RECONCILE_MS);
+    }
   }
 
   private endpoint(): string {
@@ -105,6 +127,8 @@ export class PumpPortalFeed {
           // close handler reschedules
         }
       }
+      // Re-establish per-token trade watches on the fresh socket.
+      this.reconcileWatches();
     });
 
     socket.on("message", (data) => {
@@ -135,6 +159,63 @@ export class PumpPortalFeed {
       this.reconnectTimer = null;
       this.connect();
     }, delay);
+  }
+
+  /**
+   * Mark a mint for the metered per-token trade stream. Called for every
+   * pump.fun discovery (internally) and can be called externally for mints
+   * found through the RPC decode path.
+   */
+  watchMint(mint: string): void {
+    if (!mint || typeof mint !== "string") return;
+    this.watched.set(mint, Date.now() + TRADE_WATCH_TTL_MS);
+    if (this.watched.size > MAX_WATCH_MINTS * 2) this.pruneWatched();
+    this.reconcileQueued = true;
+    // Reconcile soon so fresh launches get trade coverage immediately
+    // instead of waiting for the next tick.
+    setTimeout(() => this.reconcileWatches(), 250).unref?.();
+  }
+
+  private pruneWatched(): void {
+    const now = Date.now();
+    for (const [mint, expiry] of this.watched) {
+      if (expiry <= now) this.watched.delete(mint);
+    }
+    if (this.watched.size <= MAX_WATCH_MINTS) return;
+    const byExpiry = [...this.watched.entries()].sort((a, b) => a[1] - b[1]);
+    for (const [mint] of byExpiry.slice(0, this.watched.size - MAX_WATCH_MINTS)) {
+      this.watched.delete(mint);
+    }
+  }
+
+  private send(payload: Record<string, unknown>): void {
+    if (this.socket?.readyState !== WebSocket.OPEN) return;
+    try {
+      this.socket.send(JSON.stringify(payload));
+    } catch {
+      // close handler reschedules
+    }
+  }
+
+  /** Diff watched vs subscribed and push subscribe/unsubscribe frames. */
+  private reconcileWatches(): void {
+    this.reconcileQueued = false;
+    const now = Date.now();
+    this.pruneWatched();
+    const desired = new Set(this.watched.keys());
+    const added = [...desired].filter((m) => !this.subscribed.has(m));
+    const removed = [...this.subscribed].filter((m) => !desired.has(m));
+    for (let i = 0; i < added.length; i += SUBSCRIBE_CHUNK) {
+      this.send({ method: "subscribeTokenTrade", keys: added.slice(i, i + SUBSCRIBE_CHUNK) });
+    }
+    for (let i = 0; i < removed.length; i += SUBSCRIBE_CHUNK) {
+      this.send({ method: "unsubscribeTokenTrade", keys: removed.slice(i, i + SUBSCRIBE_CHUNK) });
+    }
+    for (const m of added) this.subscribed.add(m);
+    for (const m of removed) this.subscribed.delete(m);
+    if (added.length || removed.length) {
+      this.handlers.onStatus?.("notice", `trade-watch +${added.length} -${removed.length} (watched=${desired.size})`);
+    }
   }
 
   private remember(set: Set<string>, value: string): boolean {
@@ -196,6 +277,10 @@ export class PumpPortalFeed {
       this.handlers.onEvent(event);
       return;
     }
+
+    // Every pump.fun mint we see — creation or migration — joins the
+    // metered trade watch so launches get real-time swap coverage.
+    this.watchMint(mint);
 
     // Dedupe: new-token events by mint, everything else by signature.
     const isMigration = frame.txType === "migrate" || frame.txType === "migration" || Boolean(frame.pool);

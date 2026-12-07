@@ -100,7 +100,7 @@ function TokenRow({ token, index, now, interval, sparkline }: { token: LiveToken
       <td className="num pl-3 text-[12px] text-ink-3">{index + 1}</td>
       <td>
         <div className="flex min-w-0 items-center gap-2.5">
-          <TokenAvatar symbol={symbol} imageUrl={token.imageUrl} address={token.tokenAddress} chain={token.chain} size={40} />
+          <TokenAvatar symbol={symbol} imageUrl={token.imageUrl} address={token.tokenAddress} chain={token.chain} size={32} />
           <div className="min-w-0">
             <Link href={`/trade/${token.chain}/${token.tokenAddress}`} className="flex items-center gap-1.5 font-medium text-ink hover:text-brand-bright">
               <span className="max-w-[110px] truncate">{symbol}</span>

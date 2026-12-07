@@ -10,7 +10,6 @@ import {
   TrendingUp,
   Zap,
 } from "lucide-react";
-import { PageHeader } from "@/components/common/format";
 import { DiscoverSearch } from "@/components/market/discover-search";
 import { DiscoverBoard } from "@/components/market/discover-board";
 import { cn } from "@/lib/utils";
@@ -32,11 +31,13 @@ const RAIL = [
 export default function DiscoverPage() {
   return (
     <div className="mx-auto max-w-[1680px]">
-      <PageHeader
-        eyebrow="Markets"
-        title="Discover"
-        description="Search any token across every supported chain. Results link straight into the trade terminal."
-      />
+      {/* Compact header — Axiom-style: one line, no hero block. */}
+      <div className="mb-3 flex items-baseline gap-2">
+        <h1 className="text-[15px] font-semibold text-ink">Discover</h1>
+        <span className="hidden text-[11px] text-ink-3 sm:inline">
+          Search any token across every supported chain — results link straight into the trade terminal.
+        </span>
+      </div>
 
       <DiscoverSearch />
 

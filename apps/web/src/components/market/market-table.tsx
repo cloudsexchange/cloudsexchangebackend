@@ -253,7 +253,7 @@ export function MarketTable({
   );
 
   const intervalLabel = interval.toUpperCase();
-  const colSpan = 6;
+  const colSpan = 7;
 
   return (
     <div className="relative w-full overflow-x-auto">
@@ -261,6 +261,7 @@ export function MarketTable({
         <thead>
           <tr>
             <th>Token</th>
+            <th className="w-[104px]">Chart</th>
             <SortHeader label="Mkt cap" k="marketCap" className="text-right" />
             <SortHeader label="Liquidity" k="liquidity" className="text-right" />
             <SortHeader label={`Volume ${intervalLabel}`} k="volume" className="text-right" />
@@ -299,11 +300,11 @@ export function MarketTable({
               <tr key={`${pool.chain}:${pool.poolAddress}`} className="group">
                 <td>
                   <div className="flex min-w-0 items-center gap-2.5">
-                    <TokenAvatar symbol={pool.baseToken.symbol} imageUrl={pool.imageUrl} address={pool.baseToken.address} chain={pool.chain} size={36} />
+                    <TokenAvatar symbol={pool.baseToken.symbol} imageUrl={pool.imageUrl} address={pool.baseToken.address} chain={pool.chain} size={32} />
                     <div className="min-w-0">
                       <Link
                         href={`/trade/${pool.chain}/${pool.baseToken.address}`}
-                        className="flex items-center gap-1.5 font-medium text-ink hover:text-brand-bright"
+                        className="flex items-center gap-1.5 font-medium leading-tight text-ink hover:text-brand-bright"
                       >
                         <span className="max-w-[110px] truncate">{pool.baseToken.symbol}</span>
                         {pool.change.h24 != null && pool.change.h24 >= 50 ? (
@@ -338,16 +339,16 @@ export function MarketTable({
                         {enrich?.holders != null ? <span>· {compactCount(enrich.holders)} holders</span> : null}
                       </div>
                     </div>
-                    <div className="ml-auto hidden shrink-0 sm:block">
-                      <Sparkline
-                        points={liveFor(pool)?.priceHistory && liveFor(pool)!.priceHistory!.length >= 2
-                          ? liveFor(pool)!.priceHistory!
-                          : enrich?.sparkline ?? []}
-                        positive={m.change != null ? m.change >= 0 : pool.change.h24 != null ? pool.change.h24 >= 0 : null}
-                        className="h-6 w-20"
-                      />
-                    </div>
                   </div>
+                </td>
+                <td>
+                  <Sparkline
+                    points={liveFor(pool)?.priceHistory && liveFor(pool)!.priceHistory!.length >= 2
+                      ? liveFor(pool)!.priceHistory!
+                      : enrich?.sparkline ?? []}
+                    positive={m.change != null ? m.change >= 0 : pool.change.h24 != null ? pool.change.h24 >= 0 : null}
+                    className="h-7 w-[92px]"
+                  />
                 </td>
                 <td className="text-right">
                   <div className="num text-[15px] font-semibold leading-tight text-ink">

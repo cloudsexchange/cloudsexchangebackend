@@ -2,7 +2,7 @@ import { withApiContext, json, ApiError, enforceRateLimit, clientIp } from "@/li
 import { isAddressForChain, getChain } from "@clouds/core";
 import { getTokenDetail } from "@/lib/market";
 import { liveTokenDetail, mergeLiveTokenMeta } from "@/lib/market/live";
-import { enqueueMobulaMeta, MOBULA_PRIORITY, readMobulaMeta } from "@/lib/market/mobula";
+import { enqueueMobulaMeta, MOBULA_PRIORITY, persistMobulaMeta, readMobulaMeta } from "@/lib/market/mobula";
 import { getSecurityReport } from "@/lib/security";
 
 export const dynamic = "force-dynamic";
@@ -52,6 +52,7 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
   // Fills description/socials gaps only — provider data always wins, and the
   // security sub-object is informational, never a "safe" verdict.
   const mobula = await readMobulaMeta(chain, address).catch(() => null);
+  if (mobula) void persistMobulaMeta(mobula).catch(() => undefined);
   const mobulaSocials = mobula
     ? [
         mobula.website ? { type: "website", url: mobula.website } : null,

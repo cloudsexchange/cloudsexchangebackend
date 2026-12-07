@@ -12,7 +12,8 @@ import {
   mobulaSeenKey,
   type MobulaTokenMeta,
 } from "@clouds/core";
-import { cacheGet } from "@/lib/cache";
+import { cacheGet, cacheSet } from "@/lib/cache";
+import { readTokenEnrichment, upsertTokenEnrichment } from "@/lib/db/enrichment";
 
 /**
  * Producer side of the Mobula enrichment pipeline.
@@ -84,10 +85,47 @@ export async function enqueueMobulaMeta(
 /** Full normalized Mobula record (metadata + socials + security flags + ATH/ATL). */
 export async function readMobulaMeta(chain: string, address: string): Promise<MobulaTokenMeta | null> {
   try {
-    return await cacheGet<MobulaTokenMeta>(mobulaMetaKey(chain, address));
+    const cachedMeta = await cacheGet<MobulaTokenMeta>(mobulaMetaKey(chain, address));
+    if (cachedMeta) return cachedMeta;
+    // Redis miss/expiry: fall back to the durable Supabase copy and repopulate
+    // the fast cache so subsequent reads stay cheap.
+    const persisted = await readTokenEnrichment(chain, mobulaAddressKey(chain, address), "mobula");
+    if (persisted && typeof persisted === "object") {
+      const meta = persisted as unknown as MobulaTokenMeta;
+      if (meta.provider === "mobula") {
+        await cacheSet(mobulaMetaKey(chain, address), meta, 3600).catch(() => undefined);
+        return meta;
+      }
+    }
+    return null;
   } catch {
     return null;
   }
+}
+
+const PERSIST_MIN_INTERVAL_MS = 10 * 60 * 1000;
+const lastPersisted = new Map<string, number>();
+
+/**
+ * Persist a Mobula record to Supabase (durable backup behind the Redis fast
+ * path). Throttled per token per instance — at most one upsert per 10 minutes
+ * — and fully best-effort.
+ */
+export async function persistMobulaMeta(meta: MobulaTokenMeta): Promise<void> {
+  const key = `${meta.chain}:${meta.address}`;
+  const last = lastPersisted.get(key) ?? 0;
+  if (Date.now() - last < PERSIST_MIN_INTERVAL_MS) return;
+  lastPersisted.set(key, Date.now());
+  if (lastPersisted.size > 10_000) {
+    const cutoff = Date.now() - PERSIST_MIN_INTERVAL_MS * 6;
+    for (const [k, at] of lastPersisted) if (at < cutoff) lastPersisted.delete(k);
+  }
+  await upsertTokenEnrichment(
+    meta.chain,
+    mobulaAddressKey(meta.chain, meta.address),
+    "mobula",
+    meta as unknown as Record<string, unknown>,
+  );
 }
 
 /** enrichmeta-shaped projection the worker writes alongside the full record. */

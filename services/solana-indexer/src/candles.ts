@@ -21,7 +21,8 @@ export interface CandlePoint {
   n: number; // trade count
 }
 
-const INTERVALS_SECONDS = [1, 5, 15, 30, 60, 300, 900, 1800, 3600, 14400, 86400, 604800] as const;
+// Must cover every UI timeframe: 1s,5s,15s,30s,1m,3m,5m,15m,30m,1h,4h,1d,1w.
+const INTERVALS_SECONDS = [1, 5, 15, 30, 60, 180, 300, 900, 1800, 3600, 14400, 86400, 604800] as const;
 const MAX_CANDLES_PER_KEY = 500;
 const MAX_MINTS = 3_000;
 export const CANDLE_KEY_PREFIX = "clouds:solana:candles";

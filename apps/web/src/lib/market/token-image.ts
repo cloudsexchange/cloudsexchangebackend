@@ -60,7 +60,24 @@ export function tokenImageCandidates(
     if (url && !urls.includes(url)) urls.push(url);
   };
 
-  push(primary);
+  // Decentralized-storage artwork needs a gateway to render in <img>.
+  // Emit gateway-resolved variants so IPFS/Arweave logos actually load —
+  // the raw ipfs:// or ar:// URI can never render and is skipped entirely.
+  const gatewayUrls = (url: string | null | undefined): string[] => {
+    if (!url) return [];
+    if (url.startsWith("ipfs://")) {
+      const cid = url.slice(7).replace(/^ipfs\//, "");
+      return [
+        `https://ipfs.io/ipfs/${cid}`,
+        `https://dweb.link/ipfs/${cid}`,
+      ];
+    }
+    if (url.startsWith("ar://")) {
+      return [`https://arweave.net/${url.slice(5)}`];
+    }
+    return [url];
+  };
+  for (const u of gatewayUrls(primary)) push(u);
 
   if (!chain || !address) return urls;
   const trimmed = address.trim();

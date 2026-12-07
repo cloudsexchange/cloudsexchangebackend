@@ -7,6 +7,7 @@ import { ArrowDown, ArrowUp, Radio, Zap } from "lucide-react";
 import { getChain, shortAddress } from "@clouds/core";
 import { api } from "@/lib/client";
 import { subscribeLiveBatched } from "@/lib/client/live-stream";
+import { sparklinePoints, useTokenSparklines } from "@/lib/client/sparklines";
 import type { LiveToken } from "@/lib/market/live";
 import {
   liveChange,
@@ -89,7 +90,7 @@ function trendDirection(points: number[] | undefined): boolean | null {
   return points[points.length - 1] >= points[0];
 }
 
-function TokenRow({ token, index, now, interval }: { token: LiveToken; index: number; now: number; interval: DiscoveryInterval }) {
+function TokenRow({ token, index, now, interval, sparkline }: { token: LiveToken; index: number; now: number; interval: DiscoveryInterval; sparkline: number[] }) {
   const chain = getChain(token.chain);
   const { symbol, name } = tokenLabel(token);
   const isNew = now > 0 && token.discoveredAt != null && now - new Date(token.discoveredAt).getTime() < 20_000;
@@ -134,7 +135,7 @@ function TokenRow({ token, index, now, interval }: { token: LiveToken; index: nu
       </td>
       <td className="num text-right text-[12px] text-ink-3">{age(token.discoveredAt || token.createdAt, now)}</td>
       <td className="text-right">
-        <Sparkline points={token.priceHistory ?? []} positive={trendDirection(token.priceHistory)} className="ml-auto h-5 w-16" />
+        <Sparkline points={sparkline} positive={trendDirection(sparkline)} className="ml-auto h-5 w-16" />
       </td>
       <td className="pr-3 text-right">
         <Link href={`/trade/${token.chain}/${token.tokenAddress}`} className="inline-flex h-7 items-center gap-1 rounded-md bg-brand px-2.5 text-[11px] font-medium text-white transition-colors hover:bg-brand-bright">
@@ -156,6 +157,8 @@ function LiveTable({ tokens, loading, now, interval }: { tokens: LiveToken[]; lo
     });
     return list;
   }, [tokens, sortKey, sortDir, interval]);
+  // Shared batched sparkline fetch — one enrich call covers the visible rows.
+  const sparklineMap = useTokenSparklines(rows);
 
   const headers: { key: SortKey; label: string }[] = [
     { key: "change", label: `Chg ${interval.toUpperCase()}` },
@@ -214,7 +217,7 @@ function LiveTable({ tokens, loading, now, interval }: { tokens: LiveToken[]; lo
               No live tokens yet. The feed is warming up — new pairs appear here automatically.
             </td></tr>
           ) : null}
-          {rows.map((token, index) => <TokenRow key={`${token.chain}:${token.tokenAddress}`} token={token} index={index} now={now} interval={interval} />)}
+          {rows.map((token, index) => <TokenRow key={`${token.chain}:${token.tokenAddress}`} token={token} index={index} now={now} interval={interval} sparkline={sparklinePoints(token, sparklineMap)} />)}
         </tbody>
       </table>
     </div>

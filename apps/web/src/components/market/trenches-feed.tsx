@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { getChain } from "@clouds/core";
 import { api } from "@/lib/client";
+import { sparklinePoints, useTokenSparklines } from "@/lib/client/sparklines";
 import type { LiveToken } from "@/lib/market/live";
 import { TokenAvatar, Price, Change, MarketCapValue } from "@/components/common/format";
 import { Sparkline } from "@/components/common/sparkline";
@@ -89,7 +90,7 @@ function sortValue(t: LiveToken, key: SortKey): number {
   }
 }
 
-function FeedRow({ token, rank, now, fresh }: { token: LiveToken; rank: number; now: number; fresh: boolean }) {
+function FeedRow({ token, rank, now, fresh, sparkline }: { token: LiveToken; rank: number; now: number; fresh: boolean; sparkline: number[] }) {
   const chain = getChain(token.chain);
   const txns = token.txns.h24;
   const totalTxns = txns.buys + txns.sells;
@@ -165,8 +166,8 @@ function FeedRow({ token, rank, now, fresh }: { token: LiveToken; rank: number; 
       </div>
       <div className="hidden w-[72px] shrink-0 sm:block">
         <Sparkline
-          points={token.priceHistory ?? []}
-          positive={trendDirection(token.priceHistory)}
+          points={sparkline}
+          positive={trendDirection(sparkline)}
           className="h-6 w-[72px]"
         />
       </div>
@@ -327,6 +328,9 @@ export function TrenchesFeed({ limit = 400 }: { limit?: number }) {
     });
     return list.slice(0, 500);
   }, [tokens, chainFilter, query, ageFilter, minLiquidity, minVolume, minMarketCap, flowFilter, sortKey, sortDir, now]);
+
+  // Shared batched sparkline fetch — one enrich call covers the top rows.
+  const sparklineMap = useTokenSparklines(filtered);
 
   const virtualizer = useVirtualizer({
     count: filtered.length,
@@ -551,7 +555,7 @@ export function TrenchesFeed({ limit = 400 }: { limit?: number }) {
                     transform: `translateY(${item.start}px)`,
                   }}
                 >
-                  <FeedRow token={token} rank={item.index + 1} now={now} fresh={freshKeys.has(`${token.chain}:${token.tokenAddress}`)} />
+                  <FeedRow token={token} rank={item.index + 1} now={now} fresh={freshKeys.has(`${token.chain}:${token.tokenAddress}`)} sparkline={sparklinePoints(token, sparklineMap)} />
                 </div>
               );
             })}

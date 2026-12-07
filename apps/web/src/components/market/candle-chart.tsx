@@ -43,7 +43,7 @@ import {
   Undo2,
 } from "lucide-react";
 import type { Candle, Timeframe } from "@/lib/market/types";
-import { TIMEFRAMES, timeframeSeconds } from "@/lib/market/types";
+import { TIMEFRAMES } from "@/lib/market/types";
 import {
   computeIndicators,
   defaultIndicatorConfigs,
@@ -107,40 +107,6 @@ const needsThirdPointTool = (t: DrawingTool | null | undefined) =>
   t != null && THIRD_POINT_TOOLS.has(t);
 
 const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-
-/**
- * Fill missing buckets between the first and last candle so the series renders
- * as one continuous line. Placeholders carry the previous close with zero
- * volume — they mark intervals where no trades executed, they are not fake
- * price action. Gaps larger than MAX_GAP_FILL are left untouched.
- */
-const MAX_GAP_FILL = 4000;
-
-function connectCandles(candles: Candle[], intervalSeconds: number | null): Candle[] {
-  if (!intervalSeconds || intervalSeconds <= 0 || candles.length < 2) return candles;
-  const intervalMs = intervalSeconds * 1000;
-  const out: Candle[] = [];
-  let prevClose: number | null = null;
-  let expectedMs = candles[0].time * 1000;
-  let filled = 0;
-  for (const candle of candles) {
-    const tMs = candle.time * 1000;
-    if (prevClose != null && tMs > expectedMs) {
-      const missing = Math.round((tMs - expectedMs) / intervalMs);
-      if (missing > 0 && missing <= MAX_GAP_FILL && filled + missing <= MAX_GAP_FILL * 4) {
-        for (let i = 0; i < missing; i++) {
-          const time = (expectedMs + i * intervalMs) / 1000;
-          out.push({ time, open: prevClose, high: prevClose, low: prevClose, close: prevClose, volume: 0 });
-        }
-        filled += missing;
-      }
-    }
-    out.push(candle);
-    prevClose = candle.close;
-    expectedMs = tMs + intervalMs;
-  }
-  return out;
-}
 
 function loadDrawings(key: string | null): DrawingState {
   if (!key || typeof window === "undefined") return { drawings: [], hidden: false };
@@ -537,7 +503,9 @@ export function CandleChart({
         deduped.push(candle);
       }
     }
-    const connected = connectCandles(deduped, timeframeSeconds(timeframe));
+    // No gap-filling: intervals without trades render as honest whitespace,
+    // never as fabricated flat candles.
+    const connected = deduped;
     candlesRef.current = connected;
 
     // Fast path: only the final candle changed (live tick) — update in place

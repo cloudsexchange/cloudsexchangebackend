@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { subscribeLiveStream } from "@/lib/client/live-stream";
+import { subscribeLiveBatched } from "@/lib/client/live-stream";
 import type { LiveToken } from "@/lib/market/live";
 
 /**
@@ -16,12 +16,21 @@ export function useLiveTokenMap(): Map<string, LiveToken> {
 
   useEffect(() => {
     mounted.current = true;
-    const unsubscribe = subscribeLiveStream((event) => {
-      if (event.type !== "upsert" || !event.token) return;
-      const token = event.token;
+    // Frames arrive one per event — batch them so a busy flush costs one
+    // Map rebuild per ~200ms instead of one per event.
+    const pending = new Map<string, LiveToken>();
+    const unsubscribe = subscribeLiveBatched((frames) => {
+      for (const event of frames) {
+        if (event.type !== "upsert" || !event.token) continue;
+        const token = event.token;
+        pending.set(`${token.chain}:${token.tokenAddress.toLowerCase()}`, token);
+      }
+      if (pending.size === 0) return;
+      const batch = new Map(pending);
+      pending.clear();
       setTokens((prev) => {
         const next = new Map(prev);
-        next.set(`${token.chain}:${token.tokenAddress.toLowerCase()}`, token);
+        for (const [key, token] of batch) next.set(key, token);
         if (next.size > 3000) {
           const entries = [...next.entries()].sort((a, b) => a[1].updatedAt.localeCompare(b[1].updatedAt));
           for (const [key] of entries.slice(0, next.size - 3000)) next.delete(key);

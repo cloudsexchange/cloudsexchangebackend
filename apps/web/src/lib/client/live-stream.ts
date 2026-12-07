@@ -105,6 +105,41 @@ export function subscribeLiveStream(
   };
 }
 
+/**
+ * Batched variant of subscribeLiveStream. The server emits one SSE frame per
+ * event, so a busy flush can deliver hundreds of frames back-to-back. Consumers
+ * that rebuild a Map/array per frame would do O(frames × size) work per batch;
+ * this collects frames and delivers them as one array every `flushMs` instead.
+ */
+export function subscribeLiveBatched(
+  onBatch: (frames: LiveFrame[]) => void,
+  onStatus?: StatusListener,
+  flushMs = 200,
+): () => void {
+  let pending: LiveFrame[] = [];
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const flush = () => {
+    timer = null;
+    if (pending.length === 0) return;
+    const batch = pending;
+    pending = [];
+    try {
+      onBatch(batch);
+    } catch {
+      // subscriber errors must not break the stream
+    }
+  };
+  const unsubscribe = subscribeLiveStream((frame) => {
+    pending.push(frame);
+    if (!timer) timer = setTimeout(flush, flushMs);
+  }, onStatus);
+  return () => {
+    unsubscribe();
+    if (timer) clearTimeout(timer);
+    pending = [];
+  };
+}
+
 /** Current connection state, for components that render on mount. */
 export function liveStreamConnected(): boolean {
   return connected;

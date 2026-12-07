@@ -384,6 +384,19 @@ export function recordLiveTrade(trade: LiveTrade): LiveTrade | null {
  * the real on-chain creation time and pool address; `enrichAndStore` fills in
  * name, symbol, artwork, liquidity, and provider stats asynchronously.
  */
+/**
+ * Merge provider-resolved identity fields (name/symbol/logo/pool) into an
+ * existing live-store entry. Called when the token detail route resolves
+ * richer metadata than the feed had — this is what makes list avatars and
+ * names update after a user opens a coin instead of staying blank.
+ */
+export function mergeLiveTokenMeta(chain: string, address: string, meta: Partial<LiveToken>): void {
+  const key = keyOf(chain, address);
+  const existing = store.get(key);
+  if (!existing) return;
+  enqueue(merge(existing, { ...meta, chain, tokenAddress: address }));
+}
+
 export function recordLiveDiscovery(input: {
   chain: string;
   tokenAddress: string;
@@ -584,9 +597,32 @@ export function providerStatuses(): ProviderStatus[] {
   return [...providers.values()];
 }
 
+/**
+ * Established majors (SOL/USDT/AVAX-style blue chips) enter the store through
+ * provider polls but are not launches — on a trenches terminal they drown the
+ * feeds. A token counts as established when its cap is huge AND it is old
+ * enough that no launch-window view could legitimately contain it. Fresh
+ * runners that moon past the cap inside the window stay visible.
+ */
+const MAJOR_MC_USD = 250_000_000;
+const LAUNCH_WINDOW_MS = 7 * 24 * 3600_000;
+
+function isEstablishedMajor(t: {
+  marketCapUsd: number | null;
+  fdvUsd: number | null;
+  createdAt: string | null;
+}): boolean {
+  const cap = displayMarketCap(t.marketCapUsd, t.fdvUsd)?.value ?? null;
+  if (cap == null || cap <= MAJOR_MC_USD) return false;
+  const ms = t.createdAt ? new Date(t.createdAt).getTime() : NaN;
+  // Unknown age cannot be proven a launch — big caps default to established.
+  if (!Number.isFinite(ms)) return true;
+  return Date.now() - ms > LAUNCH_WINDOW_MS;
+}
+
 /** Snapshot for initial page load. */
 export function liveSnapshot(view: "new-pairs" | "new-pools" | "new-tokens" | "trenches" | "trending" | "callouts" | "all", limit = 200): LiveToken[] {
-  const all = [...store.values()];
+  const all = [...store.values()].filter((t) => !isEstablishedMajor(t));
   const now = Date.now();
   // "New" views only cover pairs actually created recently. Established
   // blue chips stay in All/Trending instead of polluting launch feeds.
@@ -843,6 +879,13 @@ async function pollDexProfiles() {
     // their best pair (price, volume, liquidity, artwork). No per-token calls.
     const pools = await dexDiscoveryPools();
     for (const pool of pools) {
+      // Boosted/profiled lists include blue chips — they are not launches and
+      // would dominate MC-sorted views, so they never enter the store.
+      if (isEstablishedMajor({
+        marketCapUsd: pool.marketCapUsd,
+        fdvUsd: pool.fdvUsd,
+        createdAt: pool.createdAt,
+      })) continue;
       const key = keyOf(pool.chain, pool.baseToken.address);
       const existing = store.get(key);
       enqueue(merge(existing, {
@@ -862,6 +905,14 @@ async function pollBirdeyeTrending() {
     const tokens = await birdeyeTrending(100);
     for (const t of tokens) {
       if (!t.address) continue;
+      // Birdeye trending is dominated by majors — skip established caps so
+      // launch feeds stay launches.
+      if (isEstablishedMajor({
+        marketCapUsd: t.marketCapUsd ?? null,
+        fdvUsd: t.fdvUsd ?? null,
+        // Trending rows carry no creation time — big caps count as established.
+        createdAt: null,
+      })) continue;
       enqueue(merge(store.get(keyOf(t.chain, t.address)), {
         chain: t.chain,
         tokenAddress: t.address,

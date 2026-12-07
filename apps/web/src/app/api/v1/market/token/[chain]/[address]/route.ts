@@ -1,7 +1,7 @@
 import { withApiContext, json, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { isAddressForChain, getChain } from "@clouds/core";
 import { getTokenDetail } from "@/lib/market";
-import { liveTokenDetail } from "@/lib/market/live";
+import { liveTokenDetail, mergeLiveTokenMeta } from "@/lib/market/live";
 import { getSecurityReport } from "@/lib/security";
 
 export const dynamic = "force-dynamic";
@@ -33,6 +33,24 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
   if (!detail) {
     throw new ApiError(404, "token_not_found", "No live pool or token record was found for this address.");
   }
+
+  // Feed the resolved identity back into the live store so discovery lists
+  // pick up the name/logo/pool the detail lookup just found. Skip placeholder
+  // metadata — the detail fallback uses the raw address/"?" when providers
+  // have nothing, and that must not overwrite real feed data.
+  const realName = detail.token.name && detail.token.name !== address ? detail.token.name : null;
+  const realSymbol = detail.token.symbol && detail.token.symbol !== "?" ? detail.token.symbol : null;
+  mergeLiveTokenMeta(chain, address, {
+    name: realName ?? undefined,
+    symbol: realSymbol ?? undefined,
+    imageUrl: detail.token.imageUrl,
+    poolAddress: detail.primaryPool?.poolAddress ?? detail.pairs[0]?.poolAddress ?? null,
+    dex: detail.primaryPool?.dex ?? detail.pairs[0]?.dex ?? null,
+    marketCapUsd: detail.token.marketCapUsd,
+    fdvUsd: detail.token.fdvUsd,
+    liquidityUsd: detail.token.liquidityUsd,
+    createdAt: detail.primaryPool?.createdAt ?? detail.pairs[0]?.createdAt ?? null,
+  });
 
   const security = await getSecurityReport(chain, address, detail.token.liquidityUsd);
 

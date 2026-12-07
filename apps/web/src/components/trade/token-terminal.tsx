@@ -10,7 +10,7 @@ import type { Candle, MarketTrade, Timeframe } from "@/lib/market/types";
 import { SECOND_TIMEFRAMES, timeframeSeconds } from "@/lib/market/types";
 import type { LiveToken, LiveTrade } from "@/lib/market/live";
 import { api, errorMessage } from "@/lib/client";
-import { liveLatencyStats, subscribeLiveStream } from "@/lib/client/live-stream";
+import { liveLatencyStats, subscribeLiveBatched } from "@/lib/client/live-stream";
 import type { LiveLatencyStats } from "@/lib/client/live-stream";
 import { earlyBuyers, topTraders } from "@/lib/market/trade-stats";
 import { useSession } from "@/components/session-provider";
@@ -71,15 +71,16 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
         `/api/v1/market/token/${chain}/${address}/candles?timeframe=${timeframe}${poolAddress ? `&pool=${encodeURIComponent(poolAddress)}` : ""}`,
       ),
     enabled: detailQuery.isSuccess,
-    staleTime: subMinute ? 2_000 : 5_000,
+    staleTime: subMinute ? 1_500 : 4_000,
     // Keep the previous timeframe's candles on screen while the new fetch is
     // in flight — otherwise every timeframe switch blanks the chart, which
     // reads as "candles don't load".
     placeholderData: keepPreviousData,
     retry: 2,
     // Poll tightly on every timeframe — the forming candle and latest trades
-    // keep moving without a page reload.
-    refetchInterval: subMinute ? 2_000 : 5_000,
+    // keep moving without a page reload. SSE trade events trigger extra
+    // refetches between polls, so this is only the backstop.
+    refetchInterval: subMinute ? 1_500 : 4_000,
     refetchOnWindowFocus: true,
   });
   candlesRefetchRef.current = () => void candlesQuery.refetch();
@@ -89,7 +90,7 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
     queryFn: () => api<{ trades: MarketTrade[]; pool: string | null }>(`/api/v1/market/token/${chain}/${address}/trades`),
     enabled: detailQuery.isSuccess,
     staleTime: 1_000,
-    refetchInterval: 1_500,
+    refetchInterval: 1_000,
     refetchOnWindowFocus: true,
   });
   tradesRefetchRef.current = () => void tradesQuery.refetch();
@@ -125,41 +126,68 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
   );
 
   // Live token stream: instant price ticks + throttled candle refreshes when
-  // this specific token is updated by the ingestion engine.
+  // this specific token is updated by the ingestion engine. Frames arrive one
+  // per event — batching keeps a busy trade tape from re-rendering per print.
   useEffect(() => {
     const key = `${chain}:${address}`.toLowerCase();
-    const unsubscribe = subscribeLiveStream((event) => {
-      // Chain-level swap prints arrive ahead of provider polls — prepend
-      // them instantly; the polled feed reconciles duplicates by key.
-      if (event.type === "trade" && event.trade) {
-        const t = event.trade;
-        if (`${t.chain}:${t.tokenAddress}`.toLowerCase() === key) {
-          setLiveTrades((prev) => [t, ...prev.filter((p) => !(p.txHash === t.txHash && p.side === t.side))].slice(0, 50));
+    const pendingTrades: LiveTrade[] = [];
+    let tick: { priceUsd: number; at: number } | null = null;
+    let wantCandles = false;
+    let wantTrades = false;
+    const unsubscribe = subscribeLiveBatched((frames) => {
+      for (const event of frames) {
+        // Chain-level swap prints arrive ahead of provider polls — prepend
+        // them instantly; the polled feed reconciles duplicates by key.
+        if (event.type === "trade" && event.trade) {
+          const t = event.trade;
+          if (`${t.chain}:${t.tokenAddress}`.toLowerCase() !== key) continue;
+          pendingTrades.push(t);
           // Every real swap moves the forming candle — tick the price and
           // schedule a candle refetch instead of waiting for the next poll.
           if (t.priceUsd != null && Number.isFinite(t.priceUsd)) {
-            setLiveTick({ priceUsd: t.priceUsd, at: Date.now() });
+            tick = { priceUsd: t.priceUsd, at: Date.now() };
           }
-          const now = Date.now();
-          if (now - lastCandlesRefetch.current > 1_500) {
-            lastCandlesRefetch.current = now;
-            candlesRefetchRef.current?.();
-          }
+          wantCandles = true;
+          wantTrades = true;
+          continue;
         }
-        return;
+        if (event.type !== "upsert" || !event.token) continue;
+        const t = event.token;
+        if (`${t.chain}:${t.tokenAddress}`.toLowerCase() !== key) continue;
+        if (t.priceUsd != null && Number.isFinite(t.priceUsd)) {
+          tick = { priceUsd: t.priceUsd, at: Date.now() };
+        }
+        wantCandles = true;
+        wantTrades = true;
       }
-      if (event.type !== "upsert" || !event.token) return;
-      const t = event.token;
-      if (`${t.chain}:${t.tokenAddress}`.toLowerCase() !== key) return;
-      if (t.priceUsd != null && Number.isFinite(t.priceUsd)) {
-        setLiveTick({ priceUsd: t.priceUsd, at: Date.now() });
+      if (pendingTrades.length > 0) {
+        const batch = pendingTrades.splice(0);
+        setLiveTrades((prev) => {
+          const seen = new Set<string>();
+          const merged: LiveTrade[] = [];
+          // Newest first; dedupe on txHash+side across batch and polled feed.
+          for (const t of [...batch].reverse()) {
+            const k = `${t.txHash}:${t.side}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            merged.push(t);
+          }
+          for (const p of prev) {
+            const k = `${p.txHash}:${p.side}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            merged.push(p);
+          }
+          return merged.slice(0, 50);
+        });
       }
+      if (tick) setLiveTick(tick);
       const now = Date.now();
-      if (now - lastCandlesRefetch.current > 1_200) {
+      if (wantCandles && now - lastCandlesRefetch.current > 1_200) {
         lastCandlesRefetch.current = now;
         candlesRefetchRef.current?.();
       }
-      if (now - lastTradesRefetch.current > 800) {
+      if (wantTrades && now - lastTradesRefetch.current > 800) {
         lastTradesRefetch.current = now;
         tradesRefetchRef.current?.();
       }

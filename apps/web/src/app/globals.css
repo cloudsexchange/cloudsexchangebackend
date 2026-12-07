@@ -116,6 +116,9 @@
     background: var(--bg);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    /* Product-wide 125% zoom — the terminal is meant to be read at a glance,
+       so every rem/px dimension renders larger like a browser zoom. */
+    zoom: 1.25;
   }
 
   body {

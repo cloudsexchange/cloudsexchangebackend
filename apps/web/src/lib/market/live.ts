@@ -6,6 +6,7 @@ import { startEvmIndexer } from "@/lib/indexer/evm";
 import { tokenPrices } from "@/lib/market/prices";
 import { cached, cacheGet, cacheSet } from "@/lib/cache";
 import { dexDiscoveryPools, dexPairsForToken, dexTokenImages } from "@/lib/market/dexscreener";
+import { enqueueMobulaMeta, MOBULA_PRIORITY, readMobulaStatsMeta } from "@/lib/market/mobula";
 import { geckoPools } from "@/lib/market/gecko";
 import { displayMarketCap } from "@/lib/market/plausible";
 import type { IntervalStats, DiscoveryInterval } from "@/lib/market/intervals";
@@ -780,9 +781,10 @@ export async function enrichAndStore(chain: string, address: string, source: str
     `enrichmeta:${chain}:${addressKey}`,
     120,
     async () => {
-      const [overview, pairs] = await Promise.all([
+      const [overview, pairs, mobulaMeta] = await Promise.all([
         birdeyeConfigured() ? birdeyeTokenOverview(chain, address).catch(() => null) : Promise.resolve(null),
         dexPairsForToken(address).catch(() => []),
+        readMobulaStatsMeta(chain, address).catch(() => null),
       ]);
       // DexScreener's token-pairs endpoint returns pairs where the tracked token
       // can sit on either side. Only trust pairs where it is the base token —
@@ -793,17 +795,17 @@ export async function enrichAndStore(chain: string, address: string, source: str
           (p) => p.chain === chain && p.baseToken.address.toLowerCase() === addressKey,
         ) ?? null;
       return {
-        name: overview?.name ?? dexPool?.baseToken.name ?? null,
-        symbol: overview?.symbol ?? dexPool?.baseToken.symbol ?? null,
-        imageUrl: overview?.logo ?? dexPool?.imageUrl ?? null,
-        poolAddress: dexPool?.poolAddress ?? null,
+        name: overview?.name ?? dexPool?.baseToken.name ?? mobulaMeta?.name ?? null,
+        symbol: overview?.symbol ?? dexPool?.baseToken.symbol ?? mobulaMeta?.symbol ?? null,
+        imageUrl: overview?.logo ?? dexPool?.imageUrl ?? mobulaMeta?.imageUrl ?? null,
+        poolAddress: dexPool?.poolAddress ?? mobulaMeta?.poolAddress ?? null,
         dex: dexPool?.dex ?? null,
-        createdAt: overview?.createdAt ?? dexPool?.createdAt ?? null,
-        launchpad: overview?.launchpad ?? null,
-        holders: overview?.holderCount ?? null,
-        marketCapUsd: overview?.marketCapUsd ?? dexPool?.marketCapUsd ?? null,
-        fdvUsd: overview?.fdvUsd ?? dexPool?.fdvUsd ?? null,
-        liquidityUsd: overview?.liquidityUsd ?? dexPool?.liquidityUsd ?? null,
+        createdAt: overview?.createdAt ?? dexPool?.createdAt ?? mobulaMeta?.createdAt ?? null,
+        launchpad: overview?.launchpad ?? mobulaMeta?.launchpad ?? null,
+        holders: overview?.holderCount ?? mobulaMeta?.holders ?? null,
+        marketCapUsd: overview?.marketCapUsd ?? dexPool?.marketCapUsd ?? mobulaMeta?.marketCapUsd ?? null,
+        fdvUsd: overview?.fdvUsd ?? dexPool?.fdvUsd ?? mobulaMeta?.fdvUsd ?? null,
+        liquidityUsd: overview?.liquidityUsd ?? dexPool?.liquidityUsd ?? mobulaMeta?.liquidityUsd ?? null,
       };
     },
     600,
@@ -837,7 +839,19 @@ export async function enrichAndStore(chain: string, address: string, source: str
     holders: m?.holders ?? existing?.holders ?? null,
     launchpad: m?.launchpad ?? existing?.launchpad ?? null,
   };
-  enqueue(merge(existing, incoming));
+  const merged = merge(existing, incoming);
+  // If providers still can't identify this token, queue a background Mobula
+  // enrichment — never blocks the feed; the result lands in Redis and is
+  // picked up on the next enrichmeta refresh.
+  const metaPlaceholder =
+    merged.symbol === "?" ||
+    merged.imageUrl == null ||
+    merged.name === merged.symbol ||
+    merged.name === merged.tokenAddress.slice(0, 6);
+  if (metaPlaceholder) {
+    void enqueueMobulaMeta(chain, address, MOBULA_PRIORITY.missingMeta).catch(() => undefined);
+  }
+  enqueue(merged);
   })().finally(() => {
     enrichInflight.delete(key);
   });

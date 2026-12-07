@@ -93,3 +93,38 @@ describe("readConfig", () => {
     expect(readConfig({ ...base, PORT: "3001" }).port).toBe(3001);
   });
 });
+
+describe("mobula config", () => {
+  it("defaults to disabled with a 1 RPS / 250 daily budget", () => {
+    const config = readConfig(base);
+    expect(config.mobula.enabled).toBe(false);
+    expect(config.mobula.apiKey).toBeNull();
+    expect(config.mobula.maxRps).toBe(1);
+    expect(config.mobula.maxDailyRequests).toBe(250);
+    expect(config.mobula.baseUrl).toBe("https://api.mobula.io");
+  });
+
+  it("reads MOBULA_* overrides", () => {
+    const config = readConfig({
+      ...base,
+      MOBULA_ENABLED: "true",
+      MOBULA_API_KEY: "mk_test",
+      MOBULA_MAX_RPS: "2",
+      MOBULA_MAX_DAILY_REQUESTS: "500",
+      MOBULA_BASE_URL: "https://mobula.example.com",
+    });
+    expect(config.mobula).toEqual({
+      enabled: true,
+      apiKey: "mk_test",
+      maxRps: 2,
+      maxDailyRequests: 500,
+      baseUrl: "https://mobula.example.com",
+    });
+  });
+
+  it("rejects out-of-range rate limits", () => {
+    expect(() => readConfig({ ...base, MOBULA_MAX_RPS: "0" })).toThrow(ConfigError);
+    expect(() => readConfig({ ...base, MOBULA_MAX_RPS: "11" })).toThrow(ConfigError);
+    expect(() => readConfig({ ...base, MOBULA_MAX_DAILY_REQUESTS: "0" })).toThrow(ConfigError);
+  });
+});

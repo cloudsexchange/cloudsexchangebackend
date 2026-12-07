@@ -8,3 +8,4 @@ export * from "./social";
 export * from "./copy";
 export * from "./schemas";
 export * from "./solana";
+export * from "./mobula";

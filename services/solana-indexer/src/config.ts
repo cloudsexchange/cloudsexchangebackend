@@ -43,6 +43,14 @@ export interface WorkerConfig {
    * (e.g. "pumpfun,pumpfun-amm,launchpad"). Empty means subscribe to all.
    */
   subscribePrograms: string[];
+  /** Mobula secondary enrichment provider (background-only, global rate limit). */
+  mobula: {
+    enabled: boolean;
+    apiKey: string | null;
+    maxRps: number;
+    maxDailyRequests: number;
+    baseUrl: string;
+  };
 }
 
 export class ConfigError extends Error {
@@ -172,6 +180,8 @@ export function readConfig(env: Env = process.env): WorkerConfig {
     .split(",")
     .map((entry) => entry.trim().toLowerCase())
     .filter(Boolean);
+  const mobulaMaxRps = integer(env, "MOBULA_MAX_RPS", 1, 1, 10, problems);
+  const mobulaMaxDaily = integer(env, "MOBULA_MAX_DAILY_REQUESTS", 250, 1, 100_000, problems);
 
   if (problems.length > 0) {
     throw new ConfigError(`Invalid environment configuration: ${problems.join(" ")}`, [], problems);
@@ -199,5 +209,12 @@ export function readConfig(env: Env = process.env): WorkerConfig {
     txMaxAttempts,
     maxRps,
     subscribePrograms,
+    mobula: {
+      enabled: truthy(env.MOBULA_ENABLED),
+      apiKey: env.MOBULA_API_KEY?.trim() || null,
+      maxRps: mobulaMaxRps,
+      maxDailyRequests: mobulaMaxDaily,
+      baseUrl: text(env, "MOBULA_BASE_URL", "https://api.mobula.io"),
+    },
   };
 }

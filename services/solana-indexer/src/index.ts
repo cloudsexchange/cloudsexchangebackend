@@ -9,10 +9,13 @@ import {
   type DecodedSolanaEvent,
   type HeliusTransaction,
 } from "@clouds/core/solana";
+import { Redis } from "@upstash/redis";
+import { MOBULA_PRIORITY } from "@clouds/core";
 import { ConfigError, readConfig, type WorkerConfig } from "./config";
 import { createLogger } from "./logger";
 import { CandleStore } from "./candles";
 import { LatencyTracker } from "./latency";
+import { MobulaWorker, MOBULA_DEFAULTS } from "./mobula";
 import { fetchSolPriceUsd } from "./price";
 import { PumpPortalFeed } from "./pumpportal";
 import { RedisSink, type HealthSnapshot } from "./redis";
@@ -43,6 +46,27 @@ const version = process.env.npm_package_version ?? "0.1.0";
 const config = loadConfig();
 const sink = config.redis ? new RedisSink(config.redis.url, config.redis.token) : null;
 const candleStore = sink ? new CandleStore((key, value, ttl) => sink.setJson(key, value, ttl)) : null;
+const mobula = config.redis
+  ? new MobulaWorker(
+      new Redis({
+        url: config.redis.url,
+        token: config.redis.token,
+        automaticDeserialization: false,
+        retry: { retries: 1, backoff: () => 200 },
+      }),
+      {
+        enabled: config.mobula.enabled,
+        apiKey: config.mobula.apiKey,
+        maxRps: config.mobula.maxRps,
+        maxDailyRequests: config.mobula.maxDailyRequests,
+        baseUrl: config.mobula.baseUrl,
+        metaTtlSeconds: MOBULA_DEFAULTS.metaTtlSeconds,
+        maxAttempts: MOBULA_DEFAULTS.maxAttempts,
+        jobMaxAgeMs: MOBULA_DEFAULTS.jobMaxAgeMs,
+        tickMs: MOBULA_DEFAULTS.tickMs,
+      },
+    )
+  : null;
 const latency = new LatencyTracker();
 
 interface Counters {
@@ -86,6 +110,12 @@ const requestIdToProgram = new Map<number, string>();
 const subscriptionToProgram = new Map<number, string>();
 /** Launchpad traffic jumps the fetch queue — new-token discovery is the feed. */
 const PROGRAM_KIND_BY_ID = new Map(SOLANA_WATCH_PROGRAMS.map((program) => [program.id, program.kind]));
+
+/** Low-priority Mobula backfill for freshly discovered mints. Deduped + budgeted downstream. */
+function enqueueMobulaEnrichment(mint: string | null | undefined): void {
+  if (!mint || !mobula) return;
+  void mobula.enqueue("solana", mint, MOBULA_PRIORITY.discovery).catch(() => undefined);
+}
 
 /**
  * Programs actually subscribed over logsSubscribe. SOLANA_INDEXER_PROGRAMS
@@ -180,6 +210,7 @@ function snapshot(status: "running" | "stopped" = "running"): HealthSnapshot {
     counters: { ...counters },
     queue: txQueue ? { ...txQueue.stats() } : undefined,
     latency: latency.snapshot(),
+    mobula: mobula?.getStats(),
     lastEventAt,
     lastTradeAt,
     lastSignature,
@@ -437,7 +468,10 @@ async function handleTransaction(tx: HeliusTransaction, job: QueueJob): Promise<
       counters.discoveries += 1;
       // Launches found through the RPC decode path get the same metered
       // PumpPortal trade coverage as feed-discovered mints.
-      if (event.tokenMint) pumpPortal?.watchMint(event.tokenMint);
+      if (event.tokenMint) {
+        pumpPortal?.watchMint(event.tokenMint);
+        enqueueMobulaEnrichment(event.tokenMint);
+      }
     }
 
     const record = {
@@ -512,7 +546,10 @@ function publishPumpPortalEvent(event: DecodedSolanaEvent): void {
   counters.events += 1;
   const isSwap = event.category === "swap";
   if (isSwap) counters.trades += 1;
-  else counters.discoveries += 1;
+  else {
+    counters.discoveries += 1;
+    if (event.tokenMint) enqueueMobulaEnrichment(event.tokenMint);
+  }
   if ((isSwap ? counters.trades : counters.discoveries) <= 10 || counters.events % 100 === 0) {
     log("info", "PumpPortal event", {
       type: event.type,
@@ -725,6 +762,7 @@ function startTimers(): void {
       solPriceUsd,
       pumpportal: pumpPortalStatus,
       outbox: { events: outboxEvents.length, trades: outboxTrades.length },
+      mobula: mobula?.getStats() ?? "disabled",
     });
   }, 60_000));
 }
@@ -743,6 +781,7 @@ function shutdown(signal: string, exitCode = 0): void {
   if (reconnectTimer) clearTimeout(reconnectTimer);
   txQueue?.stop();
   pumpPortal?.stop();
+  mobula?.stop();
 
   try {
     ws?.close(1000, "shutdown");
@@ -823,6 +862,7 @@ async function main(): Promise<void> {
 
   startHealthServer();
   startTimers();
+  mobula?.start();
   void refreshSolPrice();
 
   if (config.pumpportalEnabled) {

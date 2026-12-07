@@ -1,4 +1,5 @@
 import { Redis } from "@upstash/redis";
+import type { MobulaStats } from "./mobula";
 
 export interface HealthSnapshot {
   ok: boolean;
@@ -19,6 +20,8 @@ export interface HealthSnapshot {
   counters: Record<string, number>;
   queue?: Record<string, number>;
   latency?: Record<string, number | null>;
+  /** Mobula enrichment worker stats (absent when disabled/unconfigured). */
+  mobula?: MobulaStats;
   lastEventAt: string | null;
   lastTradeAt: string | null;
   lastSignature: string | null;

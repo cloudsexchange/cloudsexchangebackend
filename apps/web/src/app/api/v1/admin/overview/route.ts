@@ -3,6 +3,7 @@ import { assertAdmin, requireSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 import { getPublicConfig } from "@/lib/env";
 import { ensureLiveFeed, liveStats, providerStatuses } from "@/lib/market/live";
+import { mobulaQueueHealth } from "@/lib/market/mobula";
 import { candleStats } from "@/lib/market/candle-stats";
 
 export const dynamic = "force-dynamic";
@@ -62,6 +63,7 @@ export const GET = withApi(async (_req, meta) => {
         providerList: providers,
         candleStats: candleStats(),
       },
+      mobula: await mobulaQueueHealth(),
       configuration: {
         authMode: config.auth.supabaseConfigured ? "supabase" : config.auth.localAuthAllowed ? "local" : "none",
         storeMode: store.mode,

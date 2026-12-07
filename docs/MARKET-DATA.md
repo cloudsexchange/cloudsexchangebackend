@@ -55,6 +55,47 @@ for price and new-pair events. Without the key the provider is reported as
 `GMGN_API_KEY` enables smart-money and wallet-profile views. Without it those
 screens show an explicit configuration message.
 
+### Mobula (secondary enrichment, Railway worker only)
+
+Mobula is a **background-only** metadata/security enrichment provider. It is
+never called from the frontend or the trading path, and `MOBULA_API_KEY` must
+only be set on the Railway `solana-indexer` service — never on Vercel.
+
+Pipeline:
+
+```
+producers (web enrich path + indexer discovery feed)
+  -> Redis ZSET queue (deduped per token, priority-scored)
+  -> solana-indexer MobulaWorker (sole API caller)
+  -> strict global 1 RPS via a Redis Lua slot (shared across all workers,
+     survives restarts; MOBULA_MAX_RPS / MOBULA_MAX_DAILY_REQUESTS budget)
+  -> mobula:meta:{chain}:{address} + mobula:statsmeta:{chain}:{address}
+  -> web reads them as last-resort fallbacks in enrichmeta and the token
+     detail route (description, socials, ATH/ATL, security flags)
+```
+
+Only `GET /api/2/token/details` is used — **1 credit per token**, and the
+response already embeds name/symbol/logo/description/socials/ATH-ATL plus a
+`security` object. The dedicated `/api/2/token/security` endpoint costs
+**10 credits** and is deliberately unused: RugCheck/GoPlus remain the
+authoritative security providers and Mobula's flags are surfaced as
+supplementary data only.
+
+Job priorities (higher first): user-viewed incomplete token (4) > missing
+name/symbol/logo in discovery enrichment (3) > stale refresh (2) > indexer
+discovery backfill (1). Jobs expire after 24h, retry with exponential backoff
++ jitter (max 4 attempts), honor HTTP 429 `Retry-After`, and are deduped by a
+`SET NX` seen-marker plus an in-flight lock so no token is fetched twice.
+
+Enriched records carry `provider: "mobula"` and `fetchedAt`; absent security
+fields mean "unknown", never "safe". All Mobula reads degrade silently — if
+the worker or Redis is down, the site behaves exactly as before.
+
+Ops: worker stats appear in the indexer `/health` snapshot, the 60s
+`indexer summary` log (`mobula` field), and the admin-only
+`/api/v1/admin/overview` response (`mobula` section: queue depth, daily
+requests, completed/missing/failed counters).
+
 ## Caching and coalescing
 
 `lib/cache.ts` provides:

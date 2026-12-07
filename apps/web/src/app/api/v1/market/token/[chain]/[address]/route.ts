@@ -2,6 +2,7 @@ import { withApiContext, json, ApiError, enforceRateLimit, clientIp } from "@/li
 import { isAddressForChain, getChain } from "@clouds/core";
 import { getTokenDetail } from "@/lib/market";
 import { liveTokenDetail, mergeLiveTokenMeta } from "@/lib/market/live";
+import { enqueueMobulaMeta, MOBULA_PRIORITY, readMobulaMeta } from "@/lib/market/mobula";
 import { getSecurityReport } from "@/lib/security";
 
 export const dynamic = "force-dynamic";
@@ -40,6 +41,36 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
   // have nothing, and that must not overwrite real feed data.
   const realName = detail.token.name && detail.token.name !== address ? detail.token.name : null;
   const realSymbol = detail.token.symbol && detail.token.symbol !== "?" ? detail.token.symbol : null;
+
+  // A user is looking at this token with incomplete metadata — bump its
+  // Mobula enrichment priority (background queue; never blocks this response).
+  if (!realName || !realSymbol || !detail.token.imageUrl) {
+    void enqueueMobulaMeta(chain, address, MOBULA_PRIORITY.userView).catch(() => undefined);
+  }
+
+  // Supplementary Mobula record (cached in Redis by the enrichment worker).
+  // Fills description/socials gaps only — provider data always wins, and the
+  // security sub-object is informational, never a "safe" verdict.
+  const mobula = await readMobulaMeta(chain, address).catch(() => null);
+  const mobulaSocials = mobula
+    ? [
+        mobula.website ? { type: "website", url: mobula.website } : null,
+        mobula.twitter ? { type: "twitter", url: mobula.twitter } : null,
+        mobula.telegram ? { type: "telegram", url: mobula.telegram } : null,
+        ...Object.entries(mobula.socials)
+          .filter(([k]) => !["website", "twitter", "telegram", "uri"].includes(k))
+          .map(([type, url]) => ({ type, url })),
+      ].filter((s): s is { type: string; url: string } => s != null)
+    : [];
+  const seenSocialUrls = new Set(detail.socials.map((s) => s.url));
+  const mergedSocials = [...detail.socials, ...mobulaSocials.filter((s) => !seenSocialUrls.has(s.url))];
+  const mergedWebsites =
+    detail.websites.length > 0
+      ? detail.websites
+      : mobula?.website
+        ? [{ url: mobula.website }]
+        : detail.websites;
+
   mergeLiveTokenMeta(chain, address, {
     name: realName ?? undefined,
     symbol: realSymbol ?? undefined,
@@ -57,6 +88,21 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
   return json(
     {
       ...detail,
+      description: detail.description ?? mobula?.description ?? null,
+      socials: mergedSocials,
+      websites: mergedWebsites,
+      ...(mobula
+        ? {
+            mobula: {
+              provider: "mobula",
+              fetchedAt: mobula.fetchedAt,
+              athUsd: mobula.athUsd,
+              atlUsd: mobula.atlUsd,
+              decimals: mobula.decimals,
+              security: mobula.security,
+            },
+          }
+        : {}),
       security,
       chain: {
         id: definition.id,

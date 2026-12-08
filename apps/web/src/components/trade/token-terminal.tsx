@@ -79,8 +79,9 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
     retry: 2,
     // Poll tightly on every timeframe — the forming candle and latest trades
     // keep moving without a page reload. SSE trade events trigger extra
-    // refetches between polls, so this is only the backstop.
-    refetchInterval: subMinute ? 1_500 : 4_000,
+    // refetches between polls, so this is only the backstop. Sub-minute
+    // candles need ~1s cadence to feel live.
+    refetchInterval: subMinute ? 1_000 : 4_000,
     refetchOnWindowFocus: true,
   });
   candlesRefetchRef.current = () => void candlesQuery.refetch();
@@ -400,8 +401,9 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
 
         <div className="flex items-end gap-5">
           <div>
-            <div className="text-[10px] uppercase tracking-wide text-ink-3">Price</div>
-            <div className="text-[22px] font-semibold leading-tight"><Price value={displayPrice} /></div>
+            <div className="text-[10px] uppercase tracking-wide text-ink-3">Market cap</div>
+            <div className="text-[22px] font-semibold leading-tight num">{compact(token.marketCapUsd ?? token.fdvUsd)}</div>
+            <div className="mt-0.5 text-[11px] text-ink-3"><Price value={displayPrice} /></div>
           </div>
           <div className="flex gap-3 pb-1 text-[11px]">
             <div><div className="text-ink-3">5m</div><Change value={primaryPool?.change.m5} /></div>

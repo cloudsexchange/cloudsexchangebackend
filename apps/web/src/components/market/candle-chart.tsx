@@ -2218,6 +2218,44 @@ export function CandleChart({
               ) : null}
             </div>
           ) : null}
+          {selectedId && (tool === "cursor" || tool === "move") && !lockDrawings ? (
+            <div className="absolute left-3 top-3 z-30 flex items-center gap-1 rounded-md border border-line bg-panel/95 p-1 shadow-lg backdrop-blur">
+              <button
+                className="focus-ring rounded px-2 py-1 text-[10px] font-medium text-down hover:bg-hover"
+                onClick={() => {
+                  commit(drawingsRef.current.filter((d) => d.id !== selectedId));
+                  setSelectedId(null);
+                }}
+              >
+                Delete
+              </button>
+              <button
+                className="focus-ring rounded px-2 py-1 text-[10px] font-medium text-ink-2 hover:bg-hover hover:text-ink"
+                onClick={() => {
+                  const src = drawingsRef.current.find((d) => d.id === selectedId);
+                  if (!src) return;
+                  const copy: Drawing = JSON.parse(JSON.stringify(src)) as Drawing;
+                  copy.id = uid();
+                  commit([...drawingsRef.current.filter((d) => d.id !== selectedId), copy]);
+                  setSelectedId(copy.id);
+                }}
+              >
+                Duplicate
+              </button>
+              <button
+                className="focus-ring rounded px-2 py-1 text-[10px] font-medium text-ink-2 hover:bg-hover hover:text-ink"
+                onClick={() => {
+                  const rest = drawingsRef.current.filter((d) => d.id !== selectedId);
+                  const src = drawingsRef.current.find((d) => d.id === selectedId);
+                  if (!src) return;
+                  commit([...rest, src]);
+                }}
+                title="Draw on top of other drawings"
+              >
+                Bring to front
+              </button>
+            </div>
+          ) : null}
         </div>
       </div>
     </div>

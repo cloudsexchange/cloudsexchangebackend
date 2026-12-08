@@ -58,6 +58,7 @@ import type { WalletBalances } from "@/lib/balances";
 import { toast } from "sonner";
 import { SearchDialog } from "./search-dialog";
 import { NotificationsMenu } from "./notifications-menu";
+import { MarketTicker } from "@/components/market/market-ticker";
 import { WithdrawModal } from "@/components/wallet/withdraw-modal";
 import {
   Popover,
@@ -746,6 +747,8 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
             </div>
           </header>
 
+          <MarketTicker />
+
           <main id="main" className="min-w-0 flex-1 px-3 pb-20 pt-3 sm:px-4 sm:pb-8 sm:pt-4">
             {children}
           </main>
@@ -772,6 +775,25 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
               </Link>
             </div>
             <div className="flex items-center gap-3">
+              {walletLabel && balanceQuery.data ? (
+                <span className="num hidden items-center gap-2 text-ink-2 md:flex" title={`${activeChainDefinition.name} wallet balances`}>
+                  {balanceQuery.data.native ? (
+                    <span>
+                      {balanceQuery.data.native.uiAmount.toLocaleString("en-US", { maximumFractionDigits: 4 })}{" "}
+                      {balanceQuery.data.native.symbol ?? activeChainDefinition.native.symbol}
+                      {balanceQuery.data.native.valueUsd != null ? ` · ${formatUsd(balanceQuery.data.native.valueUsd)}` : ""}
+                    </span>
+                  ) : null}
+                  {(["USDC", "USDT"] as const).map((sym) => {
+                    const token = balanceQuery.data!.tokens.find((t) => t.symbol?.toUpperCase() === sym && (t.valueUsd ?? 0) > 0);
+                    return token ? (
+                      <span key={sym}>
+                        {token.uiAmount.toLocaleString("en-US", { maximumFractionDigits: 2 })} {sym}
+                      </span>
+                    ) : null;
+                  })}
+                </span>
+              ) : null}
               <span className="inline-flex items-center gap-1.5 text-up">
                 <span className="h-1.5 w-1.5 rounded-full bg-up" />
                 Live

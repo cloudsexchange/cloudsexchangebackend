@@ -437,8 +437,8 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
 
   const wallet = useMemo<ConnectedWallet>(() => {
     if (!embeddedSelected) return base.wallet.provider === "embedded" ? EMPTY : base.wallet;
-    const evmAddress = evmWallet?.address ?? (authenticated ? linkedEvmAddress : null) ?? embeddedWallet?.evmAddress ?? null;
-    const solanaAddress = solanaWallet?.address ?? (authenticated ? linkedSolanaAddress : null) ?? embeddedWallet?.solanaAddress ?? null;
+    const solanaAddress = solanaWallet?.address ?? (authenticated ? linkedSolanaAddress : null) ?? embeddedWallet?.solanaAddress ?? base.wallet.solanaAddress ?? null;
+    const evmAddress = evmWallet?.address ?? (authenticated ? linkedEvmAddress : null) ?? embeddedWallet?.evmAddress ?? base.wallet.evmAddress ?? null;
     return {
       ...base.wallet,
       provider: "embedded",
@@ -447,6 +447,7 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
       solanaAddress,
     };
   }, [base.wallet, embeddedSelected, embeddedWallet, authenticated, evmWallet, linkedEvmAddress, linkedSolanaAddress, solanaWallet]);
+
 
   useEffect(() => {
     if (!embeddedSelected || !appUserId || !isSupabaseUser) return;
@@ -494,10 +495,15 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
       setEmbeddedSelected(true);
       if (appUserId && isSupabaseUser) writeEmbeddedWallet(appUserId, existing);
     }
-    const [createdEvm, createdSolana] = await Promise.all([
+    const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string) =>
+      Promise.race([
+        promise,
+        new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${label} timed out. Check your connection and try again.`)), ms)),
+      ]);
+    const [createdEvm, createdSolana] = await withTimeout(Promise.all([
       existingEvmAddress ? Promise.resolve(null) : createEvmWallet(),
       existingSolanaAddress ? Promise.resolve(null) : createSolanaWallet(),
-    ]);
+    ]), 20_000, "Embedded wallet creation");
     const next: ConnectedWallet = {
       ...existing,
       evmAddress: existingEvmAddress ?? createdEvm?.address ?? null,
@@ -542,12 +548,15 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
       return null;
     }
     try {
-      if (!authenticated) {
-        setEmbeddedConnecting(true);
-        return null;
-      }
-      if (!privyReady || !walletsResolved) {
-        setEmbeddedConnecting(true);
+      // Never leave the connecting spinner stuck: these early exits used to
+      // set embeddedConnecting=true and return, spinning forever.
+      if (!authenticated || !privyReady || !walletsResolved) {
+        setEmbeddedConnecting(false);
+        toast.message("Clouds wallet is still starting", {
+          description: authenticated
+            ? "Your wallet service is still initializing — try again in a few seconds."
+            : "Your Clouds account is still linking to the wallet service — try again in a few seconds.",
+        });
         return null;
       }
       if (embeddedSetupInFlight.current) return solanaWallet?.address ?? linkedSolanaAddress ?? embeddedWallet?.solanaAddress ?? null;

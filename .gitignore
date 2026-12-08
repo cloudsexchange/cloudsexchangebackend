@@ -6,3 +6,4 @@ apps/web/.next
 !.env.example
 Privy.txt
 apps/web/.data
+*.tsbuildinfo

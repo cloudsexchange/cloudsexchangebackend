@@ -773,6 +773,9 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
               <Link href="/smart-money" className={cn("hover:text-ink", pathname.startsWith("/smart-money") && "font-medium text-ink")}>
                 Smart Money
               </Link>
+              <Link href="/trackers" className={cn("hover:text-ink", pathname.startsWith("/trackers") && "font-medium text-ink")}>
+                Trackers
+              </Link>
             </div>
             <div className="flex items-center gap-3">
               {walletLabel && balanceQuery.data ? (

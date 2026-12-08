@@ -104,22 +104,32 @@ function ColumnRow({ token, now, sparkline }: { token: LiveToken; now: number; s
   );
 }
 
+const SORT_OPTIONS: { key: ColumnSort; label: string }[] = [
+  { key: "newest", label: "Newest" },
+  { key: "marketCap", label: "Mkt cap" },
+  { key: "volume", label: "Volume" },
+  { key: "liquidity", label: "Liquidity" },
+  { key: "txns", label: "Txns" },
+];
+
 function TrenchesColumn({
   title,
   hint,
   view,
   filter,
-  sort,
+  defaultSort,
   now,
 }: {
   title: string;
   hint: string;
   view: string;
   filter: (tokens: LiveToken[]) => LiveToken[];
-  sort: ColumnSort;
+  defaultSort: ColumnSort;
   now: number;
 }) {
   const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<ColumnSort>(defaultSort);
+  const [chainFilter, setChainFilter] = useState("all");
   const snapshot = useQuery({
     queryKey: ["trenches-column", view],
     queryFn: () => api<LiveSnapshot>(`/api/v1/market/live?view=${view}&limit=150`),
@@ -128,13 +138,20 @@ function TrenchesColumn({
   });
 
   const rows = useMemo(() => {
-    const list = filter(snapshot.data?.tokens ?? []);
     const q = query.trim().toLowerCase();
+    const base = filter(snapshot.data?.tokens ?? []).filter(
+      (t) => chainFilter === "all" || t.chain === chainFilter,
+    );
     const searched = q
-      ? list.filter((t) => t.symbol.toLowerCase().includes(q) || t.name.toLowerCase().includes(q) || t.tokenAddress.toLowerCase() === q)
-      : list;
+      ? base.filter((t) => t.symbol.toLowerCase().includes(q) || t.name.toLowerCase().includes(q) || t.tokenAddress.toLowerCase() === q)
+      : base;
     return [...searched].sort((a, b) => sortValue(b, sort) - sortValue(a, sort)).slice(0, 60);
-  }, [snapshot.data, filter, query, sort]);
+  }, [snapshot.data, filter, query, sort, chainFilter]);
+
+  const chains = useMemo(() => {
+    const set = new Set((snapshot.data?.tokens ?? []).map((t) => t.chain));
+    return [...set].sort();
+  }, [snapshot.data]);
 
   const sparklineMap = useTokenSparklines(rows);
 
@@ -151,6 +168,23 @@ function TrenchesColumn({
           className="focus-ring ml-auto h-6 w-24 rounded border border-line bg-elevated px-1.5 text-[10px] text-ink outline-none"
           aria-label={`Filter ${title}`}
         />
+        <select
+          value={sort}
+          onChange={(e) => setSort(e.target.value as ColumnSort)}
+          className="focus-ring h-6 rounded border border-line bg-elevated px-1 text-[10px] text-ink outline-none"
+          aria-label={`Sort ${title}`}
+        >
+          {SORT_OPTIONS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
+        </select>
+        <select
+          value={chainFilter}
+          onChange={(e) => setChainFilter(e.target.value)}
+          className="focus-ring h-6 rounded border border-line bg-elevated px-1 text-[10px] text-ink outline-none"
+          aria-label={`Chain filter for ${title}`}
+        >
+          <option value="all">All chains</option>
+          {chains.map((c) => <option key={c} value={c}>{getChain(c)?.shortName ?? c}</option>)}
+        </select>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {snapshot.isLoading ? (
@@ -206,7 +240,7 @@ export function TrenchesColumns() {
         hint="Freshly detected tokens, newest first"
         view="trenches"
         filter={newestFirst}
-        sort="newest"
+        defaultSort="newest"
         now={now}
       />
       <TrenchesColumn
@@ -214,7 +248,7 @@ export function TrenchesColumns() {
         hint="Launchpad tokens ranked by market cap — closest to migration first"
         view="trenches"
         filter={nearGraduation}
-        sort="marketCap"
+        defaultSort="marketCap"
         now={now}
       />
       <TrenchesColumn
@@ -222,7 +256,7 @@ export function TrenchesColumns() {
         hint="Recently created pairs across DEXes and chains"
         view="new-pairs"
         filter={identity}
-        sort="newest"
+        defaultSort="newest"
         now={now}
       />
     </div>

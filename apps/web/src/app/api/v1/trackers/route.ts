@@ -83,11 +83,12 @@ export const GET = withApi(async (req, meta) => {
           })
           .filter((s): s is NonNullable<typeof s> => s !== null)
           .slice(0, 4);
+        // Helius nativeTransfers amounts are already denominated in SOL.
         const solDelta = (tx.nativeTransfers ?? [])
           .filter((t) => t.fromUserAccount?.toLowerCase() === wallet.toLowerCase() || t.toUserAccount?.toLowerCase() === wallet.toLowerCase())
           .reduce((sum, t) => {
-            const lamports = (t.amount ?? 0) * (t.fromUserAccount?.toLowerCase() === wallet.toLowerCase() ? -1 : 1);
-            return sum + lamports;
+            const amount = t.amount ?? 0;
+            return sum + (t.fromUserAccount?.toLowerCase() === wallet.toLowerCase() ? -amount : amount);
           }, 0);
         return {
           signature: tx.signature,
@@ -96,7 +97,7 @@ export const GET = withApi(async (req, meta) => {
           description: tx.description ?? null,
           feeSol: tx.fee != null ? tx.fee / 1e9 : null,
           swaps,
-          solDelta: solDelta !== 0 ? solDelta / 1e9 : null,
+          solDelta: solDelta !== 0 ? solDelta : null,
         };
       }).filter((t): t is TrackedActivity => t !== null);
     },

@@ -137,7 +137,6 @@ export function SettingsView() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-[11px] text-ink-3">
           <Badge variant="outline" className="text-[10px]">{query.data.profile.role}</Badge>
-          <span>{query.data.profile.authMode === "supabase" ? "Supabase account" : "Local development account"}</span>
         </div>
         <Button size="sm" className="h-7 gap-1 text-[11px]" onClick={() => void save()} disabled={saving}>
           {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />} Save changes

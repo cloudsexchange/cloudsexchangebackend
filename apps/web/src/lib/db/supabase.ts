@@ -229,12 +229,14 @@ export class SupabaseStore implements CloudStore {
   }
 
   async createProfile(input: {
+    id?: string;
     username: string;
     displayName: string;
     email?: string | null;
     avatarUrl?: string | null;
     authMode: "supabase" | "local";
     role?: "user" | "admin" | "moderator";
+    settings?: Record<string, unknown>;
   }) {
     const { data: auth } = await this.db.auth.getUser();
     if (!auth.user) throw new Error("Sign in to create a profile.");
@@ -243,12 +245,13 @@ export class SupabaseStore implements CloudStore {
         .from("profiles")
         .upsert(
           {
-            id: auth.user.id,
+            id: input.id ?? auth.user.id,
             username: input.username.toLowerCase(),
             display_name: input.displayName,
             avatar_url: input.avatarUrl ?? null,
-            auth_mode: "supabase",
+            auth_mode: input.authMode,
             role: input.role ?? "user",
+            settings: input.settings ?? {},
             created_at: now(),
             updated_at: now(),
           },

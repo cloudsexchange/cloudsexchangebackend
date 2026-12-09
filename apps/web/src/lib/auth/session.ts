@@ -55,7 +55,7 @@ export function toSessionUser(profile: ProfileRecord): SessionUser {
   };
 }
 
-function usernameFromEmail(email: string | undefined): string {
+export function usernameFromEmail(email: string | undefined): string {
   const base = (email?.split("@")[0] ?? "trader")
     .toLowerCase()
     .replace(/[^a-z0-9_]/g, "")
@@ -68,32 +68,36 @@ function usernameFromEmail(email: string | undefined): string {
 export async function getSessionUser(): Promise<SessionUser | null> {
   if (isSupabaseConfigured()) {
     const supabase = await createSupabaseServerClient();
-    if (!supabase) return null;
-    const { data, error } = await supabase.auth.getUser();
-    if (error || !data.user) return null;
-    const store = await getStore();
-    let profile = await store.getProfileById(data.user.id);
-    if (!profile) {
-      // First authenticated request provisions a public profile.
-      const email = data.user.email ?? null;
-      let attempt = 0;
-      while (!profile && attempt < 4) {
-        const username = usernameFromEmail(email ?? undefined);
-        try {
-          profile = await store.createProfile({
-            username,
-            displayName: email?.split("@")[0] ?? username,
-            email,
-            avatarUrl: (data.user.user_metadata?.avatar_url as string | undefined) ?? null,
-            authMode: "supabase",
-            role: email && adminEmails().includes(email.toLowerCase()) ? "admin" : "user",
-          });
-        } catch {
-          attempt += 1;
+    if (supabase) {
+      const { data, error } = await supabase.auth.getUser();
+      // No Supabase session is not fatal: Privy-bridged and local accounts
+      // authenticate with the signed clouds_session cookie instead.
+      if (!error && data.user) {
+        const store = await getStore();
+        let profile = await store.getProfileById(data.user.id);
+        if (!profile) {
+          // First authenticated request provisions a public profile.
+          const email = data.user.email ?? null;
+          let attempt = 0;
+          while (!profile && attempt < 4) {
+            const username = usernameFromEmail(email ?? undefined);
+            try {
+              profile = await store.createProfile({
+                username,
+                displayName: email?.split("@")[0] ?? username,
+                email,
+                avatarUrl: (data.user.user_metadata?.avatar_url as string | undefined) ?? null,
+                authMode: "supabase",
+                role: email && adminEmails().includes(email.toLowerCase()) ? "admin" : "user",
+              });
+            } catch {
+              attempt += 1;
+            }
+          }
         }
+        return profile ? { ...toSessionUser(profile), email: data.user.email ?? null } : null;
       }
     }
-    return profile ? { ...toSessionUser(profile), email: data.user.email ?? null } : null;
   }
 
   const token = (await cookies()).get(SESSION_COOKIE)?.value;

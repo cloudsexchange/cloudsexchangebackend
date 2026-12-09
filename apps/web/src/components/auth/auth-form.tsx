@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Loader2, LockKeyhole } from "lucide-react";
 import { api, errorMessage } from "@/lib/client";
 import { useSession } from "@/components/session-provider";
+import { PrivyLoginButtons } from "@/components/auth/privy-login";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -15,7 +16,7 @@ import { cn } from "@/lib/utils";
 export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { refresh } = useSession();
+  const { refresh, privyAppId } = useSession();
   const next = searchParams.get("next") ?? "/";
   const referral = searchParams.get("ref") ?? "";
 
@@ -96,6 +97,14 @@ export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
         title={mode === "signin" ? "Sign in" : "Create account"}
         action={<LockKeyhole className="h-3.5 w-3.5 text-ink-3" />}
       >
+        {privyAppId ? (
+          <div className="mb-3 space-y-2">
+            <PrivyLoginButtons next={next} />
+            <div className="flex items-center gap-2 text-[10px] uppercase tracking-wide text-ink-3">
+              <span className="h-px flex-1 bg-line" /> or with email <span className="h-px flex-1 bg-line" />
+            </div>
+          </div>
+        ) : null}
         <form onSubmit={submit} className="space-y-3">
           <div className="grid gap-1.5">
             <Label htmlFor="email">Email</Label>
@@ -168,10 +177,6 @@ export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
             )}
           </p>
 
-          <p className="border-t border-line pt-2 text-[10px] leading-relaxed text-ink-3">
-            Authentication uses Supabase when configured. In local development without Supabase, a signed-cookie local
-            account is used and clearly labelled. It is not a production identity provider.
-          </p>
         </form>
       </Panel>
     </div>

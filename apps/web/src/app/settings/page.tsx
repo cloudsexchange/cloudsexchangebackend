@@ -8,11 +8,7 @@ export const dynamic = "force-dynamic";
 export default function SettingsPage() {
   return (
     <div className="mx-auto max-w-[1000px] space-y-4">
-      <PageHeader
-        eyebrow="Account"
-        title="Settings"
-        description="Profile, trading defaults, notifications, privacy, and integration readiness for this deployment."
-      />
+      <PageHeader eyebrow="Account" title="Settings" />
       <AuthGate><SettingsView /></AuthGate>
     </div>
   );

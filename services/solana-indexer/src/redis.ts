@@ -22,6 +22,8 @@ export interface HealthSnapshot {
   latency?: Record<string, number | null>;
   /** Mobula enrichment worker stats (absent when disabled/unconfigured). */
   mobula?: MobulaStats;
+  /** PumpPortal feed status string (connecting/open/closed/error[:detail]). */
+  pumpportal?: string;
   lastEventAt: string | null;
   lastTradeAt: string | null;
   lastSignature: string | null;

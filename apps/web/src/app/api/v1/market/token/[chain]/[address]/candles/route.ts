@@ -46,7 +46,9 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
   const requested = (req.nextUrl.searchParams.get("timeframe") ?? "1h") as Timeframe;
   const timeframe = VALID.has(requested) ? requested : "1h";
   const poolParam = req.nextUrl.searchParams.get("pool");
-  await enforceRateLimit(`market:candles:${clientIp(req)}`, 60, 60, meta);
+  // Charts poll every 1s on sub-minute timeframes — 60/min would 429 a single
+  // open chart. 300/min still bounds abuse without breaking live updates.
+  await enforceRateLimit(`market:candles:${clientIp(req)}`, 300, 60, meta);
 
   // Birdeye is the primary OHLCV source when configured — it serves real
   // second-level candles and is not subject to GeckoTerminal's rate limits.

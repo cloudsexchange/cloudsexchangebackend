@@ -211,6 +211,7 @@ function snapshot(status: "running" | "stopped" = "running"): HealthSnapshot {
     queue: txQueue ? { ...txQueue.stats() } : undefined,
     latency: latency.snapshot(),
     mobula: mobula?.getStats(),
+    pumpportal: pumpPortalStatus,
     lastEventAt,
     lastTradeAt,
     lastSignature,
@@ -750,7 +751,7 @@ function startTimers(): void {
   timers.push(setInterval(() => void refreshSolPrice(), config.solPriceRefreshMs));
   timers.push(setInterval(() => void flushOutbox(), config.publishBatchMs));
   timers.push(setInterval(() => void flushHealth(), config.heartbeatMs));
-  timers.push(setInterval(() => void candleStore?.flush().catch(() => undefined), 10_000));
+  timers.push(setInterval(() => void candleStore?.flush().catch(() => undefined), 3_000));
   timers.push(setInterval(() => {
     log("info", "indexer summary", {
       connected,

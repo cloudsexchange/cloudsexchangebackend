@@ -352,12 +352,15 @@ export interface CloudStore {
   getProfileByUsername(username: string): Promise<ProfileRecord | null>;
   getProfileByEmail(email: string): Promise<ProfileRecord | null>;
   createProfile(input: {
+    /** Optional fixed id (used by non-Supabase auth bridges like Privy). */
+    id?: string;
     username: string;
     displayName: string;
     email?: string | null;
     avatarUrl?: string | null;
     authMode: "supabase" | "local";
     role?: "user" | "admin" | "moderator";
+    settings?: Record<string, unknown>;
   }): Promise<ProfileRecord>;
   updateProfile(id: string, patch: Partial<ProfileRecord>): Promise<ProfileRecord>;
   listPublicProfiles(limit: number): Promise<ProfileRecord[]>;

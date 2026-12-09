@@ -133,12 +133,14 @@ export class LocalStore implements CloudStore {
   }
 
   async createProfile(input: {
+    id?: string;
     username: string;
     displayName: string;
     email?: string | null;
     avatarUrl?: string | null;
     authMode: "supabase" | "local";
     role?: "user" | "admin" | "moderator";
+    settings?: Record<string, unknown>;
   }): Promise<ProfileRecord> {
     return this.mutate((d) => {
       const username = input.username.toLowerCase();
@@ -146,7 +148,7 @@ export class LocalStore implements CloudStore {
         throw new Error("That username is already taken.");
       }
       const profile: ProfileRecord = {
-        id: randomUUID(),
+        id: input.id ?? randomUUID(),
         email: input.email ?? null,
         username,
         displayName: input.displayName,
@@ -157,7 +159,7 @@ export class LocalStore implements CloudStore {
         publicProfile: true,
         publicWallets: false,
         publicActivity: true,
-        settings: {},
+        settings: input.settings ?? {},
         notificationPreferences: {},
         createdAt: now(),
         updatedAt: now(),

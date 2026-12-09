@@ -352,15 +352,26 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
 /** Adds Privy's embedded wallets while keeping Supabase as the app identity. */
 export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
   const base = useWallet();
-  const { authenticated, ready: privyReady, user: privyUser } = usePrivy();
+  const { authenticated, ready: privyReady, user: privyUser, logout: privyLogout } = usePrivy();
   const { user: appUser, loading: appSessionLoading } = useSession();
   const appUserId = appUser?.id ?? null;
   const appUserAuthMode = appUser?.authMode ?? null;
   const isSupabaseUser = appUserAuthMode === "supabase";
+  // Privy-native sign-ins (Google/X/wallet) produce a local-mode Clouds
+  // session while Privy itself stays authenticated — they skip JWT sync.
+  const isPrivyUser = !isSupabaseUser && authenticated;
+  const embeddedEligible = Boolean(appUserId) && (isSupabaseUser || isPrivyUser);
+  const lastAppAuthMode = useRef<string | null>(null);
+  useEffect(() => {
+    if (!appSessionLoading) lastAppAuthMode.current = appUserAuthMode;
+  }, [appSessionLoading, appUserAuthMode]);
   useSubscribeToJwtAuthWithFlag({
-    isAuthenticated: Boolean(appUser),
+    // Only Supabase accounts sync through the custom-JWT bridge. Privy-native
+    // users are already authenticated inside Privy; feeding them isAuthenticated
+    // would sign them out of the very session their embedded wallet needs.
+    enabled: appUserId ? isSupabaseUser : lastAppAuthMode.current !== "local",
+    isAuthenticated: Boolean(appUser) && isSupabaseUser,
     isLoading: appSessionLoading,
-    enabled: true,
     getExternalJwt: async () => {
       if (!appUser || appUser.authMode !== "supabase") return undefined;
       try {
@@ -372,6 +383,15 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
       }
     },
   });
+  // Signing out of a Privy-native account must also end the Privy session,
+  // otherwise the next visit silently signs back in.
+  useEffect(() => {
+    if (appSessionLoading || appUserId) return;
+    if (lastAppAuthMode.current === "local" && authenticated) {
+      lastAppAuthMode.current = null;
+      void privyLogout();
+    }
+  }, [appSessionLoading, appUserId, authenticated, privyLogout]);
   const { wallets: evmWallets, ready: evmReady } = usePrivyEvmWallets();
   const { wallets: solanaWallets, ready: solanaReady } = usePrivySolanaWallets();
   const { sendTransaction: sendWithPrivy } = usePrivySendEvmTransaction();
@@ -420,7 +440,7 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (appSessionLoading) return;
-    if (!appUserId || !isSupabaseUser) {
+    if (!appUserId || !embeddedEligible) {
       setEmbeddedWallet(null);
       setEmbeddedSelected(false);
       return;
@@ -433,7 +453,7 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
     const cached = readEmbeddedWallet(appUserId);
     setEmbeddedWallet(cached);
     setEmbeddedSelected(Boolean(cached));
-  }, [appSessionLoading, appUserId, isSupabaseUser]);
+  }, [appSessionLoading, embeddedEligible]);
 
   const wallet = useMemo<ConnectedWallet>(() => {
     if (!embeddedSelected) return base.wallet.provider === "embedded" ? EMPTY : base.wallet;
@@ -450,13 +470,13 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
 
 
   useEffect(() => {
-    if (!embeddedSelected || !appUserId || !isSupabaseUser) return;
+    if (!embeddedSelected || !appUserId || !embeddedEligible) return;
     if (!wallet.solanaAddress && !wallet.evmAddress) return;
     writeEmbeddedWallet(appUserId, wallet);
-  }, [embeddedSelected, appUserId, isSupabaseUser, wallet]);
+  }, [embeddedSelected, embeddedEligible, wallet]);
 
   const linkEmbeddedWallets = useCallback(async () => {
-    if (!appUserId || !isSupabaseUser || !authenticated) return;
+    if (!appUserId || !authenticated || !(isSupabaseUser || isPrivyUser)) return;
     const evmAddress = evmWallet?.address ?? linkedEvmAddress;
     const solanaAddress = solanaWallet?.address ?? linkedSolanaAddress;
     const walletList = [
@@ -476,7 +496,7 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
         // Linking is retried on the next render; wallet use never depends on this metadata.
       }
     }
-  }, [appUserId, isSupabaseUser, authenticated, evmWallet?.address, solanaWallet?.address, linkedEvmAddress, linkedSolanaAddress]);
+  }, [appUserId, isSupabaseUser, isPrivyUser, authenticated, evmWallet?.address, solanaWallet?.address, linkedEvmAddress, linkedSolanaAddress]);
 
   useEffect(() => { void linkEmbeddedWallets(); }, [linkEmbeddedWallets]);
 
@@ -493,17 +513,30 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
     if (existing.evmAddress || existing.solanaAddress) {
       setEmbeddedWallet(existing);
       setEmbeddedSelected(true);
-      if (appUserId && isSupabaseUser) writeEmbeddedWallet(appUserId, existing);
+      if (embeddedEligible && appUserId) writeEmbeddedWallet(appUserId, existing);
     }
     const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string) =>
       Promise.race([
         promise,
         new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${label} timed out. Check your connection and try again.`)), ms)),
       ]);
-    const [createdEvm, createdSolana] = await withTimeout(Promise.all([
+    // allSettled: a failure on one chain must not discard the other — a
+    // Solana-only result still gives the user a receive address.
+    const [evmResult, solanaResult] = await withTimeout(Promise.allSettled([
       existingEvmAddress ? Promise.resolve(null) : createEvmWallet(),
       existingSolanaAddress ? Promise.resolve(null) : createSolanaWallet(),
     ]), 20_000, "Embedded wallet creation");
+    const createdEvm = evmResult.status === "fulfilled" ? evmResult.value : null;
+    const createdSolana = solanaResult.status === "fulfilled" ? solanaResult.value : null;
+    if (!existingEvmAddress && evmResult.status === "rejected") {
+      console.warn("Embedded EVM wallet creation failed", evmResult.reason);
+    }
+    if (!existingSolanaAddress && solanaResult.status === "rejected") {
+      console.warn("Embedded Solana wallet creation failed", solanaResult.reason);
+    }
+    if (!existingEvmAddress && !existingSolanaAddress && !createdEvm && !createdSolana) {
+      throw new Error("Embedded wallet creation failed on both chains. Try again.");
+    }
     const next: ConnectedWallet = {
       ...existing,
       evmAddress: existingEvmAddress ?? createdEvm?.address ?? null,
@@ -513,13 +546,13 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
     setEmbeddedWallet(next);
     setEmbeddedSelected(true);
     setEmbeddedConnecting(false);
-    if (appUserId && isSupabaseUser) writeEmbeddedWallet(appUserId, next);
+    if (embeddedEligible && appUserId) writeEmbeddedWallet(appUserId, next);
     return next.solanaAddress;
-  }, [appUserId, isSupabaseUser, evmWallet, solanaWallet, linkedEvmAddress, linkedSolanaAddress, createEvmWallet, createSolanaWallet, base.wallet]);
+  }, [appUserId, embeddedEligible, evmWallet, solanaWallet, linkedEvmAddress, linkedSolanaAddress, createEvmWallet, createSolanaWallet, base.wallet]);
 
   useEffect(() => {
     if (appSessionLoading) return;
-    if (!appUserId || !isSupabaseUser) {
+    if (!embeddedEligible) {
       embeddedSetupForUser.current = null;
       setEmbeddedConnecting(false);
       return;
@@ -540,10 +573,10 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
         });
       })
       .finally(() => { embeddedSetupInFlight.current = false; });
-  }, [appSessionLoading, appUserId, isSupabaseUser, authenticated, privyReady, privyUser, walletsResolved, evmReady, solanaReady, linkedEvmAddress, linkedSolanaAddress, embeddedWallet?.evmAddress, embeddedWallet?.solanaAddress, activateEmbeddedWallet]);
+  }, [appSessionLoading, embeddedEligible, authenticated, privyReady, privyUser, walletsResolved, evmReady, solanaReady, linkedEvmAddress, linkedSolanaAddress, embeddedWallet?.evmAddress, embeddedWallet?.solanaAddress, activateEmbeddedWallet]);
 
   const connectEmbedded = useCallback(async () => {
-    if (!appUserId || !isSupabaseUser) {
+    if (!appUserId || !(isSupabaseUser || isPrivyUser)) {
       toast.error("Sign in to Clouds first", { description: "Your embedded wallets are linked to your Clouds account." });
       return null;
     }
@@ -572,7 +605,7 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
     } finally {
       embeddedSetupInFlight.current = false;
     }
-  }, [appUserId, isSupabaseUser, privyReady, walletsResolved, authenticated, activateEmbeddedWallet, solanaWallet?.address, linkedSolanaAddress, embeddedWallet?.solanaAddress]);
+  }, [appUserId, isSupabaseUser, isPrivyUser, privyReady, walletsResolved, authenticated, activateEmbeddedWallet, solanaWallet?.address, linkedSolanaAddress, embeddedWallet?.solanaAddress]);
 
   const connectSolana = useCallback(async () => { setEmbeddedConnecting(false); setEmbeddedSelected(false); return base.connectSolana(); }, [base.connectSolana]);
   const connectEvm = useCallback(async () => { setEmbeddedConnecting(false); setEmbeddedSelected(false); return base.connectEvm(); }, [base.connectEvm]);

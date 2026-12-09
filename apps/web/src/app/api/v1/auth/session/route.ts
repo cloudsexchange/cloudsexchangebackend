@@ -11,6 +11,7 @@ export const GET = withApi(async (_req, meta) => {
     {
       user,
       mode: config.auth.supabaseConfigured ? "supabase" : config.auth.localAuthAllowed ? "local" : "disabled",
+      privyAppId: config.wallets.privyAppId,
     },
     meta,
   );

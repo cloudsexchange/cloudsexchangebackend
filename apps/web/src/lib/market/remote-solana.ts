@@ -40,6 +40,7 @@ export interface WorkerHealth {
   lastTokenMint?: string | null;
   redis?: string;
   mode?: string;
+  pumpportal?: string;
   tradesKey?: string | null;
   eventsKey?: string | null;
   heartbeatAt?: string;

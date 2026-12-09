@@ -64,7 +64,7 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
     // prints for this mint (fresh launches before providers catch up).
     const seconds = timeframeSeconds(timeframe);
     const liveCandles = seconds != null
-      ? await tradeCandles(chain, address, null, seconds, `${timeframe}:live:${address}`)
+      ? await tradeCandles(chain, address, null, seconds)
       : [];
     noteCandles(timeframe, liveCandles.length);
     return json(
@@ -135,7 +135,7 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
     // indexer has buffered for this mint, even without a resolved pool.
     const seconds = timeframeSeconds(timeframe);
     const liveCandles = seconds != null
-      ? await tradeCandles(chain, address, null, seconds, `${timeframe}:live:${address}`)
+      ? await tradeCandles(chain, address, null, seconds)
       : [];
     noteCandles(timeframe, liveCandles.length);
     return json(
@@ -175,7 +175,7 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
   if (candles.length === 0) {
     const seconds = timeframeSeconds(timeframe);
     if (seconds != null) {
-      candles = await tradeCandles(chain, address, pool, seconds, `${timeframe}:${pool}`);
+      candles = await tradeCandles(chain, address, pool, seconds);
       if (candles.length > 0) source = "Trade aggregation (recent swaps only)";
     }
   }

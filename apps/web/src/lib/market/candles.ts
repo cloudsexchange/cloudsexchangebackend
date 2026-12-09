@@ -88,8 +88,12 @@ export async function tradeCandles(
   intervalSeconds: number,
   cacheKey?: string,
 ): Promise<Candle[]> {
+  // Provider trades are interval-agnostic — cache them once per token/pool,
+  // not once per timeframe, or every timeframe switch refetches the same
+  // upstream trade lists.
+  const tradesKey = `candles:trades:${cacheKey ?? `${chain}:${tokenAddress}:${poolAddress ?? "none"}`}`;
   const provider = await cached(
-    `candles:trades:${cacheKey ?? `${chain}:${tokenAddress}:${poolAddress ?? "none"}`}:${intervalSeconds}`,
+    tradesKey,
     8,
     async () => {
       const [birdeye, gecko] = await Promise.all([

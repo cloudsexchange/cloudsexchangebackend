@@ -235,7 +235,7 @@ async function refreshSolPrice(): Promise<void> {
     }
   } catch (error) {
     log("warn", "SOL price refresh failed", {
-      message: error instanceof Error ? error.message : String(error),
+      error: error instanceof Error ? error.message : String(error),
       impact: "WSOL-quoted swaps are skipped until a price is available",
     });
   }
@@ -263,7 +263,7 @@ function connect(): void {
     socket = new WebSocket(config.heliusWsUrl, { handshakeTimeout: 15_000 });
   } catch (error) {
     log("error", "could not construct Helius WebSocket", {
-      message: error instanceof Error ? error.message : String(error),
+      error: error instanceof Error ? error.message : String(error),
     });
     scheduleReconnect("constructor failed");
     return;
@@ -300,7 +300,7 @@ function connect(): void {
       } catch (error) {
         log("error", "failed to send logsSubscribe", {
           program: program.label,
-          message: error instanceof Error ? error.message : String(error),
+          error: error instanceof Error ? error.message : String(error),
         });
       }
     }
@@ -314,7 +314,7 @@ function connect(): void {
     lastPongAt = Date.now();
   });
   socket.on("error", (error) => {
-    log("error", "Helius WebSocket error", { message: error.message });
+    log("error", "Helius WebSocket error", { error: error.message });
   });
   socket.on("unexpected-response", (request, response) => {
     log("error", "Helius rejected the WebSocket upgrade", {
@@ -445,7 +445,7 @@ async function handleTransaction(tx: HeliusTransaction, job: QueueJob): Promise<
     counters.decodeErrors += 1;
     log("warn", "failed to decode transaction", {
       signature: job.signature,
-      message: error instanceof Error ? error.message : String(error),
+      error: error instanceof Error ? error.message : String(error),
     });
     return;
   }
@@ -700,7 +700,7 @@ async function flushOutbox(): Promise<void> {
     outboxTrades.unshift(...trades.slice(0, config.maxListLength));
     log("error", "failed to publish events to Redis", {
       count: events.length,
-      message: error instanceof Error ? error.message : String(error),
+      error: error instanceof Error ? error.message : String(error),
     });
   }
 }
@@ -711,7 +711,7 @@ async function flushHealth(status: "running" | "stopped" = "running"): Promise<v
     await sink.writeHealth(config.healthKey, snapshot(status), 45);
   } catch (error) {
     log("warn", "failed to write worker health heartbeat", {
-      message: error instanceof Error ? error.message : String(error),
+      error: error instanceof Error ? error.message : String(error),
     });
   }
 }
@@ -732,7 +732,7 @@ function startHealthServer(): void {
 
   healthServer.on("error", (error) => {
     log("error", "health server failed", {
-      message: error.message,
+      error: error.message,
       port: config.port,
       hint: "Railway injects PORT. Make sure only one process binds it.",
     });
@@ -804,12 +804,12 @@ function shutdown(signal: string, exitCode = 0): void {
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("uncaughtException", (error) => {
-  log("error", "uncaught exception", { message: error.message, stack: error.stack });
+  log("error", "uncaught exception", { error: error.message, stack: error.stack });
   shutdown("uncaughtException", 1);
 });
 process.on("unhandledRejection", (reason) => {
   log("error", "unhandled rejection", {
-    message: reason instanceof Error ? reason.message : String(reason),
+    error: reason instanceof Error ? reason.message : String(reason),
   });
 });
 

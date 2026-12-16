@@ -2,23 +2,15 @@ import Image from "next/image";
 import Link from "next/link";
 import {
   ArrowRight,
-  CandlestickChart,
-  Copy,
-  Eye,
   Gift,
-  LineChart,
-  MessageCircle,
-  Radar,
-  ShieldCheck,
-  Star,
   Trophy,
-  Users,
-  Wallet,
 } from "lucide-react";
 import { CHAINS } from "@clouds/core";
+import { ChainIcon } from "@/components/common/chain-icon";
 import { LandingNav } from "./landing-nav";
-import { MarketTableMock, TerminalPreview } from "./terminal-mock";
+import { MarketTableMock, TerminalPreview, ChartMock, TradeTicketMock, TradesFeedMock, ROWS } from "./terminal-mock";
 import { ChainMarquee } from "./chain-marquee";
+import { HeroBackdrop } from "./hero-backdrop";
 import { WaitlistForm } from "./waitlist-form";
 import { LandingFaq } from "./faq";
 import { Reveal } from "./reveal";
@@ -26,94 +18,67 @@ import { Reveal } from "./reveal";
 /**
  * Public pre-launch landing page. Rendered at "/" (and "/home") for
  * logged-out visitors while waitlist mode is on; authenticated users are
- * redirected to /pulse. All visuals are static recreations of the real
- * terminal — no fabricated live statistics.
+ * redirected to /pulse. Hero photography is NASA public-domain imagery;
+ * product visuals are static recreations of the real terminal — no
+ * fabricated live statistics.
  */
 
 const LIVE_CHAINS = CHAINS.filter((c) => c.status !== "coming_soon");
 const ROADMAP_CHAINS = CHAINS.filter((c) => c.status === "coming_soon");
 const EVM_CHAIN_COUNT = LIVE_CHAINS.filter((c) => c.id !== "solana").length;
 
-const VALUE_ROWS = [
+const FEATURE_ROWS = [
   {
     n: "01",
-    title: "Discover new tokens",
+    eyebrow: "Discover",
+    title: "Find the next move before it trends.",
     body: "New launches, migrating pools, and trending tokens surface the moment they appear — across Solana and every EVM chain we index. Filter by chain, liquidity, and age without leaving the feed.",
-    points: ["Live launch detection", "Multi-chain discovery", "Trending and trenches feeds"],
+    points: ["Live launch detection", "Trenches and new-pairs boards", "Multi-chain discovery"],
+    visual: "table" as const,
   },
   {
     n: "02",
-    title: "Trade from one ticket",
-    body: "One ticket for market, limit, stop-loss, take-profit and DCA orders on every supported chain. Connect an external wallet or use the non-custodial embedded wallet — keys stay yours either way.",
-    points: ["Limit, TP/SL and DCA orders", "Embedded + external wallets", "One account across every chain"],
+    eyebrow: "Trade",
+    title: "One ticket. Every order type.",
+    body: "Market, limit, stop-loss, take-profit and DCA orders on every supported chain. Connect an external wallet or use the non-custodial embedded wallet — one account, every ecosystem.",
+    points: ["Limit, TP/SL and DCA orders", "Embedded + external wallets", "Jupiter and 0x routing"],
+    visual: "ticket" as const,
   },
   {
     n: "03",
-    title: "Analyze every market",
-    body: "TradingView-grade charts with drawing tools, holder and security checks, smart-money callouts, and a live transaction tape — the context a decision needs, next to the buy button.",
+    eyebrow: "Analyze",
+    title: "See what the market sees.",
+    body: "Candles down to one-second intervals with drawing tools, holder and security checks, and smart-money context — the full picture next to the buy button, not in a second tab.",
     points: ["Advanced charting + drawings", "Token security checks", "Smart-money tracking"],
+    visual: "chart" as const,
+  },
+  {
+    n: "04",
+    eyebrow: "Track",
+    title: "Never miss the wallets that matter.",
+    body: "Follow wallets and accounts you trust, catch community callouts, and keep a synced watchlist across devices. Every move they make lands in your feed — on whichever chain it happens.",
+    points: ["Wallet and social trackers", "Community callouts", "Watchlist and portfolio"],
+    visual: "feed" as const,
   },
 ];
 
-const FEATURES = [
-  {
-    icon: Radar,
-    title: "Real-time market feeds",
-    body: "A dedicated indexer streams swaps and new pools over persistent connections. Prices, volume and transaction counts update as events land — not on a poll.",
-  },
-  {
-    icon: CandlestickChart,
-    title: "Advanced charting",
-    body: "OHLCV candles down to one-second intervals with trend lines, Fibonacci, brushes, and position tools — the same engine professional terminals use.",
-  },
-  {
-    icon: Eye,
-    title: "Smart-money tracking",
-    body: "Follow wallets with proven records. See what tracked traders are buying, selling, and calling — with full position context.",
-  },
-  {
-    icon: Copy,
-    title: "Copy trading",
-    body: "Mirror the moves of tracked wallets automatically. Set allocation rules and let the terminal execute in your wallet.",
-  },
-  {
-    icon: ShieldCheck,
-    title: "Token security",
-    body: "Honeypot checks, holder concentration, liquidity locks, and mint/freeze authority flags surface before you size in.",
-  },
-  {
-    icon: Wallet,
-    title: "Non-custodial wallets",
-    body: "Embedded Solana and EVM wallets provisioned per account, or bring your own via WalletConnect. You always control the keys.",
-  },
-  {
-    icon: LineChart,
-    title: "Limit and DCA orders",
-    body: "Limit buys and sells, stop-loss and take-profit triggers, plus DCA schedules — resting orders execute against live liquidity without watching the screen.",
-  },
-  {
-    icon: Star,
-    title: "Watchlist and portfolio",
-    body: "Track tokens across chains, monitor P&L, and review every fill in one portfolio view.",
-  },
-  {
-    icon: Users,
-    title: "Wallet and social trackers",
-    body: "Follow the wallets and accounts you trust. Every buy, sell, and callout they make lands in your feed — on whichever chain it happens.",
-  },
-  {
-    icon: MessageCircle,
-    title: "Community callouts",
-    body: "Traders flag tokens with context and conviction. Callouts carry the tracker's record, so you can weigh the source before you ape.",
-  },
-];
-
-const SHOWCASE_POINTS = [
-  "Trenches, trending, and new-pairs boards",
-  "Live buy/sell tape on every token",
-  "One-second candles where liquidity supports them",
-  "Watchlists synced across devices",
-];
+function FeatureVisual({ kind }: { kind: (typeof FEATURE_ROWS)[number]["visual"] }) {
+  switch (kind) {
+    case "table":
+      return <MarketTableMock rows={ROWS.slice(0, 5)} />;
+    case "ticket":
+      return <TradeTicketMock />;
+    case "chart":
+      return (
+        <div className="grid gap-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+          <ChartMock />
+          <SecurityFlagsMock />
+        </div>
+      );
+    case "feed":
+      return <TradesFeedMock />;
+  }
+}
 
 const REWARD_CARDS = [
   {
@@ -170,178 +135,125 @@ export function LandingPage() {
       <LandingNav />
       <main id="main">
 
-      {/* Hero — left-aligned editorial, one screen */}
+      {/* Hero — immersive space photography, centered editorial type */}
       <section className="relative overflow-hidden">
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-[560px] bg-[radial-gradient(55%_45%_at_30%_0%,rgba(29,111,242,0.12),transparent_70%)]" />
-        <div
-          className="pointer-events-none absolute inset-0 opacity-[0.5]"
-          style={{
-            backgroundImage:
-              "linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px)",
-            backgroundSize: "72px 72px",
-            maskImage: "radial-gradient(70% 60% at 30% 0%, black 30%, transparent 75%)",
-            WebkitMaskImage: "radial-gradient(70% 60% at 30% 0%, black 30%, transparent 75%)",
-          }}
-        />
-        <div className="relative mx-auto flex min-h-[calc(100svh-4rem)] max-w-7xl flex-col justify-center px-4 pb-16 pt-16 sm:px-8 lg:pb-20 lg:pt-20">
-          <div className="max-w-3xl">
-            <Reveal blur>
-              <h1 className="text-balance text-[42px] font-semibold leading-[1.04] tracking-[-0.03em] sm:text-[60px] lg:text-[68px]">
-                Trade the market.
-                <br />
-                <span className="text-ink-2">Not the interface.</span>
-              </h1>
-            </Reveal>
-            <Reveal delay={120} blur>
-              <p className="mt-6 max-w-xl text-pretty text-[16px] leading-relaxed text-ink-2 sm:text-[17px]">
-                Discover emerging tokens, track smart money, and execute across Solana
-                and {EVM_CHAIN_COUNT} EVM chains from one unified trading terminal.
-              </p>
-            </Reveal>
-            <Reveal delay={240}>
-              <div className="mt-9 flex flex-col items-start gap-3 sm:flex-row sm:items-center">
-                <a
-                  href="#waitlist"
-                  className="inline-flex h-12 items-center gap-2 rounded-lg bg-brand px-7 text-[14px] font-semibold text-white transition-colors hover:bg-brand-bright"
-                >
-                  Join the waitlist <ArrowRight className="h-4 w-4" />
-                </a>
-                <a
-                  href="#terminal"
-                  className="inline-flex h-12 items-center rounded-lg border border-line-strong px-7 text-[14px] font-medium text-ink-2 transition-colors hover:border-ink-3 hover:text-ink"
-                >
-                  Explore the platform
-                </a>
-              </div>
-            </Reveal>
-            <Reveal delay={340}>
-              <p className="mt-8 text-[12.5px] text-ink-2">
-                Solana + {EVM_CHAIN_COUNT} EVM chains · Non-custodial · Live market data
-              </p>
-            </Reveal>
-          </div>
+        <HeroBackdrop />
+        <div className="relative mx-auto flex min-h-[calc(100svh-4rem)] max-w-5xl flex-col items-center justify-center px-4 pb-20 pt-16 text-center sm:px-8">
+          <Reveal>
+            <p className="flex items-center justify-center gap-2.5 text-[12px] font-medium uppercase tracking-[0.24em] text-ink-2">
+              <span className="h-1.5 w-1.5 rounded-full bg-brand-bright" />
+              Early access · Coming soon
+            </p>
+          </Reveal>
+          <Reveal delay={100} blur>
+            <h1 className="mt-7 text-balance text-[46px] font-semibold leading-[1.02] tracking-[-0.03em] sm:text-[68px] lg:text-[80px]">
+              Trade beyond
+              <br />
+              <span className="bg-gradient-to-r from-ink via-ink to-ink-2 bg-clip-text text-transparent">
+                the ordinary.
+              </span>
+            </h1>
+          </Reveal>
+          <Reveal delay={200} blur>
+            <p className="mx-auto mt-7 max-w-xl text-pretty text-[16px] leading-relaxed text-ink-2 sm:text-[17px]">
+              Discover emerging tokens, track smart money, and trade across Solana
+              and {EVM_CHAIN_COUNT} EVM chains from one unified terminal.
+            </p>
+          </Reveal>
+          <Reveal delay={300}>
+            <div className="mt-10 flex flex-col items-center justify-center gap-3 sm:flex-row">
+              <a
+                href="#waitlist"
+                className="inline-flex h-12 items-center gap-2 rounded-lg bg-brand px-7 text-[14px] font-semibold text-white transition-colors hover:bg-brand-bright"
+              >
+                Join the waitlist <ArrowRight className="h-4 w-4" />
+              </a>
+              <a
+                href="#terminal"
+                className="inline-flex h-12 items-center rounded-lg border border-white/15 bg-white/[0.04] px-7 text-[14px] font-medium text-ink backdrop-blur-sm transition-colors hover:border-white/25 hover:text-ink"
+              >
+                Explore the platform
+              </a>
+            </div>
+          </Reveal>
         </div>
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-bg to-transparent" />
       </section>
 
       <ChainMarquee />
 
-      {/* Product preview — the terminal itself */}
-      <section className="pt-14">
-        <div className="mx-auto max-w-7xl px-4 pb-24 sm:px-8 sm:pb-32">
-          <Reveal blur>
-            <TerminalPreview />
-          </Reveal>
-          <p className="mt-4 text-center text-[11.5px] text-ink-2">
-            Interface preview — figures shown are illustrative, not live market data.
-          </p>
-        </div>
-      </section>
-
-      {/* Value proposition */}
-      <section className="border-t border-line">
-        <div className="mx-auto max-w-7xl px-4 py-24 sm:px-8 sm:py-32">
-          <div className="max-w-2xl">
+      {/* Terminal showcase */}
+      <section id="terminal" className="relative border-t border-line bg-surface/50">
+        <div className="mx-auto max-w-7xl scroll-mt-16 px-4 py-24 sm:px-8 sm:py-32">
+          <div className="mx-auto max-w-2xl text-center">
             <Reveal>
-              <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-brand-bright">The terminal</p>
-              <h2 className="mt-4 text-balance text-[32px] font-semibold tracking-[-0.02em] sm:text-[42px]">
-                Everything you need to find your next trade.
+              <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-brand-bright">Terminal</p>
+              <h2 className="mt-4 text-balance text-[32px] font-semibold tracking-[-0.02em] sm:text-[44px]">
+                Everything moves. Stay ahead.
               </h2>
+              <p className="mx-auto mt-5 max-w-lg text-[15px] leading-relaxed text-ink-2">
+                A unified trading environment built to help you discover
+                opportunities, understand the market, and execute with confidence.
+              </p>
             </Reveal>
           </div>
-          <div className="mt-16 divide-y divide-line border-y border-line">
-            {VALUE_ROWS.map((row, i) => (
-              <Reveal key={row.n} delay={i * 90}>
-              <div className="grid gap-5 py-10 sm:grid-cols-[72px_minmax(0,1fr)_minmax(0,1.1fr)] sm:gap-10">
-                <span className="font-mono text-[13px] text-brand-bright">{row.n}</span>
-                <h3 className="text-[20px] font-semibold tracking-tight sm:text-[22px]">{row.title}</h3>
-                <div>
-                  <p className="text-[14.5px] leading-relaxed text-ink-2">{row.body}</p>
-                  <ul className="mt-4 space-y-2">
-                    {row.points.map((point) => (
-                      <li key={point} className="flex items-center gap-2.5 text-[13px] text-ink-2">
-                        <span className="h-1 w-1 rounded-full bg-brand-bright" />
-                        {point}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              </div>
-              </Reveal>
-            ))}
+          <div className="relative mx-auto mt-16 max-w-6xl">
+            <Reveal blur>
+              <TerminalPreview />
+            </Reveal>
+            <Reveal delay={220} className="absolute -bottom-8 right-2 hidden w-72 lg:block xl:right-10">
+              <TradesFeedMock />
+            </Reveal>
           </div>
-          <div className="mt-12">
-            <Reveal><MarketTableMock /></Reveal>
-          </div>
+          <div className="h-10" />
+          <Reveal>
+            <p className="mt-2 text-center text-[11.5px] text-ink-2">
+              Interface preview — figures shown are illustrative, not live market data.
+            </p>
+          </Reveal>
         </div>
       </section>
 
-      {/* Terminal showcase */}
-      <section id="terminal" className="border-t border-line bg-surface/50">
-        <div className="mx-auto max-w-7xl scroll-mt-16 px-4 py-24 sm:px-8 sm:py-32">
-          <div className="grid grid-cols-[minmax(0,1fr)] gap-12 lg:grid-cols-[minmax(0,5fr)_minmax(0,4fr)] lg:items-start">
-            <div className="min-w-0 lg:sticky lg:top-28">
-              <Reveal>
-              <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-brand-bright">Terminal</p>
-              <h2 className="mt-4 text-balance text-[32px] font-semibold tracking-[-0.02em] sm:text-[42px]">
-                Built for the speed of the market.
-              </h2>
-              <p className="mt-5 max-w-md text-[15px] leading-relaxed text-ink-2">
-                Every panel is wired to live data: pool discovery, the swap tape,
-                candles, and your execution — arranged so the decision and the
-                trade happen in the same glance.
-              </p>
-              <ul className="mt-8 space-y-3">
-                {SHOWCASE_POINTS.map((point) => (
-                  <li key={point} className="flex items-center gap-3 text-[14px] text-ink-2">
-                    <span className="h-1.5 w-1.5 rounded-full bg-up" />
-                    {point}
-                  </li>
-                ))}
-              </ul>
-              </Reveal>
-            </div>
-            <div className="min-w-0">
-              <Reveal delay={120}>
-                <TerminalPreview variant="showcase" />
-              </Reveal>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Features */}
+      {/* Features — editorial asymmetric rows */}
       <section id="features" className="border-t border-line">
         <div className="mx-auto max-w-7xl scroll-mt-16 px-4 py-24 sm:px-8 sm:py-32">
-          <div className="grid grid-cols-[minmax(0,1fr)] gap-12 lg:grid-cols-[minmax(0,5fr)_minmax(0,4fr)] lg:items-start">
-            <div className="min-w-0">
-              <Reveal>
-              <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-brand-bright">Features</p>
-              <h2 className="mt-4 text-balance text-[32px] font-semibold tracking-[-0.02em] sm:text-[42px]">
-                A terminal, not a wrapper.
-              </h2>
-              <p className="mt-5 max-w-md text-[15px] leading-relaxed text-ink-2">
-                Every capability below is live in the product today — no roadmap
-                placeholders, no vaporware tiles.
-              </p>
-              <div className="mt-10 lg:hidden"><SecurityFlagsMock /></div>
-              </Reveal>
-            </div>
-            <div className="hidden min-w-0 lg:block lg:sticky lg:top-28">
-              <Reveal delay={120}>
-                <SecurityFlagsMock />
-              </Reveal>
-            </div>
-          </div>
-          <div className="mt-14 grid gap-px overflow-hidden rounded-xl border border-line bg-line sm:grid-cols-2">
-            {FEATURES.map((feature, i) => (
-              <Reveal key={feature.title} delay={(i % 2) * 80 + Math.floor(i / 2) * 40} className="bg-panel">
-              <div className="h-full bg-panel p-7 transition-colors hover:bg-elevated">
-                <feature.icon className="h-5 w-5 text-brand-bright" />
-                <h3 className="mt-4 text-[15px] font-semibold">{feature.title}</h3>
-                <p className="mt-2 text-[13.5px] leading-relaxed text-ink-2">{feature.body}</p>
-              </div>
-              </Reveal>
-            ))}
+          <Reveal>
+            <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-brand-bright">Features</p>
+            <h2 className="mt-4 max-w-2xl text-balance text-[32px] font-semibold tracking-[-0.02em] sm:text-[44px]">
+              One terminal. Every stage of the trade.
+            </h2>
+          </Reveal>
+
+          <div className="mt-20 space-y-24 sm:space-y-32">
+            {FEATURE_ROWS.map((row, i) => {
+              const flip = i % 2 === 1;
+              return (
+                <div
+                  key={row.n}
+                  className={`grid items-center gap-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-16 ${flip ? "lg:[&>*:first-child]:order-2" : ""}`}
+                >
+                  <Reveal className="min-w-0">
+                    <p className="font-mono text-[13px] text-brand-bright">{row.n}</p>
+                    <p className="mt-4 text-[12px] font-semibold uppercase tracking-[0.16em] text-ink-2">{row.eyebrow}</p>
+                    <h3 className="mt-3 text-balance text-[26px] font-semibold tracking-[-0.02em] sm:text-[34px]">
+                      {row.title}
+                    </h3>
+                    <p className="mt-4 max-w-md text-[15px] leading-relaxed text-ink-2">{row.body}</p>
+                    <ul className="mt-6 space-y-2.5">
+                      {row.points.map((point) => (
+                        <li key={point} className="flex items-center gap-3 text-[13.5px] text-ink-2">
+                          <span className="h-1 w-1 rounded-full bg-brand-bright" />
+                          {point}
+                        </li>
+                      ))}
+                    </ul>
+                  </Reveal>
+                  <Reveal delay={120} className="min-w-0">
+                    <FeatureVisual kind={row.visual} />
+                  </Reveal>
+                </div>
+              );
+            })}
           </div>
         </div>
       </section>
@@ -364,16 +276,15 @@ export function LandingPage() {
             </div>
             <div className="min-w-0">
               <Reveal delay={120}>
-              <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-brand-bright">Live now</p>
-              <div className="mt-5 flex flex-wrap gap-2.5">
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                 {LIVE_CHAINS.map((chain) => (
-                  <span
+                  <div
                     key={chain.id}
-                    className="inline-flex items-center gap-2.5 rounded-lg border border-line bg-panel px-4 py-2.5 text-[13px] font-medium text-ink"
+                    className="flex items-center gap-2.5 rounded-lg border border-line bg-panel px-3.5 py-3"
                   >
-                    <span className="h-2 w-2 rounded-full" style={{ background: chain.accent }} />
-                    {chain.name}
-                  </span>
+                    <ChainIcon chain={chain.id} size={18} />
+                    <span className="text-[13px] font-medium text-ink">{chain.name}</span>
+                  </div>
                 ))}
               </div>
               {ROADMAP_CHAINS.length > 0 ? (
@@ -423,11 +334,11 @@ export function LandingPage() {
             <div className="min-w-0">
               <Reveal>
               <h2 className="text-balance text-[32px] font-semibold tracking-[-0.02em] sm:text-[44px]">
-                Get early access to Clouds.exchange.
+                Be there from the beginning.
               </h2>
               <p className="mt-5 max-w-md text-[15px] leading-relaxed text-ink-2">
-                Be among the first to experience a new way to discover and trade
-                across crypto markets. Spots are limited while we onboard
+                Get early access to Clouds.exchange and experience a different way
+                to navigate crypto markets. Spots are limited while we onboard
                 early users.
               </p>
               </Reveal>

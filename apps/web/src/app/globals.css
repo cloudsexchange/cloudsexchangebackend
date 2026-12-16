@@ -346,6 +346,24 @@ body {
   }
 }
 
+/* Hero backdrop slow drift. */
+@keyframes kenburns {
+  from {
+    transform: scale(1.02);
+  }
+  to {
+    transform: scale(1.09);
+  }
+}
+.hero-kenburns {
+  animation: kenburns 32s ease-in-out infinite alternate;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero-kenburns {
+    animation: none;
+  }
+}
+
 /* Landing nav entrance. */
 @keyframes nav-in {
   from {

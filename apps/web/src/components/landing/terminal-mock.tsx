@@ -6,7 +6,7 @@ import { CHAINS } from "@clouds/core";
  * rows — it is a UI study, not a data feed, and says so in the section copy.
  */
 
-const ROWS = [
+export const ROWS = [
   { sym: "NOVA", name: "Nova", chain: "solana", price: "0.00421", chg: "+18.4%", mcap: "4.2M", vol: "1.1M", liq: "212K", txns: "8,412", up: true, spark: "0,14 8,12 16,13 24,9 32,10 40,6 48,7 56,3 64,4" },
   { sym: "APEX", name: "Apex", chain: "solana", price: "0.1820", chg: "+42.1%", mcap: "18.6M", vol: "4.8M", liq: "640K", txns: "21,930", up: true, spark: "0,16 8,14 16,15 24,10 32,11 40,7 48,8 56,4 64,5" },
   { sym: "ORBT", name: "Orbit", chain: "base", price: "0.0312", chg: "-3.8%", mcap: "2.9M", vol: "640K", liq: "148K", txns: "5,204", up: false, spark: "0,4 8,6 16,5 24,9 32,8 40,12 48,11 56,15 64,14" },

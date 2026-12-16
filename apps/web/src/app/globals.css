@@ -70,10 +70,10 @@ body {
   --panel: #0e1014;
   --elevated: #14171d;
   --hover: #191d25;
-  --line: #1e222b;
-  --line-strong: #2c323f;
+  --line: #262c38;
+  --line-strong: #3a4354;
   --ink: #ffffff;
-  --ink-2: #a8b0bd;
+  --ink-2: #b8c0cd;
   --ink-3: #6b7280;
   --brand: #1d6ff2;
   --brand-bright: #3b82f6;
@@ -381,5 +381,165 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .landing-nav-in {
     animation: none;
+  }
+}
+
+/* ---- Landing page: 3D shine buttons, hover bounce, header orb ---- */
+
+/* Glossy 3D primary button with a moving shine sweep. */
+.btn-3d {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background: linear-gradient(180deg, var(--brand-bright) 0%, var(--brand) 52%, #1250c4 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -2px 5px rgba(0, 0, 0, 0.38),
+    0 8px 20px -8px rgba(29, 111, 242, 0.65),
+    0 2px 6px rgba(0, 0, 0, 0.45);
+  transition:
+    transform 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    filter 0.18s;
+}
+.btn-3d::after {
+  content: "";
+  position: absolute;
+  inset: -20% -60%;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(105deg, transparent 42%, rgba(255, 255, 255, 0.5) 50%, transparent 58%);
+  transform: translateX(-130%);
+  transition: transform 0.8s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.btn-3d:hover {
+  transform: translateY(-2px);
+  filter: brightness(1.1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    inset 0 -2px 5px rgba(0, 0, 0, 0.38),
+    0 14px 30px -8px rgba(29, 111, 242, 0.75),
+    0 3px 8px rgba(0, 0, 0, 0.5);
+}
+.btn-3d:hover::after {
+  transform: translateX(130%);
+}
+.btn-3d:active {
+  transform: translateY(0) scale(0.985);
+}
+.btn-3d:disabled {
+  transform: none;
+  filter: none;
+  opacity: 0.6;
+}
+
+/* Subtler 3D treatment for secondary/ghost buttons. */
+.btn-3d-ghost {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    inset 0 -1px 3px rgba(0, 0, 0, 0.35),
+    0 4px 12px -6px rgba(0, 0, 0, 0.6);
+  transition:
+    transform 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.18s,
+    background-color 0.18s,
+    box-shadow 0.18s;
+}
+.btn-3d-ghost:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 255, 255, 0.28);
+  background-color: rgba(255, 255, 255, 0.07);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 -1px 3px rgba(0, 0, 0, 0.35),
+    0 10px 22px -8px rgba(0, 0, 0, 0.7);
+}
+.btn-3d-ghost:active {
+  transform: translateY(0) scale(0.985);
+}
+
+/* Little overshoot "pop" for icons inside hovered cards/tiles. */
+@keyframes icon-pop {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.18) rotate(-4deg);
+  }
+  70% {
+    transform: scale(0.96) rotate(2deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+.icon-pop {
+  transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.group:hover .icon-pop,
+a:hover > .icon-pop,
+button:hover > .icon-pop {
+  animation: icon-pop 0.55s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* Glowing header orb — slow breathing halo around the user's mark. */
+@keyframes orb-breathe {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px rgba(140, 170, 255, 0.22),
+      0 0 14px 2px rgba(96, 140, 255, 0.28),
+      0 0 34px 6px rgba(60, 100, 220, 0.14);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgba(140, 170, 255, 0.34),
+      0 0 20px 4px rgba(96, 140, 255, 0.4),
+      0 0 48px 10px rgba(60, 100, 220, 0.22);
+  }
+}
+.header-orb {
+  animation: orb-breathe 5s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .header-orb {
+    animation: none;
+    box-shadow:
+      0 0 0 1px rgba(140, 170, 255, 0.25),
+      0 0 16px 3px rgba(96, 140, 255, 0.32);
+  }
+  .btn-3d,
+  .btn-3d-ghost,
+  .icon-pop {
+    transition: none;
+  }
+  .btn-3d:hover::after {
+    transform: translateX(-130%);
+  }
+}
+
+/* Product-preview hover: lifts the mock and brightens its panel borders. */
+.visual-hover {
+  transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.visual-hover:hover {
+  transform: translateY(-6px);
+}
+.visual-hover .rounded-xl {
+  transition:
+    border-color 0.35s ease,
+    box-shadow 0.35s ease;
+}
+.visual-hover:hover .rounded-xl {
+  border-color: var(--line-strong);
+  box-shadow: 0 24px 48px -20px rgba(0, 0, 0, 0.75);
+}
+@media (prefers-reduced-motion: reduce) {
+  .visual-hover,
+  .visual-hover .rounded-xl {
+    transition: none;
+  }
+  .visual-hover:hover {
+    transform: none;
   }
 }

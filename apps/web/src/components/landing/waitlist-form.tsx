@@ -78,7 +78,7 @@ export function WaitlistForm() {
         <button
           type="submit"
           disabled={state === "loading"}
-          className="inline-flex h-12 items-center justify-center rounded-lg bg-brand px-5 text-[14px] font-semibold text-white transition-colors hover:bg-brand-bright focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-60 sm:w-auto sm:min-w-40"
+          className="btn-3d inline-flex h-12 items-center justify-center rounded-lg px-5 text-[14px] font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bright disabled:opacity-60 sm:w-auto sm:min-w-40"
         >
           {state === "loading" ? "Joining…" : "Join the waitlist"}
         </button>

@@ -36,6 +36,18 @@ export function LandingNav() {
             Clouds<span className="text-ink-2">.exchange</span>
           </span>
         </Link>
+        <div
+          className="header-orb ml-1.5 h-8 w-8 shrink-0 overflow-hidden rounded-full"
+          aria-hidden="true"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element -- tiny decorative orb, next/image adds nothing at 32px */}
+          <img
+            src="/header-mark.jpg"
+            alt=""
+            className="h-full w-full object-cover"
+            style={{ objectPosition: "center 35%" }}
+          />
+        </div>
 
         <div className="hidden items-center gap-8 md:flex">
           {LINKS.map((link) => (
@@ -58,7 +70,7 @@ export function LandingNav() {
           </Link>
           <a
             href="#waitlist"
-            className="rounded-lg bg-brand px-4 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-brand-bright focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bright"
+            className="btn-3d rounded-lg px-4 py-2 text-[13px] font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bright"
           >
             Join waitlist
           </a>
@@ -98,7 +110,7 @@ export function LandingNav() {
             <a
               href="#waitlist"
               onClick={() => setOpen(false)}
-              className="mt-1 rounded-lg bg-brand px-3.5 py-3 text-center text-[14px] font-semibold text-white"
+              className="btn-3d mt-1 rounded-lg px-3.5 py-3 text-center text-[14px] font-semibold text-white"
             >
               Join waitlist
             </a>

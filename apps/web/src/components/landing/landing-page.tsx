@@ -2,8 +2,12 @@ import Image from "next/image";
 import Link from "next/link";
 import {
   ArrowRight,
-  Gift,
-  Trophy,
+  ChartCandlestick,
+  HandCoins,
+  Medal,
+  Orbit,
+  Radar,
+  ScanSearch,
 } from "lucide-react";
 import { CHAINS } from "@clouds/core";
 import { ChainIcon } from "@/components/common/chain-icon";
@@ -30,6 +34,7 @@ const EVM_CHAIN_COUNT = LIVE_CHAINS.filter((c) => c.id !== "solana").length;
 const FEATURE_ROWS = [
   {
     n: "01",
+    icon: Orbit,
     eyebrow: "Discover",
     title: "Find the next move before it trends.",
     body: "New launches, migrating pools, and trending tokens surface the moment they appear — across Solana and every EVM chain we index. Filter by chain, liquidity, and age without leaving the feed.",
@@ -38,6 +43,7 @@ const FEATURE_ROWS = [
   },
   {
     n: "02",
+    icon: ChartCandlestick,
     eyebrow: "Trade",
     title: "One ticket. Every order type.",
     body: "Market, limit, stop-loss, take-profit and DCA orders on every supported chain. Connect an external wallet or use the non-custodial embedded wallet — one account, every ecosystem.",
@@ -46,6 +52,7 @@ const FEATURE_ROWS = [
   },
   {
     n: "03",
+    icon: ScanSearch,
     eyebrow: "Analyze",
     title: "See what the market sees.",
     body: "Candles down to one-second intervals with drawing tools, holder and security checks, and smart-money context — the full picture next to the buy button, not in a second tab.",
@@ -54,6 +61,7 @@ const FEATURE_ROWS = [
   },
   {
     n: "04",
+    icon: Radar,
     eyebrow: "Track",
     title: "Never miss the wallets that matter.",
     body: "Follow wallets and accounts you trust, catch community callouts, and keep a synced watchlist across devices. Every move they make lands in your feed — on whichever chain it happens.",
@@ -82,12 +90,12 @@ function FeatureVisual({ kind }: { kind: (typeof FEATURE_ROWS)[number]["visual"]
 
 const REWARD_CARDS = [
   {
-    icon: Gift,
+    icon: HandCoins,
     title: "Referral rewards",
     body: "Share your link and earn a share of platform fees from every trader you bring in. Rewards accrue automatically and are computed from recorded fees — visible in your dashboard.",
   },
   {
-    icon: Trophy,
+    icon: Medal,
     title: "Trader leaderboard",
     body: "A public leaderboard ranks traders by results. Your record is verifiable on-chain activity, not self-reported claims.",
   },
@@ -164,13 +172,13 @@ export function LandingPage() {
             <div className="mt-10 flex flex-col items-center justify-center gap-3 sm:flex-row">
               <a
                 href="#waitlist"
-                className="inline-flex h-12 items-center gap-2 rounded-lg bg-brand px-7 text-[14px] font-semibold text-white transition-colors hover:bg-brand-bright"
+                className="btn-3d inline-flex h-12 items-center gap-2 rounded-lg px-7 text-[14px] font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bright"
               >
                 Join the waitlist <ArrowRight className="h-4 w-4" />
               </a>
               <a
                 href="#terminal"
-                className="inline-flex h-12 items-center rounded-lg border border-white/15 bg-white/[0.04] px-7 text-[14px] font-medium text-ink backdrop-blur-sm transition-colors hover:border-white/25 hover:text-ink"
+                className="btn-3d-ghost inline-flex h-12 items-center rounded-lg border border-white/15 bg-white/[0.04] px-7 text-[14px] font-medium text-ink backdrop-blur-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bright"
               >
                 Explore the platform
               </a>
@@ -198,10 +206,10 @@ export function LandingPage() {
             </Reveal>
           </div>
           <div className="relative mx-auto mt-16 max-w-6xl">
-            <Reveal blur>
+            <Reveal blur className="visual-hover">
               <TerminalPreview />
             </Reveal>
-            <Reveal delay={220} className="absolute -bottom-8 right-2 hidden w-72 lg:block xl:right-10">
+            <Reveal delay={220} className="absolute -bottom-8 right-2 hidden w-72 transition-transform duration-300 hover:-translate-y-1.5 hover:rotate-1 lg:block xl:right-10">
               <TradesFeedMock />
             </Reveal>
           </div>
@@ -232,10 +240,17 @@ export function LandingPage() {
                   key={row.n}
                   className={`grid items-center gap-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-16 ${flip ? "lg:[&>*:first-child]:order-2" : ""}`}
                 >
-                  <Reveal className="min-w-0">
-                    <p className="font-mono text-[13px] text-brand-bright">{row.n}</p>
-                    <p className="mt-4 text-[12px] font-semibold uppercase tracking-[0.16em] text-ink-2">{row.eyebrow}</p>
-                    <h3 className="mt-3 text-balance text-[26px] font-semibold tracking-[-0.02em] sm:text-[34px]">
+                  <Reveal className="group min-w-0">
+                    <div className="flex items-center gap-4">
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-line-strong bg-elevated text-brand-bright transition-colors duration-300 group-hover:border-brand/60 group-hover:bg-brand-dim">
+                        <row.icon className="icon-pop h-5 w-5" />
+                      </span>
+                      <div>
+                        <p className="font-mono text-[13px] text-brand-bright">{row.n}</p>
+                        <p className="mt-1 text-[12px] font-semibold uppercase tracking-[0.16em] text-ink-2">{row.eyebrow}</p>
+                      </div>
+                    </div>
+                    <h3 className="mt-5 text-balance text-[26px] font-semibold tracking-[-0.02em] sm:text-[34px]">
                       {row.title}
                     </h3>
                     <p className="mt-4 max-w-md text-[15px] leading-relaxed text-ink-2">{row.body}</p>
@@ -248,7 +263,7 @@ export function LandingPage() {
                       ))}
                     </ul>
                   </Reveal>
-                  <Reveal delay={120} className="min-w-0">
+                  <Reveal delay={120} className="visual-hover min-w-0">
                     <FeatureVisual kind={row.visual} />
                   </Reveal>
                 </div>
@@ -280,7 +295,7 @@ export function LandingPage() {
                 {LIVE_CHAINS.map((chain) => (
                   <div
                     key={chain.id}
-                    className="flex items-center gap-2.5 rounded-lg border border-line bg-panel px-3.5 py-3"
+                    className="flex items-center gap-2.5 rounded-lg border border-line bg-panel px-3.5 py-3 transition-all duration-300 hover:-translate-y-0.5 hover:border-line-strong hover:bg-elevated"
                   >
                     <ChainIcon chain={chain.id} size={18} />
                     <span className="text-[13px] font-medium text-ink">{chain.name}</span>
@@ -315,9 +330,9 @@ export function LandingPage() {
           </div>
           <div className="mt-12 grid gap-px overflow-hidden rounded-xl border border-line bg-line sm:grid-cols-2">
             {REWARD_CARDS.map((card, i) => (
-              <Reveal key={card.title} delay={i * 100} className="bg-panel">
-                <div className="h-full bg-panel p-8">
-                  <card.icon className="h-5 w-5 text-brand-bright" />
+              <Reveal key={card.title} delay={i * 100} className="group bg-panel">
+                <div className="h-full bg-panel p-8 transition-colors duration-300 group-hover:bg-elevated">
+                  <card.icon className="icon-pop h-5 w-5 text-brand-bright" />
                   <h3 className="mt-4 text-[17px] font-semibold">{card.title}</h3>
                   <p className="mt-2.5 text-[13.5px] leading-relaxed text-ink-2">{card.body}</p>
                 </div>
@@ -367,7 +382,7 @@ export function LandingPage() {
             <div className="mt-12 text-center">
               <a
                 href="#waitlist"
-                className="inline-flex h-12 items-center gap-2 rounded-lg bg-brand px-7 text-[14px] font-semibold text-white transition-colors hover:bg-brand-bright"
+                className="btn-3d inline-flex h-12 items-center gap-2 rounded-lg px-7 text-[14px] font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bright"
               >
                 Join the waitlist <ArrowRight className="h-4 w-4" />
               </a>

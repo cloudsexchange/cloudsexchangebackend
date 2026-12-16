@@ -49,7 +49,7 @@ export function WaitlistForm() {
     <form onSubmit={onSubmit} className="w-full max-w-md space-y-2.5">
       <div className="flex flex-col gap-2 sm:flex-row">
         <div className="flex-1">
-          <label htmlFor="waitlist-email" className="mb-1 block text-[11px] font-medium text-ink-2">Email address</label>
+          <label htmlFor="waitlist-email" className="mb-1.5 block text-[12px] font-medium text-ink-2">Email address</label>
           <input
             id="waitlist-email"
             type="email"
@@ -58,11 +58,11 @@ export function WaitlistForm() {
             placeholder="you@example.com"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            className="h-11 w-full rounded-md border border-line-strong bg-elevated px-3.5 text-[13px] text-ink placeholder:text-ink-2 focus:border-brand focus:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            className="h-12 w-full rounded-lg border border-line-strong bg-elevated px-3.5 text-[14px] text-ink placeholder:text-ink-2 focus:border-brand focus:outline-none focus-visible:ring-2 focus-visible:ring-brand"
           />
         </div>
         <div className="w-full sm:w-44">
-          <label htmlFor="waitlist-twitter" className="mb-1 block text-[11px] font-medium text-ink-2">X username <span className="text-ink-2">(optional)</span></label>
+          <label htmlFor="waitlist-twitter" className="mb-1.5 block text-[12px] font-medium text-ink-2">X username <span className="text-ink-2">(optional)</span></label>
           <input
             id="waitlist-twitter"
             type="text"
@@ -70,7 +70,7 @@ export function WaitlistForm() {
             placeholder="@username"
             value={twitter}
             onChange={(e) => setTwitter(e.target.value)}
-            className="h-11 w-full rounded-md border border-line bg-elevated px-3.5 text-[13px] text-ink placeholder:text-ink-2 focus:border-brand focus:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            className="h-12 w-full rounded-lg border border-line bg-elevated px-3.5 text-[14px] text-ink placeholder:text-ink-2 focus:border-brand focus:outline-none focus-visible:ring-2 focus-visible:ring-brand"
           />
         </div>
       </div>
@@ -78,11 +78,11 @@ export function WaitlistForm() {
         <button
           type="submit"
           disabled={state === "loading"}
-          className="inline-flex h-11 items-center justify-center rounded-md bg-brand px-5 text-[13px] font-semibold text-white transition-colors hover:bg-brand-bright focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-60 sm:w-auto sm:min-w-40"
+          className="inline-flex h-12 items-center justify-center rounded-lg bg-brand px-5 text-[14px] font-semibold text-white transition-colors hover:bg-brand-bright focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-60 sm:w-auto sm:min-w-40"
         >
           {state === "loading" ? "Joining…" : "Join the waitlist"}
         </button>
-        <p role="status" aria-live="polite" className="text-[12px] text-ink-2">
+        <p role="status" aria-live="polite" className="text-[13px] text-ink-2">
           {state === "loading" ? "Saving your spot…" : error ? <span className="text-down">{error}</span> : ""}
         </p>
       </div>

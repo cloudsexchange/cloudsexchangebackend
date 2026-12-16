@@ -37,7 +37,7 @@ const FAQS = [
 export function LandingFaq() {
   const [open, setOpen] = useState<number | null>(0);
   return (
-    <div className="divide-y divide-line rounded-lg border border-line bg-panel">
+    <div className="divide-y divide-line rounded-xl border border-line bg-panel">
       {FAQS.map((faq, i) => {
         const isOpen = open === i;
         return (
@@ -46,7 +46,7 @@ export function LandingFaq() {
               type="button"
               onClick={() => setOpen(isOpen ? null : i)}
               aria-expanded={isOpen}
-              className="flex w-full items-center justify-between gap-4 px-4 py-3.5 text-left text-[13px] font-medium text-ink transition-colors hover:text-ink-2"
+              className="flex w-full items-center justify-between gap-4 px-4 py-4 text-left text-[14px] font-medium text-ink transition-colors hover:text-ink-2"
             >
               {faq.q}
               <ChevronDown
@@ -54,7 +54,7 @@ export function LandingFaq() {
               />
             </button>
             {isOpen ? (
-              <p className="px-4 pb-4 text-[12.5px] leading-relaxed text-ink-2">{faq.a}</p>
+              <p className="px-4 pb-4 text-[13.5px] leading-relaxed text-ink-2">{faq.a}</p>
             ) : null}
           </div>
         );

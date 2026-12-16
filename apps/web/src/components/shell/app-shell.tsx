@@ -132,7 +132,7 @@ const WALLET_CHAINS = CHAINS.filter(
 );
 
 /** Routes that render without the terminal chrome (public pre-launch pages). */
-const BARE_PATHS = new Set(["/", "/terms", "/privacy"]);
+const BARE_PATHS = new Set(["/", "/home", "/terms", "/privacy"]);
 
 function isActive(pathname: string, href: string) {
   if (href === "/") return pathname === "/";

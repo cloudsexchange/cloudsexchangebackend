@@ -21,7 +21,7 @@ const CHAIN_ACCENT: Record<string, string> = Object.fromEntries(
 
 function Spark({ points, up }: { points: string; up: boolean }) {
   return (
-    <svg viewBox="0 0 64 20" className="h-5 w-16 shrink-0" aria-hidden="true">
+    <svg viewBox="0 0 64 20" className="h-6 w-20 shrink-0" aria-hidden="true">
       <polyline
         points={points}
         fill="none"
@@ -37,7 +37,7 @@ function Spark({ points, up }: { points: string; up: boolean }) {
 function ChainChip({ id }: { id: string }) {
   const chain = CHAINS.find((c) => c.id === id);
   return (
-    <span className="inline-flex items-center gap-1 text-[10px] text-ink-2">
+    <span className="inline-flex items-center gap-1 text-[11px] text-ink-2">
       <span className="h-1.5 w-1.5 rounded-full" style={{ background: CHAIN_ACCENT[id] ?? "var(--ink-3)" }} />
       {chain?.shortName ?? id}
     </span>
@@ -47,8 +47,8 @@ function ChainChip({ id }: { id: string }) {
 /** Compact market table — the Trenches/Pulse view. */
 export function MarketTableMock({ rows = ROWS }: { rows?: typeof ROWS }) {
   return (
-    <div className="overflow-x-auto rounded-lg border border-line bg-panel">
-      <div className="flex min-w-[560px] items-center gap-3 border-b border-line px-3 py-2 text-[10px] font-medium uppercase tracking-wider text-ink-2">
+    <div className="overflow-x-auto rounded-xl border border-line bg-panel">
+      <div className="flex min-w-[560px] items-center gap-3 border-b border-line px-3.5 py-2.5 text-[11px] font-medium uppercase tracking-wider text-ink-2">
         <span className="w-28">Token</span>
         <span className="w-16 text-right">Price</span>
         <span className="hidden w-16 text-right sm:block">Mcap</span>
@@ -60,7 +60,7 @@ export function MarketTableMock({ rows = ROWS }: { rows?: typeof ROWS }) {
       {rows.map((row) => (
         <div
           key={row.sym}
-          className="flex min-w-[560px] items-center gap-3 border-b border-line/60 px-3 py-2 text-[11px] last:border-0 hover:bg-hover/60"
+          className="flex min-w-[560px] items-center gap-3 border-b border-line/60 px-3 py-2.5 text-[12px] last:border-0 hover:bg-hover/60"
         >
           <span className="flex w-28 items-center gap-2">
             <span className="flex h-6 w-6 items-center justify-center rounded-md bg-elevated text-[9px] font-semibold text-ink-2">
@@ -77,7 +77,7 @@ export function MarketTableMock({ rows = ROWS }: { rows?: typeof ROWS }) {
           <span className="hidden w-14 text-right font-mono text-ink-2 lg:block">${row.liq}</span>
           <span className="hidden flex-1 justify-end font-mono text-ink-2 lg:flex">{row.txns}</span>
           <span className="ml-auto flex items-center justify-end gap-1.5">
-            <span className={row.up ? "text-[10px] font-medium text-up" : "text-[10px] font-medium text-down"}>
+            <span className={row.up ? "text-[11px] font-medium text-up" : "text-[11px] font-medium text-down"}>
               {row.chg}
             </span>
             <Spark points={row.spark} up={row.up} />
@@ -102,16 +102,16 @@ export function ChartMock() {
     return { x, up, h, l, o: base + (up ? 4 : -4), c: base + (up ? -2 : 4) };
   });
   return (
-    <div className="overflow-hidden rounded-lg border border-line bg-panel">
+    <div className="overflow-hidden rounded-xl border border-line bg-panel">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-3 py-2">
-        <span className="text-[11px] font-semibold text-ink">NOVA / SOL</span>
+        <span className="text-[12px] font-semibold text-ink">NOVA / SOL</span>
         <span className="rounded border border-line px-1.5 py-0.5 text-[9px] text-ink-2">1m</span>
         <span className="rounded border border-line px-1.5 py-0.5 text-[9px] text-ink-2">5m</span>
         <span className="rounded border border-brand-dim bg-brand-dim px-1.5 py-0.5 text-[9px] text-brand-bright">15m</span>
-        <span className="ml-auto font-mono text-[11px] text-ink">$0.00421</span>
-        <span className="font-mono text-[10px] text-up">+18.4%</span>
+        <span className="ml-auto font-mono text-[12px] text-ink">$0.00421</span>
+        <span className="font-mono text-[11px] text-up">+18.4%</span>
       </div>
-      <svg viewBox="0 0 400 160" className="block h-40 w-full" preserveAspectRatio="none" aria-hidden="true">
+      <svg viewBox="0 0 400 160" className="block h-44 w-full" preserveAspectRatio="none" aria-hidden="true">
         {Array.from({ length: 5 }, (_, i) => (
           <line key={i} x1="0" x2="400" y1={i * 32 + 8} y2={i * 32 + 8} stroke="var(--line)" strokeWidth="0.5" />
         ))}
@@ -129,7 +129,7 @@ export function ChartMock() {
           </g>
         ))}
       </svg>
-      <div className="flex items-center gap-4 border-t border-line px-3 py-2 text-[10px] text-ink-2">
+      <div className="flex items-center gap-4 border-t border-line px-3.5 py-2.5 text-[11px] text-ink-2">
         <span>O <span className="font-mono text-ink-2">0.00398</span></span>
         <span>H <span className="font-mono text-ink-2">0.00436</span></span>
         <span>L <span className="font-mono text-ink-2">0.00391</span></span>
@@ -143,32 +143,32 @@ export function ChartMock() {
 /** Trade ticket — buy/sell panel. */
 export function TradeTicketMock() {
   return (
-    <div className="overflow-hidden rounded-lg border border-line bg-panel">
+    <div className="overflow-hidden rounded-xl border border-line bg-panel">
       <div className="flex items-center gap-2 border-b border-line px-3 py-2">
-        <span className="rounded bg-up/15 px-2 py-0.5 text-[10px] font-semibold text-up">Buy</span>
-        <span className="rounded px-2 py-0.5 text-[10px] font-semibold text-ink-2">Sell</span>
-        <span className="ml-auto text-[10px] text-ink-2">Market · Limit · DCA</span>
+        <span className="rounded bg-up/15 px-2 py-0.5 text-[11px] font-semibold text-up">Buy</span>
+        <span className="rounded px-2 py-0.5 text-[11px] font-semibold text-ink-2">Sell</span>
+        <span className="ml-auto text-[11px] text-ink-2">Market · Limit · DCA</span>
       </div>
-      <div className="space-y-2 p-3">
-        <div className="flex items-center justify-between rounded-md border border-line bg-elevated px-2.5 py-2 text-[11px]">
+      <div className="space-y-2.5 p-4">
+        <div className="flex items-center justify-between rounded-md border border-line bg-elevated px-2.5 py-2.5 text-[12px]">
           <span className="text-ink-2">You pay</span>
           <span className="font-mono text-ink">0.5 SOL</span>
         </div>
-        <div className="flex items-center justify-between rounded-md border border-line bg-elevated px-2.5 py-2 text-[11px]">
+        <div className="flex items-center justify-between rounded-md border border-line bg-elevated px-2.5 py-2.5 text-[12px]">
           <span className="text-ink-2">You receive</span>
           <span className="font-mono text-ink">≈ 118,400 NOVA</span>
         </div>
         <div className="grid grid-cols-4 gap-1.5">
           {["0.1", "0.5", "1", "Max"].map((v) => (
-            <span key={v} className="rounded-md border border-line py-1 text-center font-mono text-[10px] text-ink-2">
+            <span key={v} className="rounded-md border border-line py-1 text-center font-mono text-[11px] text-ink-2">
               {v}
             </span>
           ))}
         </div>
-        <div className="rounded-md bg-brand py-2 text-center text-[11px] font-semibold text-white">
+        <div className="rounded-md bg-brand py-2.5 text-center text-[13px] font-semibold text-white">
           Buy NOVA
         </div>
-        <div className="flex items-center justify-between text-[10px] text-ink-2">
+        <div className="flex items-center justify-between text-[11px] text-ink-2">
           <span>Price impact <span className="font-mono text-ink-2">0.4%</span></span>
           <span>Fee <span className="font-mono text-ink-2">0.75%</span></span>
         </div>
@@ -187,13 +187,13 @@ export function TradesFeedMock() {
     { side: "sell", who: "2nWc…Jd1", amt: "5.8 SOL", sym: "VLT", up: false },
   ];
   return (
-    <div className="overflow-hidden rounded-lg border border-line bg-panel">
-      <div className="border-b border-line px-3 py-2 text-[10px] font-medium uppercase tracking-wider text-ink-2">
+    <div className="overflow-hidden rounded-xl border border-line bg-panel">
+      <div className="border-b border-line px-3.5 py-2.5 text-[11px] font-medium uppercase tracking-wider text-ink-2">
         Live trades
       </div>
       <div className="divide-y divide-line/60">
         {trades.map((t, i) => (
-          <div key={i} className="flex items-center gap-2 px-3 py-1.5 text-[11px]">
+          <div key={i} className="flex items-center gap-2 px-3.5 py-2 text-[12px]">
             <span className={`w-8 text-[9px] font-semibold uppercase ${t.side === "buy" ? "text-up" : "text-down"}`}>
               {t.side}
             </span>
@@ -229,8 +229,8 @@ export function TerminalPreview({ variant = "hero" }: { variant?: "hero" | "show
           <span className="h-2 w-2 rounded-full bg-line-strong" />
           <span className="h-2 w-2 rounded-full bg-line-strong" />
           <span className="h-2 w-2 rounded-full bg-line-strong" />
-          <span className="ml-2 text-[10px] text-ink-2">clouds.exchange — terminal preview</span>
-          <span className="ml-auto inline-flex items-center gap-1.5 text-[10px] text-ink-2">
+          <span className="ml-2 text-[11px] text-ink-2">clouds.exchange — terminal preview</span>
+          <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-ink-2">
             <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-up" />
             Live
           </span>

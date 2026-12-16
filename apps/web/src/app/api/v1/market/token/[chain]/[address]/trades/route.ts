@@ -30,7 +30,8 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
   if (!getChain(chain)?.marketNetwork) throw new ApiError(404, "unknown_chain", "Chain has no live market feed.");
   if (!isAddressForChain(chain, address)) throw new ApiError(422, "invalid_address", "Invalid token address.");
 
-  await enforceRateLimit(`market:trades:${clientIp(req)}`, 40, 60, meta);
+  // Token pages poll trades every 1s (60/min) — 40/min guaranteed 429s.
+  await enforceRateLimit(`market:trades:${clientIp(req)}`, 120, 60, meta);
 
   // Chain-indexer prints buffered in-process are fresher than any provider
   // poll — merge them ahead of provider history, deduped by tx hash. The

@@ -47,6 +47,10 @@ export interface PublicConfig {
     /** MoonPay publishable API key — safe to expose to the browser. */
     moonpayApiKey: string | null;
   };
+  /** Pre-launch mode: logged-out visitors get the landing page + waitlist. */
+  waitlist: {
+    enabled: boolean;
+  };
 }
 
 export function isSupabaseConfigured(): boolean {
@@ -106,6 +110,11 @@ export function getPublicConfig(): PublicConfig {
     },
     onramp: {
       moonpayApiKey: process.env.NEXT_PUBLIC_MOONPAY_API_KEY ?? process.env.MOONPAY_API_KEY ?? null,
+    },
+    waitlist: {
+      // ON by default while the product is in pre-launch; set
+      // WAITLIST_MODE=false to open the terminal to everyone.
+      enabled: process.env.WAITLIST_MODE !== "false",
     },
   };
 }

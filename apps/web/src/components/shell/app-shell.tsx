@@ -70,7 +70,7 @@ const NAV = [
   {
     label: "Market",
     items: [
-      { href: "/", label: "Pulse", icon: Activity },
+      { href: "/pulse", label: "Pulse", icon: Activity },
       { href: "/discover", label: "Discover", icon: Compass },
       { href: "/new-pairs", label: "New Pairs", icon: Zap },
       { href: "/trenches", label: "Trenches", icon: Flame },
@@ -110,7 +110,7 @@ const NAV = [
 ];
 
 const MOBILE_NAV = [
-  { href: "/", label: "Pulse", icon: Activity },
+  { href: "/pulse", label: "Pulse", icon: Activity },
   { href: "/discover", label: "Discover", icon: Compass },
   { href: "/social", label: "Social", icon: MessageSquare },
   { href: "/portfolio", label: "Portfolio", icon: PieChart },
@@ -119,7 +119,7 @@ const MOBILE_NAV = [
 
 const DESKTOP_NAV = [
   { href: "/discover", label: "Discover" },
-  { href: "/", label: "Pulse" },
+  { href: "/pulse", label: "Pulse" },
   { href: "/trenches", label: "Trenches" },
   { href: "/smart-money", label: "Trackers" },
   { href: "/trade", label: "Trade" },
@@ -130,6 +130,9 @@ const DESKTOP_NAV = [
 const WALLET_CHAINS = CHAINS.filter(
   (chain) => chain.status !== "coming_soon" && chain.capabilities.includes("native_balance"),
 );
+
+/** Routes that render without the terminal chrome (public pre-launch pages). */
+const BARE_PATHS = new Set(["/", "/terms", "/privacy"]);
 
 function isActive(pathname: string, href: string) {
   if (href === "/") return pathname === "/";
@@ -348,6 +351,21 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
     setBridgeOpen(false);
   }, [wallet.wallet.provider, wallet.wallet.solanaAddress, wallet.wallet.evmAddress]);
 
+  // Pre-launch access control: while waitlist mode is on, every terminal
+  // route requires a session. "/" is the public landing page and public
+  // legal pages render without the terminal chrome; /login and /signup
+  // stay reachable.
+  const isBarePage = BARE_PATHS.has(pathname);
+  useEffect(() => {
+    if (!config.waitlist.enabled || loading || user) return;
+    if (BARE_PATHS.has(pathname) || pathname === "/login" || pathname === "/signup") return;
+    router.replace("/");
+  }, [config.waitlist.enabled, loading, user, pathname, router]);
+
+  if (isBarePage) {
+    return <>{children}</>;
+  }
+
   return (
     <div className="min-h-dvh bg-bg">
       <a
@@ -365,7 +383,7 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
           )}
         >
           <div className={cn("flex h-[56px] shrink-0 items-center border-b border-line", navCollapsed ? "justify-center px-0" : "px-4")}>
-            <Link href="/" className="flex items-center" aria-label="Clouds Exchange home">
+            <Link href="/pulse" className="flex items-center" aria-label="Clouds Exchange terminal">
               <Image src="/clouds-exchange-nobg.png" alt="" width={28} height={28} className="h-7 w-7 shrink-0 object-contain" />
               {!navCollapsed ? (
                 <span className="ml-2 whitespace-nowrap text-[14px] font-semibold tracking-tight text-ink">
@@ -465,7 +483,7 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
             >
               <Menu className="h-4 w-4" />
             </Button>
-            <Link href="/" className="flex shrink-0 items-center lg:hidden xl:flex" aria-label="Clouds Exchange home">
+            <Link href="/pulse" className="flex shrink-0 items-center lg:hidden xl:flex" aria-label="Clouds Exchange terminal">
               <Image src="/clouds-exchange-nobg.png" alt="" width={24} height={24} className="mr-1.5 h-6 w-6 object-contain" />
               <span className="text-[14px] font-semibold tracking-tight text-ink">Clouds<span className="text-ink-3">.exchange</span></span>
             </Link>
@@ -755,7 +773,7 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
 
           <footer className="sticky bottom-0 z-30 hidden h-8 items-center justify-between border-t border-line bg-surface px-3 text-[11px] text-ink-3 sm:flex">
             <div className="flex items-center gap-3">
-              <Link href="/" className={cn("hover:text-ink", pathname === "/" && "font-medium text-ink")}>
+              <Link href="/pulse" className={cn("hover:text-ink", pathname === "/pulse" && "font-medium text-ink")}>
                 Pulse
               </Link>
               <Link href="/discover" className={cn("hover:text-ink", pathname.startsWith("/discover") && "font-medium text-ink")}>

@@ -840,9 +840,11 @@ function startTimers(): void {
   timers.push(setInterval(() => void refreshSolPrice(), config.solPriceRefreshMs));
   timers.push(setInterval(() => void flushOutbox(), config.publishBatchMs));
   timers.push(setInterval(() => void flushHealth(), config.heartbeatMs));
-  timers.push(setInterval(() => void flushCandles().catch(() => undefined), 15_000));
+  // 3s flush keeps sub-minute charts live; only focus-registered
+  // (mint, interval) keys are written, so the cadence stays cheap.
+  timers.push(setInterval(() => void flushCandles().catch(() => undefined), 3_000));
   // Read viewer interest immediately so trade writes are gated from the start
-  // rather than publishing everything until the first 15s tick.
+  // rather than publishing everything until the first tick.
   void flushCandles().catch(() => undefined);
   timers.push(setInterval(() => {
     log("info", "indexer summary", {

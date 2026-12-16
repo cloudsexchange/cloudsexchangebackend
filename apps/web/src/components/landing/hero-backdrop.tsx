@@ -4,7 +4,9 @@ import Image from "next/image";
 import { useEffect, useRef } from "react";
 
 /**
- * Hero backdrop: genuine NASA photography (public domain) with a slow
+ * Hero backdrop: NASA Spitzer Rho Ophiuchi dust-cloud photography
+ * (PIA10182, public domain), color-graded to the navy/teal
+ * brand palette, with a slow
  * ken-burns drift and scroll parallax. Both effects are disabled under
  * prefers-reduced-motion.
  */

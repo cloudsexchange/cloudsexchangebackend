@@ -23,10 +23,16 @@ export interface CandlePoint {
 
 // Must cover every UI timeframe: 1s,5s,15s,30s,1m,3m,5m,15m,30m,1h,4h,1d,1w.
 const INTERVALS_SECONDS = [1, 5, 15, 30, 60, 180, 300, 900, 1800, 3600, 14400, 86400, 604800] as const;
-const MAX_CANDLES_PER_KEY = 500;
-const MAX_MINTS = 3_000;
+/**
+ * Storage budget. Redis holds the live tail only — providers supply deep
+ * history — so keys are short-lived and bound to the hottest mints. 13
+ * intervals × 500 candles × 3,000 mints with a 14-day TTL grows past
+ * Upstash's 250 MB free cap in days and blocks every write.
+ */
+const MAX_CANDLES_PER_KEY = 180;
+const MAX_MINTS = 500;
 export const CANDLE_KEY_PREFIX = "clouds:solana:candles";
-const KEY_TTL_SECONDS = 60 * 60 * 24 * 14;
+const KEY_TTL_SECONDS = 60 * 60 * 6;
 
 interface SwapInput {
   mint: string;
@@ -45,6 +51,8 @@ export class CandleStore {
 
   constructor(
     private readonly publish: (key: string, value: string, ttlSeconds: number) => Promise<void>,
+    /** Deletes a retired mint's keys so eviction frees Redis storage, not just memory. */
+    private readonly removeKeys?: (keys: string[]) => Promise<void>,
   ) {}
 
   onSwap(input: SwapInput): void {
@@ -103,15 +111,33 @@ export class CandleStore {
     if (oldestMint) {
       this.byMint.delete(oldestMint);
       this.touched.delete(oldestMint);
-      for (const iv of INTERVALS_SECONDS) this.dirty.delete(`${oldestMint}:${iv}`);
+      const keys: string[] = [];
+      for (const iv of INTERVALS_SECONDS) {
+        this.dirty.delete(`${oldestMint}:${iv}`);
+        keys.push(`${CANDLE_KEY_PREFIX}:${oldestMint}:${iv}`);
+      }
+      if (this.removeKeys) void this.removeKeys(keys).catch(() => undefined);
     }
   }
 
-  /** Write all dirty candle keys to Redis. Called on a fixed interval. */
-  async flush(): Promise<void> {
+  /**
+   * Write dirty candle keys to Redis. Called on a fixed interval.
+   *
+   * `focus` limits writes to (mint, interval) pairs the web app is actively
+   * charting. Persisting every active mint × 13 intervals is what exhausts the
+   * Redis command quota: hundreds of mints turn into thousands of SETs every
+   * few seconds. Keys outside the focus stay dirty and are written as soon as
+   * a viewer requests them, so no candle is lost — only deferred.
+   */
+  async flush(focus?: Set<string>): Promise<void> {
     if (this.dirty.size === 0) return;
-    const keys = [...this.dirty];
-    this.dirty.clear();
+    const keys: string[] = [];
+    for (const key of this.dirty) {
+      if (focus && !focus.has(key)) continue;
+      keys.push(key);
+    }
+    if (keys.length === 0) return;
+    for (const key of keys) this.dirty.delete(key);
     await Promise.all(
       keys.map(async (key) => {
         const sep = key.lastIndexOf(":");
@@ -125,7 +151,9 @@ export class CandleStore {
         try {
           await this.publish(`${CANDLE_KEY_PREFIX}:${mint}:${iv}`, JSON.stringify(candles), KEY_TTL_SECONDS);
         } catch {
-          // transient Redis failure — next flush rewrites the same buckets
+          // Transient Redis failure — keep the key dirty so the next flush
+          // retries it instead of silently losing the tail.
+          this.dirty.add(key);
         }
       }),
     );

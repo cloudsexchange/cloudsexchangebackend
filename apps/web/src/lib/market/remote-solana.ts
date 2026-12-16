@@ -28,6 +28,8 @@ export interface WorkerHealth {
   uptimeSec?: number;
   connected?: boolean;
   connectedAt?: string | null;
+  /** Per-feed liveness reported by the worker. */
+  feeds?: { helius?: boolean; pumpportal?: boolean };
   subscriptions?: { requested?: number; acknowledged?: number };
   solPriceUsd?: number | null;
   solPriceUpdatedAt?: string | null;
@@ -127,6 +129,8 @@ const DEFAULT_HEALTH_KEY = "clouds:worker:solana:health";
 const MAX_SEEN = 20_000;
 const MAX_EVENT_AGE_MS = 15 * 60_000;
 const TOKEN_HINT_INTERVAL_MS = 30_000;
+/** Max stream entries per poll; a burst larger than this is picked up next tick. */
+const STREAM_BATCH = 500;
 
 function redisConfig(): { url: string; token: string } | null {
   const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
@@ -140,6 +144,25 @@ function tradesKey(): string {
 
 function eventsKey(): string {
   return process.env.SOLANA_INDEXER_EVENTS_KEY?.trim() || DEFAULT_EVENTS_KEY;
+}
+
+/**
+ * Stream key the worker appends to. Derived from the events key so a custom
+ * key needs no second variable; override only for unusual deployments.
+ */
+function eventsStreamKey(): string {
+  return process.env.SOLANA_INDEXER_EVENTS_STREAM_KEY?.trim() || `${eventsKey()}:stream`;
+}
+
+/** Upstash returns [id, [field, value, ...]] entries with deserialization off. */
+export function streamEntryEvent(entry: unknown): string | null {
+  if (!Array.isArray(entry) || entry.length < 2) return null;
+  const fields = entry[1];
+  if (!Array.isArray(fields)) return null;
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    if (fields[index] === "e" && typeof fields[index + 1] === "string") return fields[index + 1] as string;
+  }
+  return null;
 }
 
 function healthKey(): string {
@@ -274,37 +297,55 @@ function sharedClient(): Redis | null {
   return sharedRedis;
 }
 
+interface TradeCacheEntry {
+  at: number;
+  trades: LiveTrade[];
+}
+
+/** One read serves every timeframe a client has open on the same instance. */
+const tradeCache = new Map<string, TradeCacheEntry>();
+const TRADE_CACHE_MS = 1_500;
+const TRADE_READ = 400;
+
 /**
- * Point-read of the worker's trade stream for one mint. The in-memory
+ * Point-read of the worker's recent swaps for one mint. The in-memory
  * tradeBuffer only exists on the serverless instance that happens to poll
  * Redis, so REST routes (candles, trades) would see an empty "live" overlay
- * most of the time. Reading the bounded Redis lists directly gives every
- * instance the same fresh swaps the indexer just published.
+ * most of the time. Reading the swap projection directly gives every instance
+ * the same fresh prints.
+ *
+ * Current workers keep a bounded per-mint list, so one small key read gives
+ * this token's swaps. The global lists are fallbacks for older deployments;
+ * scanning them (2,000 events, ~1 MB) per chart poll is what this replaced.
  */
 export async function readWorkerTradesForToken(tokenAddress: string, limit = 300): Promise<LiveTrade[]> {
+  if (typeof tokenAddress !== "string" || tokenAddress.length < 20) return [];
+  const cached = tradeCache.get(tokenAddress);
+  if (cached && Date.now() - cached.at < TRADE_CACHE_MS) return cached.trades.slice(0, limit);
   const redis = sharedClient();
-  if (!redis || typeof tokenAddress !== "string" || tokenAddress.length < 20) return [];
+  if (!redis) return [];
   try {
-    const rawEvents = await redis.lrange<string>(eventsKey(), 0, 1999);
-    let records: ParsedRecord[];
-    if (rawEvents.length > 0) {
-      records = rawEvents
-        .map(parseEventRecord)
-        .filter((record): record is ParsedRecord => record != null);
-    } else {
-      const rawTrades = await redis.lrange<string>(tradesKey(), 0, 999);
-      records = rawTrades
-        .map(parseTradeRecord)
-        .filter((record): record is ParsedRecord => record != null);
+    const wanted = Math.max(limit, 200);
+    let raw = await redis.lrange<string>(`${tradesKey()}:mint:${tokenAddress}`, 0, wanted - 1);
+    let parse = parseTradeRecord;
+    if (raw.length === 0) {
+      raw = await redis.lrange<string>(tradesKey(), 0, TRADE_READ - 1);
     }
-    // Lists are newest-first; keep that order and cap per token.
+    if (raw.length === 0) {
+      raw = await redis.lrange<string>(eventsKey(), 0, TRADE_READ - 1);
+      parse = parseEventRecord;
+    }
     const out: LiveTrade[] = [];
-    for (const record of records) {
-      if (record.kind !== "trade" || record.trade.tokenAddress !== tokenAddress) continue;
+    for (const item of raw) {
+      const record = parse(item);
+      if (!record || record.kind !== "trade") continue;
+      if (record.trade.tokenAddress !== tokenAddress) continue;
       out.push(record.trade);
-      if (out.length >= limit) break;
+      if (out.length >= wanted) break;
     }
-    return out;
+    if (tradeCache.size > 200) tradeCache.clear();
+    tradeCache.set(tokenAddress, { at: Date.now(), trades: out });
+    return out.slice(0, limit);
   } catch {
     return [];
   }
@@ -317,6 +358,32 @@ interface WorkerCandlePoint {
   l: number;
   c: number;
   v: number;
+}
+
+/**
+ * Interest hash shared with the worker. The worker persists candles only for
+ * members refreshed here, so Redis writes scale with open charts instead of
+ * with every token the feed sees. Must match CANDLE_FOCUS_KEY in the indexer.
+ */
+const CANDLE_FOCUS_KEY = "clouds:solana:candle-focus";
+
+/**
+ * Ask the worker to keep this (mint, interval) candle tail warm. Best effort:
+ * a failed write only delays the tail, since the chart still merges live
+ * trades and provider OHLCV.
+ */
+export async function noteCandleFocus(tokenAddress: string, intervalSec: number): Promise<void> {
+  const redis = sharedClient();
+  if (!redis || typeof tokenAddress !== "string" || intervalSec <= 0) return;
+  try {
+    await redis
+      .pipeline()
+      .hset(CANDLE_FOCUS_KEY, { [`${tokenAddress}:${intervalSec}`]: Date.now() })
+      .expire(CANDLE_FOCUS_KEY, 300)
+      .exec();
+  } catch {
+    // Ignored — the chart falls back to trades + provider candles.
+  }
 }
 
 /**
@@ -356,14 +423,15 @@ export function startRemoteSolanaIndexer(handlers: RemoteSolanaHandlers): Remote
 
   const redis = new Redis({ ...config, automaticDeserialization: false });
   const eventKey = eventsKey();
+  const streamKey = eventsStreamKey();
   const tradeKey = tradesKey();
   const health = healthKey();
-  const pollMs = Math.max(1_000, Math.min(30_000, Number(process.env.SOLANA_INDEXER_POLL_MS) || 4_000));
+  const pollMs = Math.max(1_000, Math.min(30_000, Number(process.env.SOLANA_INDEXER_POLL_MS) || 2_000));
   // Serverless reality: the SSE stream instance has listeners, but REST routes
   // (/api/v1/market/live, /search) run in sibling instances with none. Poll at
   // a reduced cadence when idle so those snapshots still see worker events —
   // skipping entirely would leave search and REST snapshots permanently stale.
-  const idlePollMs = Math.max(pollMs, Math.min(60_000, Number(process.env.SOLANA_INDEXER_IDLE_POLL_MS) || 15_000));
+  const idlePollMs = Math.max(pollMs, Math.min(60_000, Number(process.env.SOLANA_INDEXER_IDLE_POLL_MS) || 20_000));
   const seen = new Set<string>();
   const tokenHints = new Map<string, number>();
   let stopped = false;
@@ -372,6 +440,9 @@ export function startRemoteSolanaIndexer(handlers: RemoteSolanaHandlers): Remote
   let lastStatus = "";
   let lastErrorLog = 0;
   let readEvents = true;
+  /** Last stream id consumed; null until the stream is first read. */
+  let lastStreamId: string | null = null;
+  let streamDisabled = false;
 
   const status = (next: "connecting" | "open" | "error" | "closed", detail?: string) => {
     const signature = `${next}:${detail ?? ""}`;
@@ -387,27 +458,63 @@ export function startRemoteSolanaIndexer(handlers: RemoteSolanaHandlers): Remote
     if (oldest) seen.delete(oldest);
   };
 
+  /**
+   * Fetch only unseen events. The stream is tailed from the last consumed id,
+   * so a poll during a quiet market moves a few hundred bytes instead of the
+   * whole 300-event list. Bounded lists remain a fallback for indexers that
+   * predate the stream.
+   */
+  async function fetchRecords(): Promise<ParsedRecord[]> {
+    if (!streamDisabled) {
+      try {
+        const first = lastStreamId === null;
+        const entries = (first
+          ? await redis.xrevrange(streamKey, "+", "-", STREAM_BATCH)
+          : await redis.xrange(streamKey, `(${lastStreamId}`, "+", STREAM_BATCH)) as unknown as string[][];
+        if (!first || entries.length > 0) {
+          const ordered = first ? [...entries].reverse() : entries;
+          const parsed: ParsedRecord[] = [];
+          for (const entry of ordered) {
+            const raw = streamEntryEvent(entry);
+            if (!raw) continue;
+            const record = parseEventRecord(raw);
+            if (record) parsed.push(record);
+          }
+          const newest = first ? entries[0] : entries[entries.length - 1];
+          if (Array.isArray(newest) && typeof newest[0] === "string") lastStreamId = newest[0];
+          return parsed;
+        }
+      } catch (error) {
+        streamDisabled = true;
+        console.warn(JSON.stringify({
+          level: "warn",
+          message: "Solana event stream unavailable; falling back to list reads",
+          detail: error instanceof Error ? error.message : String(error),
+        }));
+      }
+    }
+
+    if (!readEvents) return [];
+    const rawEvents = await redis.lrange<string>(eventKey, 0, 299);
+    if (rawEvents.length > 0) {
+      return rawEvents
+        .map(parseEventRecord)
+        .filter((record): record is ParsedRecord => record != null);
+    }
+    // Older workers only wrote the trades key; fall back without double-reads
+    // once the events key is known to be populated.
+    readEvents = false;
+    const rawTrades = await redis.lrange<string>(tradeKey, 0, 199);
+    return rawTrades
+      .map(parseTradeRecord)
+      .filter((record): record is ParsedRecord => record != null);
+  }
+
   async function pollRecords(): Promise<void> {
     if (stopped) return;
     const active = handlers.active();
     try {
-      const rawEvents = readEvents ? await redis.lrange<string>(eventKey, 0, 299) : [];
-      let records = rawEvents
-        .map(parseEventRecord)
-        .filter((record): record is ParsedRecord => record != null);
-
-      // Older workers only wrote the trades key; fall back without double-reads
-      // once the events key is known to be populated.
-      if (rawEvents.length === 0) {
-        readEvents = false;
-        const rawTrades = await redis.lrange<string>(tradeKey, 0, 199);
-        records = rawTrades
-          .map(parseTradeRecord)
-          .filter((record): record is ParsedRecord => record != null);
-      } else {
-        readEvents = true;
-      }
-
+      const records = await fetchRecords();
       const now = Date.now();
       // Redis list is newest-first; reverse to apply oldest-first.
       for (const record of records.reverse()) {
@@ -460,11 +567,15 @@ export function startRemoteSolanaIndexer(handlers: RemoteSolanaHandlers): Remote
     if (stopped) return;
     const report = await readHealth(redis, health);
     if (!report.configured) return;
-    if (report.fresh && report.health?.connected) {
-      const trades = report.health.counters?.trades ?? 0;
-      const discoveries = report.health.counters?.discoveries ?? 0;
+    // Helius may be down or unkeyed while PumpPortal keeps the feed live, so
+    // treat either socket as a working pipeline.
+    const workerHealth = report.health;
+    const feedUp = workerHealth?.connected === true || workerHealth?.feeds?.pumpportal === true;
+    if (report.fresh && feedUp) {
+      const trades = workerHealth?.counters?.trades ?? 0;
+      const discoveries = workerHealth?.counters?.discoveries ?? 0;
       status("open", `external worker · ${trades} trades · ${discoveries} discoveries`);
-    } else if (report.health) {
+    } else if (workerHealth) {
       status("error", report.ageMs == null
         ? "external worker heartbeat has no timestamp"
         : `external worker heartbeat stale (${Math.round(report.ageMs / 1000)}s)`);

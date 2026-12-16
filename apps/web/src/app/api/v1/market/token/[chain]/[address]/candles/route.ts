@@ -4,7 +4,7 @@ import { getCandles, getTokenDetail, TIMEFRAMES, type Timeframe } from "@/lib/ma
 import { birdeyeConfigured, birdeyeOhlcv, type BirdeyeCandle } from "@/lib/birdeye";
 import { aggregateCandles, fallbackTimeframe, isSubMinute, subMinuteCandles, tradeCandles, timeframeSeconds } from "@/lib/market/candles";
 import { noteCandles } from "@/lib/market/candle-stats";
-import { readWorkerCandles } from "@/lib/market/remote-solana";
+import { readWorkerCandles, noteCandleFocus } from "@/lib/market/remote-solana";
 import type { Candle } from "@/lib/market/types";
 
 export const dynamic = "force-dynamic";
@@ -30,7 +30,11 @@ async function withWorkerTail(chain: string, address: string, timeframe: Timefra
   if (chain !== "solana") return rows;
   const iv = timeframeSeconds(timeframe);
   if (iv == null) return rows;
-  const tail = await readWorkerCandles(address, iv).catch(() => []);
+  const [tail] = await Promise.all([
+    readWorkerCandles(address, iv).catch(() => []),
+    // Tell the worker this chart is open so it keeps the tail warm.
+    noteCandleFocus(address, iv),
+  ]);
   if (tail.length === 0) return rows;
   const map = new Map(rows.map((c) => [c.time, c]));
   for (const c of tail) map.set(c.time, c);

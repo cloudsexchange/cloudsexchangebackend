@@ -45,7 +45,12 @@ const version = process.env.npm_package_version ?? "0.1.0";
 
 const config = loadConfig();
 const sink = config.redis ? new RedisSink(config.redis.url, config.redis.token) : null;
-const candleStore = sink ? new CandleStore((key, value, ttl) => sink.setJson(key, value, ttl)) : null;
+const candleStore = sink
+  ? new CandleStore(
+      (key, value, ttl) => sink.setJson(key, value, ttl),
+      (keys) => sink.deleteKeys(keys),
+    )
+  : null;
 const mobula = config.redis
   ? new MobulaWorker(
       new Redis({
@@ -106,6 +111,18 @@ const seen = new Set<string>();
 const outboxEvents: string[] = [];
 const outboxTrades: string[] = [];
 const timers: ReturnType<typeof setInterval>[] = [];
+let publishBackoffMs = 0;
+let publishBackoffUntil = 0;
+/**
+ * Candle interest published by the web app: `${mint}:${intervalSec}` -> epoch
+ * ms of the last chart request. Only focused keys are persisted, so Redis
+ * write volume follows real viewers instead of every token the feed sees.
+ */
+const CANDLE_FOCUS_KEY = "clouds:solana:candle-focus";
+const CANDLE_FOCUS_TTL_MS = 180_000;
+/** Per-mint swap window served to charts and the trades panel. */
+const MINT_TRADES_MAX = 200;
+const MINT_TRADES_TTL_SECONDS = 3_600;
 const requestIdToProgram = new Map<number, string>();
 const subscriptionToProgram = new Map<number, string>();
 /** Launchpad traffic jumps the fetch queue — new-token discovery is the feed. */
@@ -160,6 +177,8 @@ let requestId = 0;
 let txQueue: TransactionQueue | null = null;
 let pumpPortal: PumpPortalFeed | null = null;
 let pumpPortalStatus = "disabled";
+/** PumpPortal is a first-class feed, so its socket counts for liveness. */
+let pumpPortalOpen = false;
 
 function hostOf(url: string): string {
   try {
@@ -204,6 +223,8 @@ function snapshot(status: "running" | "stopped" = "running"): HealthSnapshot {
     uptimeSec: Math.round((Date.now() - startedAt.getTime()) / 1_000),
     connected,
     connectedAt,
+    /** Per-feed liveness: either socket alone is enough to carry live data. */
+    feeds: { helius: connected, pumpportal: pumpPortalOpen },
     subscriptions: { requested: subscriptionsRequested, acknowledged: subscriptionsAcked },
     solPriceUsd,
     solPriceUpdatedAt,
@@ -683,26 +704,77 @@ async function flushOutbox(): Promise<void> {
     outboxTrades.length = 0;
     return;
   }
+  // When Redis is unavailable (quota, outage), retrying every batch interval
+  // hammers the endpoint and floods the logs. Back off up to a minute; the
+  // outbox already holds the events, so nothing is lost.
+  if (Date.now() < publishBackoffUntil) return;
   const events = outboxEvents.splice(0, outboxEvents.length);
   const trades = outboxTrades.splice(0, outboxTrades.length);
   const publishAt = Date.now();
   try {
-    await Promise.all([
-      sink.publishEvents(config.eventsKey, config.maxListLength, events),
-      sink.publishTrades(config.tradesKey, config.maxListLength, trades),
-    ]);
+    const writes: Promise<void>[] = [
+      sink.publishEventsStream(config.eventsStreamKey, config.streamMaxLength, events),
+      sink.publishTradesByMint(
+        `${config.tradesKey}:mint`,
+        MINT_TRADES_MAX,
+        MINT_TRADES_TTL_SECONDS,
+        trades,
+      ),
+    ];
+    if (config.legacyListsEnabled) {
+      writes.push(
+        sink.publishTrades(config.tradesKey, config.maxListLength, trades),
+        sink.publishEvents(config.eventsKey, config.maxListLength, events),
+      );
+    }
+    await Promise.all(writes);
     counters.published += events.length;
+    publishBackoffMs = 0;
+    publishBackoffUntil = 0;
     recordPublishLatency(events, publishAt);
   } catch (error) {
     counters.publishErrors += events.length;
+    publishBackoffMs = publishBackoffMs === 0 ? 1_000 : Math.min(60_000, publishBackoffMs * 2);
+    publishBackoffUntil = Date.now() + publishBackoffMs;
     // Put the batch back so a transient Redis outage does not lose events.
     outboxEvents.unshift(...events.slice(0, config.maxListLength));
     outboxTrades.unshift(...trades.slice(0, config.maxListLength));
     log("error", "failed to publish events to Redis", {
       count: events.length,
+      retryInMs: publishBackoffMs,
       error: error instanceof Error ? error.message : String(error),
     });
   }
+}
+
+/**
+ * Persist candles only for (mint, interval) pairs the web app is charting.
+ * The interest hash is refreshed by each candles request and expires on its
+ * own; stale members are pruned here so it cannot grow forever.
+ */
+async function flushCandles(): Promise<void> {
+  if (!candleStore || !sink) return;
+  let focus: Record<string, number>;
+  try {
+    focus = await sink.readFocus(CANDLE_FOCUS_KEY);
+  } catch (error) {
+    log("warn", "failed to read candle focus", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return;
+  }
+  const now = Date.now();
+  const live = new Set<string>();
+  const stale: string[] = [];
+  for (const [member, at] of Object.entries(focus)) {
+    if (now - at <= CANDLE_FOCUS_TTL_MS) live.add(member);
+    else stale.push(member);
+  }
+  if (stale.length > 0) {
+    void sink.pruneFocus(CANDLE_FOCUS_KEY, stale).catch(() => undefined);
+  }
+  if (live.size === 0) return;
+  await candleStore.flush(live);
 }
 
 async function flushHealth(status: "running" | "stopped" = "running"): Promise<void> {
@@ -751,7 +823,7 @@ function startTimers(): void {
   timers.push(setInterval(() => void refreshSolPrice(), config.solPriceRefreshMs));
   timers.push(setInterval(() => void flushOutbox(), config.publishBatchMs));
   timers.push(setInterval(() => void flushHealth(), config.heartbeatMs));
-  timers.push(setInterval(() => void candleStore?.flush().catch(() => undefined), 3_000));
+  timers.push(setInterval(() => void flushCandles().catch(() => undefined), 15_000));
   timers.push(setInterval(() => {
     log("info", "indexer summary", {
       connected,
@@ -884,6 +956,8 @@ async function main(): Promise<void> {
         onEvent: publishPumpPortalEvent,
         onStatus: (status, detail) => {
           pumpPortalStatus = detail ? `${status}:${detail}` : status;
+          if (status === "open") pumpPortalOpen = true;
+          else if (status === "closed" || status === "error") pumpPortalOpen = false;
           if (status !== "open") {
             log("warn", "PumpPortal feed status", { status, detail: detail ?? null });
           }

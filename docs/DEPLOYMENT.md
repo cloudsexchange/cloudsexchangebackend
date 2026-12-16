@@ -111,6 +111,28 @@ Optional tuning: `SOLANA_INDEXER_EVENTS_KEY`, `SOLANA_INDEXER_TRADES_KEY`,
 `SOLANA_INDEXER_MAX_RPS` (default 5, the hard per-second `getTransaction`
 ceiling), `SOLANA_PRICE_REFRESH_MS`, `WORKER_ID`. `PORT` is injected by Railway.
 
+#### Redis transport and plan size
+
+The web app tails a Redis Stream (`SOLANA_INDEXER_EVENTS_STREAM_KEY`, default
+`clouds:solana:events:stream`) from the last id it consumed, so an idle poll
+costs a few hundred bytes. Charts read one bounded per-mint swap list
+(`clouds:solana:trades:mint:<mint>`), and candle tails are written only for
+`(mint, interval)` pairs an open chart registered interest in
+(`clouds:solana:candle-focus`). Those three choices keep both command volume and
+bandwidth proportional to viewers rather than to every token on the feed.
+
+`SOLANA_INDEXER_LEGACY_LISTS=true` (default) additionally mirrors events and
+swaps into the bounded global lists for consumers deployed before the stream.
+Set it to `false` once the web deployment is live; the mirror roughly doubles
+Redis bandwidth.
+
+The Upstash **Free plan (500K commands/month) cannot carry a 24/7 feed**: a 10s
+heartbeat alone is ~260K commands/month, before any event traffic. Use Fixed
+250MB ($10/month, unlimited commands) or a Pay-as-you-go database with a budget
+cap. When the plan limit is hit, every command — including reads — fails with
+`This database has reached current Fixed plan limits`, the worker reports
+`published: 0`, and the public health route returns 503.
+
 The free Helius plan has a monthly credit budget. `logsSubscribe` is cheap, but
 each decoded transaction costs one `getTransaction`. The worker therefore
 dedupes by signature, caps concurrency, caps calls per second, drops excess

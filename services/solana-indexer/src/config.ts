@@ -25,6 +25,15 @@ export interface WorkerConfig {
   port: number;
   tradesKey: string;
   eventsKey: string;
+  /**
+   * Redis Stream the web app tails incrementally. Reading a stream from the
+   * last seen id costs almost nothing when idle, while re-reading a list of
+   * 300 events every poll burned gigabytes a day.
+   */
+  eventsStreamKey: string;
+  /** Mirror events into bounded lists too (rollout fallback, extra bandwidth). */
+  legacyListsEnabled: boolean;
+  streamMaxLength: number;
   healthKey: string;
   publishBatchMs: number;
   heartbeatMs: number;
@@ -69,6 +78,12 @@ type Env = Record<string, string | undefined>;
 
 function truthy(value: string | undefined): boolean {
   return value === "true" || value === "1";
+}
+
+/** Explicit opt-out; anything else keeps the default-on behavior. */
+function falsy(value: string | undefined): boolean {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === "false" || normalized === "0" || normalized === "off";
 }
 
 function integer(
@@ -168,7 +183,7 @@ export function readConfig(env: Env = process.env): WorkerConfig {
   }
 
   const port = integer(env, "PORT", 8080, 1, 65_535, problems);
-  const publishBatchMs = integer(env, "SOLANA_INDEXER_PUBLISH_BATCH_MS", 250, 50, 5_000, problems);
+  const publishBatchMs = integer(env, "SOLANA_INDEXER_PUBLISH_BATCH_MS", 1_000, 50, 5_000, problems);
   const heartbeatMs = integer(env, "SOLANA_INDEXER_HEARTBEAT_MS", 10_000, 1_000, 60_000, problems);
   const solPriceRefreshMs = integer(env, "SOLANA_PRICE_REFRESH_MS", 60_000, 10_000, 600_000, problems);
   const maxListLength = integer(env, "SOLANA_INDEXER_MAX_LIST", 5_000, 100, 100_000, problems);
@@ -199,6 +214,12 @@ export function readConfig(env: Env = process.env): WorkerConfig {
     port,
     tradesKey: text(env, "SOLANA_INDEXER_TRADES_KEY", "clouds:solana:trades"),
     eventsKey: text(env, "SOLANA_INDEXER_EVENTS_KEY", "clouds:solana:events"),
+    eventsStreamKey: text(env, "SOLANA_INDEXER_EVENTS_STREAM_KEY", "clouds:solana:events:stream"),
+    // Default on so a web deploy that still reads the lists keeps working
+    // during rollout. Turn off (SOLANA_INDEXER_LEGACY_LISTS=false) once the
+    // stream + per-mint consumers are live: the lists duplicate every payload.
+    legacyListsEnabled: !falsy(env.SOLANA_INDEXER_LEGACY_LISTS),
+    streamMaxLength: integer(env, "SOLANA_INDEXER_STREAM_MAX", 4_000, 100, 100_000, problems),
     healthKey: text(env, "SOLANA_INDEXER_HEALTH_KEY", "clouds:worker:solana:health"),
     publishBatchMs,
     heartbeatMs,

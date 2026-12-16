@@ -78,6 +78,16 @@ export function instrumentRedis<T extends object>(client: T): T {
           if (READ_METHODS.has(name)) counters.reads += 1;
           else if (WRITE_METHODS.has(name)) counters.writes += 1;
           const result = (value as (...a: unknown[]) => unknown).apply(obj, args);
+          // Promises must pass through untouched: wrapping one hides its
+          // `then`, so `await` would resolve to the proxy itself instead of
+          // the value — silently breaking every caller.
+          if (result != null && typeof (result as { then?: unknown }).then === "function") {
+            return result;
+          }
+          // Chainable builders (pipeline/multi) return `this`; hand back the
+          // same proxy so every chained sub-command — including exec — is
+          // still counted instead of escaping through the raw object.
+          if (result === obj) return receiver;
           // Pipeline builders return chainable proxies; keep counting their
           // sub-commands but cap recursion depth for safety.
           if (depth < 2 && result != null && typeof result === "object" && name !== "exec" && name !== "execTyped") {

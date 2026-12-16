@@ -28,22 +28,22 @@ export function LandingNav() {
       className={`landing-nav-in sticky top-0 z-50 border-b transition-[background-color,border-color,box-shadow] duration-200 ${
         scrolled
           ? "border-line bg-bg/90 shadow-[0_10px_36px_-14px_rgba(0,0,0,0.9)] backdrop-blur-md"
-          : "border-transparent bg-bg"
+          : "border-transparent bg-transparent"
       }`}
     >
       <nav className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-8">
         <Link href="/" className="flex min-h-11 items-center gap-2.5" aria-label="Clouds.exchange home">
-          <Image src="/clouds-exchange-nobg.png" alt="" width={28} height={28} className="h-7 w-7 object-contain" />
-          <span className="text-[15px] font-semibold tracking-tight text-ink">
+          <Image src="/clouds-exchange-nobg.png" alt="" width={32} height={32} className="h-8 w-8 object-contain" />
+          <span className="text-[16px] font-semibold tracking-tight text-ink">
             Clouds<span className="text-ink-2">.exchange</span>
           </span>
         </Link>
-        <div className="hidden items-center gap-8 md:flex">
+        <div className="hidden items-center gap-9 md:flex">
           {LINKS.map((link) => (
             <a
               key={link.href}
               href={link.href}
-              className="text-[13.5px] text-ink-2 transition-colors hover:text-ink"
+              className="text-[13.5px] text-ink-2 underline-offset-4 transition-colors hover:text-ink hover:underline hover:decoration-white/30"
             >
               {link.label}
             </a>
@@ -53,7 +53,7 @@ export function LandingNav() {
         <div className="hidden items-center gap-4 md:flex">
           <Link
             href="/login"
-            className="text-[13.5px] text-ink-2 transition-colors hover:text-ink"
+            className="text-[13.5px] text-ink-2 underline-offset-4 transition-colors hover:text-ink hover:underline hover:decoration-white/30"
           >
             Sign in
           </Link>

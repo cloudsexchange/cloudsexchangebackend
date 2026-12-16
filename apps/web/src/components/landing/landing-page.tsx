@@ -143,54 +143,61 @@ export function LandingPage() {
       <LandingNav />
       <main id="main">
 
-      {/* Hero — immersive space photography, centered editorial type */}
-      <section className="relative overflow-hidden">
+      {/* Hero — full-bleed artwork with asymmetric bottom-left editorial type.
+          Pulled up under the transparent navbar so the photography runs
+          edge-to-edge behind the navigation. */}
+      <section className="relative -mt-16 overflow-hidden">
         <HeroBackdrop />
-        <div className="relative mx-auto flex min-h-[calc(100svh-4rem)] max-w-5xl flex-col items-center justify-center px-4 pb-20 pt-16 text-center sm:px-8">
+        <div className="relative mx-auto flex min-h-[100svh] max-w-7xl flex-col justify-end px-4 pb-24 pt-28 sm:px-8 sm:pb-28">
           {/* Cool light bloom behind the headline. */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute left-1/2 top-1/2 h-[460px] w-[780px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(closest-side,rgba(59,130,246,0.12),transparent)]"
+            className="pointer-events-none absolute bottom-0 left-0 h-[480px] w-[720px] rounded-full bg-[radial-gradient(closest-side,rgba(59,130,246,0.14),transparent)]"
           />
-          <Reveal className="relative">
-            <p className="flex items-center justify-center gap-2.5 text-[12px] font-medium uppercase tracking-[0.24em] text-ink-2">
-              <span className="h-1.5 w-1.5 rounded-full bg-brand-bright" />
-              Early access · Coming soon
-            </p>
-          </Reveal>
-          <Reveal delay={100} blur className="relative">
-            <h1 className="mt-7 text-balance text-[46px] font-semibold leading-[1.02] tracking-[-0.03em] sm:text-[68px] lg:text-[80px]">
-              Trade beyond
-              <br />
-              <span className="bg-gradient-to-r from-ink via-ink to-ink-2 bg-clip-text text-transparent">
-                the ordinary.
-              </span>
-            </h1>
-          </Reveal>
-          <Reveal delay={200} blur className="relative">
-            <p className="mx-auto mt-7 max-w-xl text-pretty text-[16px] leading-relaxed text-ink-2 sm:text-[17px]">
-              Discover emerging tokens, track smart money, and trade across Solana
-              and {EVM_CHAIN_COUNT} EVM chains from one unified terminal.
-            </p>
-          </Reveal>
-          <Reveal delay={300} className="relative">
-            <div className="mt-10 flex flex-col items-center justify-center gap-3 sm:flex-row">
-              <a
-                href="#waitlist"
-                className="btn-3d inline-flex h-12 items-center gap-2 rounded-lg px-7 text-[14px] font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bright"
-              >
-                Join the waitlist <ArrowRight className="h-4 w-4" />
-              </a>
-              <a
-                href="#terminal"
-                className="btn-3d-ghost inline-flex h-12 items-center rounded-lg border border-white/15 bg-white/[0.04] px-7 text-[14px] font-medium text-ink backdrop-blur-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bright"
-              >
-                Explore the platform
-              </a>
-            </div>
-          </Reveal>
+          <div className="max-w-3xl">
+            <Reveal>
+              <Image
+                src="/clouds-exchange-nobg.png"
+                alt=""
+                width={56}
+                height={56}
+                className="h-14 w-14 object-contain drop-shadow-[0_6px_20px_rgba(59,130,246,0.35)]"
+              />
+            </Reveal>
+            <Reveal delay={100} blur>
+              <h1 className="mt-7 text-balance text-[44px] font-semibold leading-[1.02] tracking-[-0.035em] sm:text-[64px] lg:text-[84px]">
+                Trade beyond
+                <br />
+                <span className="bg-gradient-to-r from-ink via-ink to-ink-2 bg-clip-text text-transparent">
+                  the ordinary.
+                </span>
+              </h1>
+            </Reveal>
+            <Reveal delay={200} blur>
+              <p className="mt-7 max-w-xl text-pretty text-[16px] leading-relaxed text-ink-2 sm:text-[17px]">
+                Discover emerging tokens, track smart money, and trade across Solana
+                and {EVM_CHAIN_COUNT} EVM chains from one unified terminal.
+              </p>
+            </Reveal>
+            <Reveal delay={300}>
+              <div className="mt-10 flex flex-col items-start gap-3 sm:flex-row">
+                <a
+                  href="#waitlist"
+                  className="btn-3d inline-flex h-12 items-center gap-2 rounded-lg px-8 text-[14px] font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bright"
+                >
+                  Join the waitlist <ArrowRight className="h-4 w-4" />
+                </a>
+                <a
+                  href="#terminal"
+                  className="btn-3d-ghost inline-flex h-12 items-center rounded-lg border border-white/15 bg-white/[0.04] px-8 text-[14px] font-medium text-ink backdrop-blur-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bright"
+                >
+                  Explore the platform
+                </a>
+              </div>
+            </Reveal>
+          </div>
         </div>
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-bg to-transparent" />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-48 bg-gradient-to-t from-bg via-bg/60 to-transparent" />
       </section>
 
       <ChainMarquee />

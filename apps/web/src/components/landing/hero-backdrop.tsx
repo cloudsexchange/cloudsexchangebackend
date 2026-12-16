@@ -36,10 +36,11 @@ export function HeroBackdrop() {
           fetchPriority="high"
         />
       </div>
-      {/* Cinematic grade: deep navy unification + readability gradients. */}
-      <div className="absolute inset-0 bg-bg/35" />
-      <div className="absolute inset-0 bg-gradient-to-b from-bg/80 via-bg/25 to-bg" />
-      <div className="absolute inset-0 bg-[radial-gradient(80%_60%_at_50%_45%,transparent_30%,rgba(5,6,8,0.55)_100%)]" />
+      {/* Cinematic grade: keep the photograph present — light unifying
+          wash, readability gradients only where text/nav sit. */}
+      <div className="absolute inset-0 bg-bg/15" />
+      <div className="absolute inset-0 bg-gradient-to-b from-bg/70 via-bg/15 to-bg/80" />
+      <div className="absolute inset-0 bg-[radial-gradient(90%_70%_at_65%_40%,transparent_35%,rgba(5,6,8,0.4)_100%)]" />
     </div>
   );
 }

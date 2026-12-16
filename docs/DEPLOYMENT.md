@@ -124,6 +124,32 @@ must be the public `https://` endpoint: Vercel cannot reach Railway private
 networking. `SOLANA_INDEXER_ALLOW_LOCAL_ONLY=true` exists only for local
 diagnostics and disables distribution to the app.
 
+### pump.fun real-time feed (PumpPortal)
+
+The worker also runs a PumpPortal feed alongside Helius. It is the lowest-latency
+source for pump.fun launches and swaps, and it keeps working when the Helius
+WebSocket is reconnecting.
+
+- Discovery (`subscribeNewToken`, `subscribeMigration`) is free and needs no key.
+- Real-time swaps (`subscribeTokenTrade`) need `PUMPPORTAL_API_KEY`, which is
+  issued for a wallet funded with at least 0.02 SOL. Without the key the worker
+  still publishes new-token and migration events; it just has no pump.fun trade
+  prints.
+- Because `subscribeTokenTrade` is metered, the worker watches only mints
+  discovered in the last 30 minutes (max 300) and unsubscribes as they age out.
+
+Set on the Railway service:
+
+```
+PUMPPORTAL_ENABLED=true
+PUMPPORTAL_WS_URL=wss://pumpportal.fun/api/data
+PUMPPORTAL_API_KEY=<key from pumpportal.fun, linked to a funded wallet>
+```
+
+Leave `PUMPPORTAL_API_KEY` empty to run discovery-only. `PUMPPORTAL_ENABLED=false`
+disables the feed entirely. The worker status appears as `pumpportal` in
+`/api/v1/indexer/solana/health` and in the admin diagnostics page.
+
 On Vercel, set:
 
 ```

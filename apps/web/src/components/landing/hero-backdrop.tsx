@@ -4,7 +4,7 @@ import Image from "next/image";
 import { useEffect, useRef } from "react";
 
 /**
- * Hero backdrop: the site's key art (header.png, optimized to JPEG).
+ * Hero backdrop: the site's key art (header.png → 2560px WebP).
  * A slow
  * ken-burns drift and scroll parallax. Both effects are disabled under
  * prefers-reduced-motion.
@@ -29,7 +29,7 @@ export function HeroBackdrop() {
         {/* eslint-disable-next-line @next/next/no-img-element -- fullscreen backdrop, next/image fill would fight the parallax transform */}
         <img
           ref={imgRef}
-          src="/header-banner.jpg"
+          src="/header-banner.webp"
           alt=""
           className="h-full w-full object-cover will-change-transform"
           style={{ objectPosition: "center 42%" }}

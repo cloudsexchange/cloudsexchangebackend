@@ -110,7 +110,7 @@ function SecurityFlagsMock() {
     { label: "Top-10 concentration", value: "38% of supply", ok: false },
   ];
   return (
-    <div className="overflow-hidden rounded-xl border border-line bg-panel shadow-[0_24px_60px_-20px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.05)]">
+    <div className="overflow-hidden rounded-xl border border-line bg-panel shadow-[0_24px_60px_-20px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.05)] ring-1 ring-inset ring-white/[0.06]">
       <div className="border-b border-line px-4 py-2.5 text-[11px] font-medium uppercase tracking-wider text-ink-2">
         Security check
       </div>
@@ -148,22 +148,13 @@ export function LandingPage() {
           edge-to-edge behind the navigation. */}
       <section className="relative -mt-16 overflow-hidden">
         <HeroBackdrop />
-        <div className="relative mx-auto flex min-h-[100svh] max-w-7xl flex-col justify-end px-4 pb-24 pt-28 sm:px-8 sm:pb-28">
+        <div className="relative mx-auto flex min-h-[100svh] max-w-5xl flex-col items-center justify-center px-4 pb-24 pt-28 text-center sm:px-8">
           {/* Cool light bloom behind the headline. */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute bottom-0 left-0 h-[480px] w-[720px] rounded-full bg-[radial-gradient(closest-side,rgba(59,130,246,0.14),transparent)]"
+            className="pointer-events-none absolute left-1/2 top-1/2 h-[480px] w-[820px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(closest-side,rgba(59,130,246,0.13),transparent)]"
           />
           <div className="max-w-3xl">
-            <Reveal>
-              <Image
-                src="/clouds-exchange-nobg.png"
-                alt=""
-                width={56}
-                height={56}
-                className="h-14 w-14 object-contain drop-shadow-[0_6px_20px_rgba(59,130,246,0.35)]"
-              />
-            </Reveal>
             <Reveal delay={100} blur>
               <h1 className="mt-7 text-balance text-[44px] font-semibold leading-[1.02] tracking-[-0.035em] sm:text-[64px] lg:text-[84px]">
                 Trade beyond
@@ -174,13 +165,13 @@ export function LandingPage() {
               </h1>
             </Reveal>
             <Reveal delay={200} blur>
-              <p className="mt-7 max-w-xl text-pretty text-[16px] leading-relaxed text-ink-2 sm:text-[17px]">
+              <p className="mx-auto mt-7 max-w-xl text-pretty text-[16px] leading-relaxed text-ink-2 sm:text-[17px]">
                 Discover emerging tokens, track smart money, and trade across Solana
                 and {EVM_CHAIN_COUNT} EVM chains from one unified terminal.
               </p>
             </Reveal>
             <Reveal delay={300}>
-              <div className="mt-10 flex flex-col items-start gap-3 sm:flex-row">
+              <div className="mt-10 flex flex-col items-center justify-center gap-3 sm:flex-row">
                 <a
                   href="#waitlist"
                   className="btn-3d inline-flex h-12 items-center gap-2 rounded-lg px-8 text-[14px] font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bright"
@@ -254,7 +245,7 @@ export function LandingPage() {
                 >
                   <Reveal className="group min-w-0">
                     <div className="flex items-center gap-4">
-                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-line-strong bg-elevated text-brand-bright transition-colors duration-300 group-hover:border-brand/60 group-hover:bg-brand-dim">
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-line-strong bg-elevated text-brand-bright shadow-[inset_0_1px_0_rgba(255,255,255,0.07)] ring-1 ring-inset ring-white/[0.05] transition-colors duration-300 group-hover:border-brand/60 group-hover:bg-brand-dim">
                         <row.icon className="icon-pop h-5 w-5" />
                       </span>
                       <div>
@@ -307,7 +298,7 @@ export function LandingPage() {
                 {LIVE_CHAINS.map((chain) => (
                   <div
                     key={chain.id}
-                    className="flex items-center gap-2.5 rounded-lg border border-line bg-panel px-3.5 py-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition-all duration-300 hover:-translate-y-0.5 hover:border-line-strong hover:bg-elevated hover:shadow-[0_10px_24px_-12px_rgba(0,0,0,0.8)]"
+                    className="flex items-center gap-2.5 rounded-lg border border-line bg-panel px-3.5 py-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] ring-1 ring-inset ring-white/[0.05] transition-all duration-300 hover:-translate-y-0.5 hover:border-line-strong hover:bg-elevated hover:shadow-[0_10px_24px_-12px_rgba(0,0,0,0.8)]"
                   >
                     <ChainIcon chain={chain.id} size={18} />
                     <span className="text-[13px] font-medium text-ink">{chain.name}</span>
@@ -343,7 +334,7 @@ export function LandingPage() {
           <div className="mt-12 grid gap-px overflow-hidden rounded-xl border border-line bg-line sm:grid-cols-2">
             {REWARD_CARDS.map((card, i) => (
               <Reveal key={card.title} delay={i * 100} className="group bg-panel">
-                <div className="h-full bg-panel p-8 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition-colors duration-300 group-hover:bg-elevated">
+                <div className="h-full bg-panel p-8 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] ring-1 ring-inset ring-white/[0.05] transition-colors duration-300 group-hover:bg-elevated">
                   <card.icon className="icon-pop h-5 w-5 text-brand-bright" />
                   <h3 className="mt-4 text-[17px] font-semibold">{card.title}</h3>
                   <p className="mt-2.5 text-[13.5px] leading-relaxed text-ink-2">{card.body}</p>

@@ -58,7 +58,7 @@ export function WaitlistForm() {
             placeholder="you@example.com"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            className="h-12 w-full rounded-lg border border-line-strong bg-elevated px-3.5 text-[14px] text-ink shadow-[inset_0_2px_5px_rgba(0,0,0,0.5)] placeholder:text-ink-2 transition-shadow focus:border-brand focus:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            className="h-12 w-full rounded-lg border border-line-strong bg-elevated px-3.5 text-[14px] text-ink shadow-[inset_0_2px_5px_rgba(0,0,0,0.5)] placeholder:text-ink-2 transition-shadow focus:border-brand focus:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:shadow-[0_0_0_4px_rgba(59,130,246,0.18),inset_0_2px_5px_rgba(0,0,0,0.5)]"
           />
         </div>
         <div className="w-full sm:w-44">
@@ -70,7 +70,7 @@ export function WaitlistForm() {
             placeholder="@username"
             value={twitter}
             onChange={(e) => setTwitter(e.target.value)}
-            className="h-12 w-full rounded-lg border border-line bg-elevated px-3.5 text-[14px] text-ink shadow-[inset_0_2px_5px_rgba(0,0,0,0.5)] placeholder:text-ink-2 transition-shadow focus:border-brand focus:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            className="h-12 w-full rounded-lg border border-line bg-elevated px-3.5 text-[14px] text-ink shadow-[inset_0_2px_5px_rgba(0,0,0,0.5)] placeholder:text-ink-2 transition-shadow focus:border-brand focus:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:shadow-[0_0_0_4px_rgba(59,130,246,0.18),inset_0_2px_5px_rgba(0,0,0,0.5)]"
           />
         </div>
       </div>

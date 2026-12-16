@@ -47,7 +47,7 @@ function ChainChip({ id }: { id: string }) {
 /** Compact market table — the Trenches/Pulse view. */
 export function MarketTableMock({ rows = ROWS }: { rows?: typeof ROWS }) {
   return (
-    <div className="overflow-x-auto rounded-xl border border-line bg-panel shadow-[0_24px_60px_-20px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.05)]">
+    <div className="overflow-x-auto rounded-xl border border-line bg-panel shadow-[0_24px_60px_-20px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.05)] ring-1 ring-inset ring-white/[0.06]">
       <div className="flex min-w-[560px] items-center gap-3 border-b border-line px-3.5 py-2.5 text-[11px] font-medium uppercase tracking-wider text-ink-2">
         <span className="w-28">Token</span>
         <span className="w-16 text-right">Price</span>
@@ -102,7 +102,7 @@ export function ChartMock() {
     return { x, up, h, l, o: base + (up ? 4 : -4), c: base + (up ? -2 : 4) };
   });
   return (
-    <div className="overflow-hidden rounded-xl border border-line bg-panel shadow-[0_24px_60px_-20px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.05)]">
+    <div className="overflow-hidden rounded-xl border border-line bg-panel shadow-[0_24px_60px_-20px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.05)] ring-1 ring-inset ring-white/[0.06]">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-3 py-2">
         <span className="text-[12px] font-semibold text-ink">NOVA / SOL</span>
         <span className="rounded border border-line px-1.5 py-0.5 text-[9px] text-ink-2">1m</span>
@@ -143,7 +143,7 @@ export function ChartMock() {
 /** Trade ticket — buy/sell panel. */
 export function TradeTicketMock() {
   return (
-    <div className="overflow-hidden rounded-xl border border-line bg-panel shadow-[0_24px_60px_-20px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.05)]">
+    <div className="overflow-hidden rounded-xl border border-line bg-panel shadow-[0_24px_60px_-20px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.05)] ring-1 ring-inset ring-white/[0.06]">
       <div className="flex items-center gap-2 border-b border-line px-3 py-2">
         <span className="rounded bg-up/15 px-2 py-0.5 text-[11px] font-semibold text-up">Buy</span>
         <span className="rounded px-2 py-0.5 text-[11px] font-semibold text-ink-2">Sell</span>
@@ -187,7 +187,7 @@ export function TradesFeedMock() {
     { side: "sell", who: "2nWc…Jd1", amt: "5.8 SOL", sym: "VLT", up: false },
   ];
   return (
-    <div className="overflow-hidden rounded-xl border border-line bg-panel shadow-[0_24px_60px_-20px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.05)]">
+    <div className="overflow-hidden rounded-xl border border-line bg-panel shadow-[0_24px_60px_-20px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.05)] ring-1 ring-inset ring-white/[0.06]">
       <div className="border-b border-line px-3.5 py-2.5 text-[11px] font-medium uppercase tracking-wider text-ink-2">
         Live trades
       </div>
@@ -224,7 +224,7 @@ export function TerminalPreview({ variant = "hero" }: { variant?: "hero" | "show
   }
   return (
     <div className="relative">
-      <div className="overflow-hidden rounded-xl border border-line-strong bg-surface shadow-[0_24px_80px_-24px_rgba(0,0,0,0.9)]">
+      <div className="overflow-hidden rounded-xl border border-line-strong bg-surface shadow-[0_24px_80px_-24px_rgba(0,0,0,0.9)] ring-1 ring-inset ring-white/[0.07]">
         <div className="flex items-center gap-2 border-b border-line px-3 py-2">
           <span className="h-2 w-2 rounded-full bg-line-strong" />
           <span className="h-2 w-2 rounded-full bg-line-strong" />

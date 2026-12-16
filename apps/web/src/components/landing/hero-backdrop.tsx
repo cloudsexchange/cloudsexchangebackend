@@ -4,9 +4,8 @@ import Image from "next/image";
 import { useEffect, useRef } from "react";
 
 /**
- * Hero backdrop: NASA Spitzer Rho Ophiuchi dust-cloud photography
- * (PIA10182, public domain), color-graded to the navy/teal
- * brand palette, with a slow
+ * Hero backdrop: the site's key art (header.png, optimized to JPEG).
+ * A slow
  * ken-burns drift and scroll parallax. Both effects are disabled under
  * prefers-reduced-motion.
  */
@@ -30,10 +29,10 @@ export function HeroBackdrop() {
         {/* eslint-disable-next-line @next/next/no-img-element -- fullscreen backdrop, next/image fill would fight the parallax transform */}
         <img
           ref={imgRef}
-          src="/hero-space.jpg"
+          src="/header-banner.jpg"
           alt=""
           className="h-full w-full object-cover will-change-transform"
-          style={{ objectPosition: "center 35%" }}
+          style={{ objectPosition: "center 42%" }}
           fetchPriority="high"
         />
       </div>

@@ -2,14 +2,17 @@ import Image from "next/image";
 import Link from "next/link";
 import {
   ArrowRight,
-  Bell,
   CandlestickChart,
   Copy,
   Eye,
+  Gift,
   LineChart,
+  MessageCircle,
   Radar,
   ShieldCheck,
   Star,
+  Trophy,
+  Users,
   Wallet,
 } from "lucide-react";
 import { CHAINS } from "@clouds/core";
@@ -17,6 +20,7 @@ import { LandingNav } from "./landing-nav";
 import { MarketTableMock, TerminalPreview } from "./terminal-mock";
 import { WaitlistForm } from "./waitlist-form";
 import { LandingFaq } from "./faq";
+import { Reveal } from "./reveal";
 
 /**
  * Public pre-launch landing page. Rendered at "/" for logged-out visitors
@@ -27,6 +31,7 @@ import { LandingFaq } from "./faq";
 
 const LIVE_CHAINS = CHAINS.filter((c) => c.status !== "coming_soon");
 const ROADMAP_CHAINS = CHAINS.filter((c) => c.status === "coming_soon");
+const EVM_CHAIN_COUNT = LIVE_CHAINS.filter((c) => c.id !== "solana").length;
 
 const VALUE_ROWS = [
   {
@@ -38,8 +43,8 @@ const VALUE_ROWS = [
   {
     n: "02",
     title: "Trade from one ticket",
-    body: "One ticket for market, limit, and DCA orders on every supported chain. Connect an external wallet or use the non-custodial embedded wallet — keys stay yours either way.",
-    points: ["Market, limit and DCA orders", "Embedded + external wallets", "Jupiter and 0x routing"],
+    body: "One ticket for market, limit, stop-loss, take-profit and DCA orders on every supported chain. Connect an external wallet or use the non-custodial embedded wallet — keys stay yours either way.",
+    points: ["Limit, TP/SL and DCA orders", "Embedded + external wallets", "One account across every chain"],
   },
   {
     n: "03",
@@ -90,6 +95,16 @@ const FEATURES = [
     title: "Watchlist and portfolio",
     body: "Track tokens across chains, monitor P&L, and review every fill in one portfolio view.",
   },
+  {
+    icon: Users,
+    title: "Wallet and social trackers",
+    body: "Follow the wallets and accounts you trust. Every buy, sell, and callout they make lands in your feed — on whichever chain it happens.",
+  },
+  {
+    icon: MessageCircle,
+    title: "Community callouts",
+    body: "Traders flag tokens with context and conviction. Callouts carry the tracker's record, so you can weigh the source before you ape.",
+  },
 ];
 
 const SHOWCASE_POINTS = [
@@ -97,6 +112,19 @@ const SHOWCASE_POINTS = [
   "Live buy/sell tape on every token",
   "One-second candles where liquidity supports them",
   "Watchlists synced across devices",
+];
+
+const REWARD_CARDS = [
+  {
+    icon: Gift,
+    title: "Referral rewards",
+    body: "Share your link and earn a share of platform fees from every trader you bring in. Rewards accrue automatically and are computed from recorded fees — visible in your dashboard.",
+  },
+  {
+    icon: Trophy,
+    title: "Trader leaderboard",
+    body: "A public leaderboard ranks traders by results. Your record is verifiable on-chain activity, not self-reported claims.",
+  },
 ];
 
 /** Mirrors the terminal's token security panel — checks that run pre-trade. */
@@ -146,33 +174,41 @@ export function LandingPage() {
         <div className="pointer-events-none absolute inset-x-0 top-0 h-[480px] bg-[radial-gradient(60%_50%_at_50%_0%,rgba(29,111,242,0.10),transparent_70%)]" />
         <div className="relative mx-auto flex min-h-[calc(100svh-3.5rem)] max-w-6xl flex-col items-center justify-center px-4 pb-14 pt-14 sm:px-6">
           <div className="mx-auto max-w-2xl text-center">
-            <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-line bg-panel px-3 py-1 text-[11px] font-medium text-ink-2">
-              <span className="h-1.5 w-1.5 rounded-full bg-brand-bright" />
-              Early access — waitlist open
-            </div>
-            <h1 className="text-balance text-[34px] font-semibold leading-[1.08] tracking-tight sm:text-[48px]">
-              Trade the market.
-              <br />
-              <span className="text-ink-2">Not the interface — every chain, one terminal.</span>
-            </h1>
-            <p className="mx-auto mt-5 max-w-xl text-pretty text-[14.5px] leading-relaxed text-ink-2">
-              Discover emerging tokens, track smart money, and execute across Solana and
-              major EVM chains from one unified trading terminal.
-            </p>
-            <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
-              <a
-                href="#waitlist"
-                className="inline-flex h-11 items-center gap-2 rounded-md bg-brand px-6 text-[13.5px] font-semibold text-white transition-colors hover:bg-brand-bright"
-              >
-                Join the waitlist <ArrowRight className="h-4 w-4" />
-              </a>
-              <a
-                href="#terminal"
-                className="inline-flex h-11 items-center rounded-md border border-line-strong px-6 text-[13.5px] font-medium text-ink-2 transition-colors hover:border-ink-3 hover:text-ink"
-              >
-                Explore the platform
-              </a>
-            </div>
+            <Reveal>
+              <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-line bg-panel px-3 py-1 text-[11px] font-medium text-ink-2">
+                <span className="h-1.5 w-1.5 rounded-full bg-brand-bright" />
+                Early access — waitlist open
+              </div>
+            </Reveal>
+            <Reveal delay={90}>
+              <h1 className="text-balance text-[34px] font-semibold leading-[1.08] tracking-tight sm:text-[48px]">
+                Trade the market.
+                <br />
+                <span className="text-ink-2">Not the interface — every chain, one terminal.</span>
+              </h1>
+            </Reveal>
+            <Reveal delay={180}>
+              <p className="mx-auto mt-5 max-w-xl text-pretty text-[14.5px] leading-relaxed text-ink-2">
+                Discover emerging tokens, track smart money, and execute across Solana and{" "}
+                {EVM_CHAIN_COUNT} EVM chains from one unified trading terminal.
+              </p>
+            </Reveal>
+            <Reveal delay={270}>
+              <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
+                <a
+                  href="#waitlist"
+                  className="inline-flex h-11 items-center gap-2 rounded-md bg-brand px-6 text-[13.5px] font-semibold text-white transition-colors hover:bg-brand-bright"
+                >
+                  Join the waitlist <ArrowRight className="h-4 w-4" />
+                </a>
+                <a
+                  href="#terminal"
+                  className="inline-flex h-11 items-center rounded-md border border-line-strong px-6 text-[13.5px] font-medium text-ink-2 transition-colors hover:border-ink-3 hover:text-ink"
+                >
+                  Explore the platform
+                </a>
+              </div>
+            </Reveal>
           </div>
         </div>
       </section>
@@ -180,7 +216,9 @@ export function LandingPage() {
       {/* Product preview — the terminal itself, directly under the hero */}
       <section className="pt-6">
         <div className="mx-auto max-w-6xl px-4 pb-20 sm:px-6">
-          <TerminalPreview />
+          <Reveal>
+            <TerminalPreview />
+          </Reveal>
           <p className="mt-3 text-center text-[11px] text-ink-2">
             Interface preview — figures shown are illustrative, not live market data.
           </p>
@@ -191,15 +229,17 @@ export function LandingPage() {
       <section className="border-t border-line">
         <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6 sm:py-28">
           <div className="max-w-xl">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-brand-bright">The terminal</p>
-            <h2 className="mt-3 text-[26px] font-semibold tracking-tight sm:text-[32px]">
-              Everything you need to find your next trade.
-            </h2>
+            <Reveal>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-brand-bright">The terminal</p>
+              <h2 className="mt-3 text-[26px] font-semibold tracking-tight sm:text-[32px]">
+                Everything you need to find your next trade.
+              </h2>
+            </Reveal>
           </div>
           <div className="mt-12 divide-y divide-line border-y border-line">
-            {VALUE_ROWS.map((row) => (
+            {VALUE_ROWS.map((row, i) => (
+              <Reveal key={row.n} delay={i * 90}>
               <div
-                key={row.n}
                 className="grid gap-4 py-8 sm:grid-cols-[64px_minmax(0,1fr)_minmax(0,1.1fr)] sm:gap-8"
               >
                 <span className="font-mono text-[12px] text-ink-2">{row.n}</span>
@@ -216,10 +256,11 @@ export function LandingPage() {
                   </ul>
                 </div>
               </div>
+              </Reveal>
             ))}
           </div>
           <div className="mt-10">
-            <MarketTableMock />
+            <Reveal><MarketTableMock /></Reveal>
           </div>
         </div>
       </section>
@@ -229,6 +270,7 @@ export function LandingPage() {
         <div className="mx-auto max-w-6xl scroll-mt-16 px-4 py-20 sm:px-6 sm:py-28">
           <div className="grid grid-cols-[minmax(0,1fr)] gap-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,4fr)] lg:items-start">
             <div className="min-w-0 lg:sticky lg:top-24">
+              <Reveal>
               <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-brand-bright">Terminal</p>
               <h2 className="mt-3 text-[26px] font-semibold tracking-tight sm:text-[32px]">
                 Built for the speed of the market.
@@ -246,9 +288,12 @@ export function LandingPage() {
                   </li>
                 ))}
               </ul>
+              </Reveal>
             </div>
             <div className="min-w-0">
-              <TerminalPreview variant="showcase" />
+              <Reveal delay={120}>
+                <TerminalPreview variant="showcase" />
+              </Reveal>
             </div>
           </div>
         </div>
@@ -259,6 +304,7 @@ export function LandingPage() {
         <div className="mx-auto max-w-6xl scroll-mt-16 px-4 py-20 sm:px-6 sm:py-28">
           <div className="grid grid-cols-[minmax(0,1fr)] gap-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,4fr)] lg:items-start">
             <div className="min-w-0">
+              <Reveal>
               <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-brand-bright">Features</p>
               <h2 className="mt-3 text-[26px] font-semibold tracking-tight sm:text-[32px]">
                 A terminal, not a wrapper.
@@ -268,18 +314,23 @@ export function LandingPage() {
                 placeholders, no vaporware tiles.
               </p>
               <div className="mt-8 lg:hidden"><SecurityFlagsMock /></div>
+              </Reveal>
             </div>
             <div className="hidden min-w-0 lg:block lg:sticky lg:top-24">
-              <SecurityFlagsMock />
+              <Reveal delay={120}>
+                <SecurityFlagsMock />
+              </Reveal>
             </div>
           </div>
           <div className="mt-12 grid gap-px overflow-hidden rounded-lg border border-line bg-line sm:grid-cols-2">
-            {FEATURES.map((feature) => (
-              <div key={feature.title} className="bg-panel p-5 transition-colors hover:bg-elevated">
+            {FEATURES.map((feature, i) => (
+              <Reveal key={feature.title} delay={(i % 2) * 80 + Math.floor(i / 2) * 40} className="bg-panel">
+              <div className="h-full bg-panel p-5 transition-colors hover:bg-elevated">
                 <feature.icon className="h-[18px] w-[18px] text-brand-bright" />
                 <h3 className="mt-3 text-[13.5px] font-semibold">{feature.title}</h3>
                 <p className="mt-1.5 text-[12.5px] leading-relaxed text-ink-2">{feature.body}</p>
               </div>
+              </Reveal>
             ))}
           </div>
         </div>
@@ -290,6 +341,7 @@ export function LandingPage() {
         <div className="mx-auto max-w-6xl scroll-mt-16 px-4 py-20 sm:px-6 sm:py-24">
           <div className="grid grid-cols-[minmax(0,1fr)] gap-10 lg:grid-cols-2 lg:items-center">
             <div className="min-w-0">
+              <Reveal>
               <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-brand-bright">Ecosystem</p>
               <h2 className="mt-3 text-[26px] font-semibold tracking-tight sm:text-[30px]">
                 One terminal. Multiple ecosystems.
@@ -298,8 +350,10 @@ export function LandingPage() {
                 The same discovery feeds, charts, and execution stack run on every
                 chain we support — switch networks without switching tools.
               </p>
+              </Reveal>
             </div>
             <div className="min-w-0">
+              <Reveal delay={120}>
               <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-brand-bright">Live now</p>
               <div className="mt-4 flex flex-wrap gap-2">
                 {LIVE_CHAINS.map((chain) => (
@@ -317,16 +371,47 @@ export function LandingPage() {
                   On the roadmap: {ROADMAP_CHAINS.map((c) => c.name).join(", ")}.
                 </p>
               ) : null}
+              </Reveal>
             </div>
           </div>
         </div>
       </section>
 
-      {/* G — Waitlist CTA */}
+      {/* G — Rewards */}
+      <section id="rewards" className="border-t border-line">
+        <div className="mx-auto max-w-6xl scroll-mt-16 px-4 py-20 sm:px-6 sm:py-24">
+          <div className="max-w-xl">
+            <Reveal>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-brand-bright">Rewards</p>
+              <h2 className="mt-3 text-[26px] font-semibold tracking-tight sm:text-[30px]">
+                Trading pays you back.
+              </h2>
+              <p className="mt-4 text-[13.5px] leading-relaxed text-ink-2">
+                Activity in the terminal feeds real rewards — referral earnings and
+                a public record of performance, not points you can't verify.
+              </p>
+            </Reveal>
+          </div>
+          <div className="mt-10 grid gap-px overflow-hidden rounded-lg border border-line bg-line sm:grid-cols-2">
+            {REWARD_CARDS.map((card, i) => (
+              <Reveal key={card.title} delay={i * 100} className="bg-panel">
+                <div className="h-full bg-panel p-6">
+                  <card.icon className="h-[18px] w-[18px] text-brand-bright" />
+                  <h3 className="mt-3 text-[15px] font-semibold">{card.title}</h3>
+                  <p className="mt-2 text-[12.5px] leading-relaxed text-ink-2">{card.body}</p>
+                </div>
+              </Reveal>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* H — Waitlist CTA */}
       <section id="waitlist" className="border-t border-line">
         <div className="mx-auto max-w-6xl scroll-mt-16 px-4 py-20 sm:px-6 sm:py-28">
           <div className="grid grid-cols-[minmax(0,1fr)] gap-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,4fr)] lg:items-center">
             <div className="min-w-0">
+              <Reveal>
               <h2 className="text-[26px] font-semibold tracking-tight sm:text-[32px]">
                 Get early access to Clouds.exchange.
               </h2>
@@ -335,9 +420,12 @@ export function LandingPage() {
                 across crypto markets. Spots are limited while we onboard
                 early users.
               </p>
+              </Reveal>
             </div>
             <div className="min-w-0">
-              <WaitlistForm />
+              <Reveal delay={120}>
+                <WaitlistForm />
+              </Reveal>
             </div>
           </div>
         </div>
@@ -346,20 +434,24 @@ export function LandingPage() {
       {/* H — FAQ */}
       <section id="faq" className="border-t border-line bg-surface/50">
         <div className="mx-auto max-w-3xl scroll-mt-16 px-4 py-20 sm:px-6 sm:py-24">
-          <h2 className="text-center text-[24px] font-semibold tracking-tight sm:text-[28px]">
-            Questions, answered.
-          </h2>
+          <Reveal>
+            <h2 className="text-center text-[24px] font-semibold tracking-tight sm:text-[28px]">
+              Questions, answered.
+            </h2>
+          </Reveal>
           <div className="mt-10">
             <LandingFaq />
           </div>
-          <div className="mt-10 text-center">
-            <a
-              href="#waitlist"
-              className="inline-flex h-10 items-center gap-2 rounded-md bg-brand px-5 text-[13px] font-semibold text-white transition-colors hover:bg-brand-bright"
-            >
-              Join the waitlist <ArrowRight className="h-4 w-4" />
-            </a>
-          </div>
+          <Reveal delay={140}>
+            <div className="mt-10 text-center">
+              <a
+                href="#waitlist"
+                className="inline-flex h-10 items-center gap-2 rounded-md bg-brand px-5 text-[13px] font-semibold text-white transition-colors hover:bg-brand-bright"
+              >
+                Join the waitlist <ArrowRight className="h-4 w-4" />
+              </a>
+            </div>
+          </Reveal>
         </div>
       </section>
 
@@ -388,6 +480,7 @@ export function LandingPage() {
                   <li><a href="#terminal" className="inline-flex items-center py-3.5 -my-2 transition-colors hover:text-ink">Terminal</a></li>
                   <li><a href="#features" className="inline-flex items-center py-3.5 -my-2 transition-colors hover:text-ink">Features</a></li>
                   <li><a href="#ecosystem" className="inline-flex items-center py-3.5 -my-2 transition-colors hover:text-ink">Ecosystem</a></li>
+                  <li><a href="#rewards" className="inline-flex items-center py-3.5 -my-2 transition-colors hover:text-ink">Rewards</a></li>
                   <li><Link href="/login" className="inline-flex items-center py-3.5 -my-2 transition-colors hover:text-ink">Sign in</Link></li>
                 </ul>
               </div>

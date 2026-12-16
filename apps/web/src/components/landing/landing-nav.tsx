@@ -9,6 +9,7 @@ const LINKS = [
   { href: "#terminal", label: "Terminal" },
   { href: "#features", label: "Features" },
   { href: "#ecosystem", label: "Ecosystem" },
+  { href: "#rewards", label: "Rewards" },
   { href: "#faq", label: "FAQ" },
 ];
 
@@ -25,7 +26,7 @@ export function LandingNav() {
 
   return (
     <header
-      className={`sticky top-0 z-50 border-b transition-colors duration-200 ${
+      className={`landing-nav-in sticky top-0 z-50 border-b transition-colors duration-200 ${
         scrolled ? "border-line bg-bg/90 backdrop-blur-md" : "border-transparent bg-bg"
       }`}
     >

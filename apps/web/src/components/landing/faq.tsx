@@ -25,6 +25,10 @@ const FAQS = [
     a: "Enter your email in the waitlist form on this page. We review signups continuously and invite members in batches. Your X handle is optional but helps us reach you.",
   },
   {
+    q: "How do referrals and rewards work?",
+    a: "Every account gets a referral link. When a trader you invite executes swaps, you earn a share of the platform fees they generate — rewards are computed from recorded fees and visible in your dashboard. A public leaderboard ranks traders by verified on-chain results.",
+  },
+  {
     q: "Will there be fees for trading?",
     a: "Trades route through standard DEX liquidity, so network and swap fees apply as usual. Clouds may apply a small platform fee on executed swaps — final fee terms will be published before general availability.",
   },

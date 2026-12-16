@@ -1,4 +1,5 @@
 import { Redis } from "@upstash/redis";
+import { instrumentRedis, noteCacheAccess } from "@/lib/redis-ops";
 
 type Entry = { value: unknown; expiresAt: number; staleUntil: number };
 
@@ -8,11 +9,11 @@ const MAX_ENTRIES = 800;
 
 const redis =
   process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN
-    ? new Redis({
+    ? instrumentRedis(new Redis({
         url: process.env.UPSTASH_REDIS_REST_URL,
         token: process.env.UPSTASH_REDIS_REST_TOKEN,
         automaticDeserialization: true,
-      })
+      }))
     : null;
 
 export const cacheBackend = redis ? "redis" : "memory";
@@ -67,6 +68,7 @@ export async function cached<T>(
   const now = Date.now();
   const local = memory.get(key);
   if (local && local.expiresAt > now) {
+    noteCacheAccess(true);
     return { value: local.value as T, stale: false };
   }
 
@@ -79,9 +81,11 @@ export async function cached<T>(
   const run = (async (): Promise<CachedResult<T>> => {
     const remote = await readRedis<T>(key);
     if (remote != null) {
+      noteCacheAccess(true);
       memory.set(key, { value: remote, expiresAt: now + ttlSeconds * 1000, staleUntil: now + staleSeconds * 1000 });
       return { value: remote, stale: false };
     }
+    noteCacheAccess(false);
 
     try {
       const value = await loader();

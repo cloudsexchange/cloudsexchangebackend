@@ -5,6 +5,7 @@ import { startRemoteSolanaIndexer } from "@/lib/market/remote-solana";
 import { startEvmIndexer } from "@/lib/indexer/evm";
 import { tokenPrices } from "@/lib/market/prices";
 import { cached, cacheGet, cacheSet } from "@/lib/cache";
+import { feedLeadership } from "@/lib/redis-leader";
 import { dexDiscoveryPools, dexPairsForToken, dexTokenImages } from "@/lib/market/dexscreener";
 import { enqueueMobulaMeta, MOBULA_PRIORITY, readMobulaStatsMeta } from "@/lib/market/mobula";
 import { geckoPools } from "@/lib/market/gecko";
@@ -97,6 +98,61 @@ export interface ProviderStatus {
 
 const MAX_TOKENS = 2500;
 const FLUSH_MS = 300;
+
+/**
+ * Activity tiers — derived from real swap flow, never page views.
+ *
+ *  hot:  ≥3 swaps in the trailing 60s          → ~1s effective freshness
+ *  warm: a swap within the last 10 minutes     → seconds-level freshness
+ *  cold: everything else                       → minute-level freshness
+ *
+ * Tiers gate provider enrichment cooldowns and are reported in liveStats so
+ * the cost report can show the hot/warm/cold split. They never remove a
+ * token from discovery — every token stays in the store and snapshot.
+ */
+export type ActivityTier = "hot" | "warm" | "cold";
+
+interface ActivityWindow {
+  /** Epoch ms when the current 60s counting window started. */
+  windowStart: number;
+  count: number;
+  lastTradeAt: number;
+}
+
+const ACTIVITY_WINDOW_MS = 60_000;
+const WARM_ACTIVITY_MS = 10 * 60_000;
+const HOT_MIN_SWAPS = 3;
+const MAX_ACTIVITY_KEYS = 4_000;
+const activity = new Map<string, ActivityWindow>();
+
+function noteTokenActivity(key: string, at = Date.now()): void {
+  const entry = activity.get(key);
+  if (!entry || at - entry.windowStart >= ACTIVITY_WINDOW_MS) {
+    activity.set(key, { windowStart: at, count: 1, lastTradeAt: at });
+  } else {
+    entry.count += 1;
+    entry.lastTradeAt = at;
+  }
+  if (activity.size > MAX_ACTIVITY_KEYS) {
+    const cutoff = at - WARM_ACTIVITY_MS;
+    for (const [k, v] of activity) if (v.lastTradeAt < cutoff) activity.delete(k);
+  }
+}
+
+export function activityTier(key: string, at = Date.now()): ActivityTier {
+  const entry = activity.get(key);
+  if (!entry) return "cold";
+  if (entry.count >= HOT_MIN_SWAPS && at - entry.windowStart < ACTIVITY_WINDOW_MS) return "hot";
+  if (at - entry.lastTradeAt <= WARM_ACTIVITY_MS) return "warm";
+  return "cold";
+}
+
+export function activityTiers(): { hot: number; warm: number; cold: number } {
+  const now = Date.now();
+  const tiers = { hot: 0, warm: 0, cold: 0 };
+  for (const key of store.keys()) tiers[activityTier(key, now)] += 1;
+  return tiers;
+}
 
 const store = new Map<string, LiveToken>();
 const listeners = new Set<(events: LiveEvent[]) => void>();
@@ -297,6 +353,7 @@ function scheduleFlush() {
  */
 export function recordLiveTrade(trade: LiveTrade): LiveTrade | null {
   const key = keyOf(trade.chain, trade.tokenAddress);
+  noteTokenActivity(key);
   const list = tradeBuffer.get(key) ?? [];
   if (list.some((t) => t.txHash === trade.txHash && t.side === trade.side && t.timestamp === trade.timestamp)) {
     return null;
@@ -589,6 +646,7 @@ export function liveStats() {
     tokens: store.size,
     trades: [...tradeBuffer.values()].reduce((sum, list) => sum + list.length, 0),
     listeners: listeners.size,
+    activityTiers: activityTiers(),
     counters: { ...counters },
     providers: Object.fromEntries([...providers.values()].map((p) => [p.name.toLowerCase(), `${p.status}${p.detail ? `:${p.detail}` : ""}`])),
   };
@@ -763,8 +821,14 @@ export async function enrichAndStore(chain: string, address: string, source: str
   // retries for tokens providers have not priced yet.
   const inflight = enrichInflight.get(key);
   if (inflight) return inflight;
+  // Activity-aware cooldown: hot tokens re-enrich every few seconds, warm
+  // every ~12s, and already-priced cold tokens only every ~45s. Tokens with
+  // no price yet always get the fast path so new launches resolve quickly.
+  const tier = activityTier(key);
+  const cooldownMs =
+    tier === "hot" ? 4_000 : tier === "warm" ? 12_000 : existing?.priceUsd != null ? 45_000 : ENRICH_COOLDOWN_MS;
   const lastTry = enrichLastTry.get(key) ?? 0;
-  if (Date.now() - lastTry < ENRICH_COOLDOWN_MS) return;
+  if (Date.now() - lastTry < cooldownMs) return;
   enrichLastTry.set(key, Date.now());
   if (enrichLastTry.size > 5_000) {
     const cutoff = Date.now() - ENRICH_COOLDOWN_MS * 10;
@@ -995,8 +1059,14 @@ export function ensureLiveFeed() {
   if (started) return;
   started = true;
 
-  // Initial backfill so the first snapshot is not empty.
-  void Promise.allSettled([pollGeckoNewPools(), pollDexProfiles(), pollBirdeyeTrending()]);
+  // Leader election: exactly one warm instance polls providers and holds
+  // the expensive upstream sockets. Everyone else serves the shared
+  // snapshot + worker feed, so provider API calls stop multiplying by
+  // instance count.
+  const feedLeader = feedLeadership((leader) => {
+    if (leader) startLeaderFeeds();
+    else stopLeaderFeeds();
+  });
 
   // Warm start: seed this instance's store from the shared Redis snapshot
   // published by warmer instances, then keep publishing our own view union
@@ -1005,17 +1075,22 @@ export function ensureLiveFeed() {
     .then((seed) => { if (seed?.length) hydrateFromSnapshot(seed); })
     .catch(() => undefined);
 
-  // Recurring polls.
+  // Recurring work every instance performs: publish the warm snapshot and,
+  // when this instance is NOT the upstream leader, re-hydrate from it so
+  // provider-sourced fields stay fresh without duplicating provider calls.
   const timers: ReturnType<typeof setInterval>[] = [
-    setInterval(() => void pollGeckoNewPools(), 60_000),
-    setInterval(() => void pollDexProfiles(), 30_000),
-    setInterval(() => void pollBirdeyeTrending(), 45_000),
     setInterval(() => {
       // Only well-populated instances publish — a cold instance must not
       // overwrite a good snapshot with its half-warm store.
       if (store.size < SNAPSHOT_MIN_TOKENS) return;
       void cacheSet(SNAPSHOT_KEY, snapshotTokens(), SNAPSHOT_TTL_S).catch(() => undefined);
     }, SNAPSHOT_WRITE_MS),
+    setInterval(() => {
+      if (feedLeader.isLeader()) return;
+      void cacheGet<LiveToken[]>(SNAPSHOT_KEY)
+        .then((seed) => { if (seed?.length) hydrateFromSnapshot(seed); })
+        .catch(() => undefined);
+    }, 60_000),
   ];
 
   // Chain-level indexers (best-effort, auto-reconnect inside each adapter).
@@ -1099,39 +1174,73 @@ export function ensureLiveFeed() {
     return out;
   };
 
-  startEvmIndexer({
-    onToken: (chain, address, source, hint) => void enrichAndStore(chain, address, source, hint),
-    onTrade: (trade) => {
-      noteChainEvent();
-      recordLiveTrade(trade);
-    },
-    onError: () => noteIndexerError(),
-    onStatus: (chain, status, detail) => {
-      if (status === "open") setProvider("alchemy", "open", chain);
-      else if (status === "connecting") setProvider("alchemy", "connecting", chain);
-      else if (status === "error") setProvider("alchemy", "error", detail);
-      else setProvider("alchemy", "polling", `${chain} reconnecting`);
-    },
-  }, evmSeedPairs);
+  // Leader-only upstream work: provider REST polls plus the expensive
+  // sockets (EVM Alchemy indexer + Birdeye WS). Non-leader instances are
+  // fed by the shared snapshot hydrate loop and the worker event stream.
+  const leaderTimers: ReturnType<typeof setInterval>[] = [];
+  const liveSockets: Array<{ stop?: () => void; close?: () => void }> = [];
+  let leaderFeedsStarted = false;
 
-  // WebSocket feeds (best-effort, auto-reconnect inside the adapter).
-  if (birdeyeConfigured()) {
-    for (const chain of WS_CHAINS) {
-      try {
-        const handle = connectBirdeyeWs(chain, onBirdeyeEvent, (status, detail) => {
-          if (status === "open") setProvider("birdeye", "open");
-          else if (status === "error") setProvider("birdeye", "error", detail);
-          else if (status === "closed") setProvider("birdeye", "polling", "ws closed, REST fallback active");
-        });
-        if (handle) {
-          // Keep handle referenced so it is not GC'd; closed on process exit.
-          void handle.ready.catch(() => undefined);
+  const startLeaderFeeds = () => {
+    if (leaderFeedsStarted) return;
+    leaderFeedsStarted = true;
+
+    // Initial backfill so a fresh leader's first snapshot is not empty.
+    void Promise.allSettled([pollGeckoNewPools(), pollDexProfiles(), pollBirdeyeTrending()]);
+    leaderTimers.push(
+      setInterval(() => void pollGeckoNewPools(), 60_000),
+      setInterval(() => void pollDexProfiles(), 30_000),
+      setInterval(() => void pollBirdeyeTrending(), 45_000),
+    );
+
+    const evmHandle = startEvmIndexer({
+      onToken: (chain, address, source, hint) => void enrichAndStore(chain, address, source, hint),
+      onTrade: (trade) => {
+        noteChainEvent();
+        recordLiveTrade(trade);
+      },
+      onError: () => noteIndexerError(),
+      onStatus: (chain, status, detail) => {
+        if (status === "open") setProvider("alchemy", "open", chain);
+        else if (status === "connecting") setProvider("alchemy", "connecting", chain);
+        else if (status === "error") setProvider("alchemy", "error", detail);
+        else setProvider("alchemy", "polling", `${chain} reconnecting`);
+      },
+    }, evmSeedPairs);
+    liveSockets.push(evmHandle);
+
+    // WebSocket feeds (best-effort, auto-reconnect inside the adapter).
+    if (birdeyeConfigured()) {
+      for (const chain of WS_CHAINS) {
+        try {
+          const handle = connectBirdeyeWs(chain, onBirdeyeEvent, (status, detail) => {
+            if (status === "open") setProvider("birdeye", "open");
+            else if (status === "error") setProvider("birdeye", "error", detail);
+            else if (status === "closed") setProvider("birdeye", "polling", "ws closed, REST fallback active");
+          });
+          if (handle) {
+            liveSockets.push(handle);
+            void handle.ready.catch(() => undefined);
+          }
+        } catch {
+          setProvider("birdeye", "error", "ws init failed");
         }
-      } catch {
-        setProvider("birdeye", "error", "ws init failed");
       }
     }
-  }
+  };
+
+  const stopLeaderFeeds = () => {
+    if (!leaderFeedsStarted) return;
+    leaderFeedsStarted = false;
+    for (const timer of leaderTimers.splice(0)) clearInterval(timer);
+    for (const socket of liveSockets.splice(0)) {
+      try { socket.stop?.() ?? socket.close?.(); } catch { /* ignore */ }
+    }
+    setProvider("alchemy", "polling", "standby (non-leader)");
+    setProvider("birdeye", "polling", "standby (non-leader)");
+    setProvider("geckoterminal", "polling", "standby (non-leader)");
+    setProvider("dexscreener", "polling", "standby (non-leader)");
+  };
 
   statsTimer = setInterval(() => {
     if (listeners.size === 0) return;

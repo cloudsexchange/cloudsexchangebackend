@@ -88,7 +88,17 @@ class FakeRedis {
     return v;
   }
   /** Emulates the SLOT_LUA script: one grant per interval, globally. */
-  async eval(_script: string, keys: string[], args: string[]): Promise<unknown> {
+  async eval(script: string, keys: string[], args: string[]): Promise<unknown> {
+    // ENQUEUE_LUA: claim seen key, enforce depth, enqueue.
+    if (script.includes("ZCARD")) {
+      const [seenKey, queueKey] = keys;
+      if (this.strings.has(seenKey)) return -1;
+      const z = this.zsets.get(queueKey);
+      if ((z?.size ?? 0) >= Number(args[0])) return -2;
+      this.strings.set(seenKey, "1");
+      this.zset(queueKey).set(args[3], Number(args[2]));
+      return 1;
+    }
     const [key] = keys;
     const now = Number(args[0]);
     const interval = Number(args[1]);
@@ -154,6 +164,15 @@ describe("MobulaWorker", () => {
     expect(await w.enqueue("solana", MINT, 1)).toBe(true);
     expect(await w.enqueue("solana", MINT, 4)).toBe(false);
     expect(await redis.zcard("clouds:mobula:queue")).toBe(1);
+  });
+
+  it("stops enqueuing at the queue cap so it cannot grow without bound", async () => {
+    const w = worker(redis);
+    for (let index = 0; index < 500; index += 1) {
+      expect(await w.enqueue("solana", `Mint${index}`, 1)).toBe(true);
+    }
+    expect(await w.enqueue("solana", "OneTooMany", 1)).toBe(false);
+    expect(await redis.zcard("clouds:mobula:queue")).toBe(500);
   });
 
   it("rejects unsupported chains", async () => {

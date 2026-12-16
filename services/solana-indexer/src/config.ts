@@ -20,6 +20,11 @@ export interface WorkerConfig {
   pumpportalEnabled: boolean;
   pumpportalWsUrl: string;
   pumpportalApiKey: string | null;
+  /**
+   * Ceiling on metered per-token trade subscriptions. Each watched mint costs
+   * 0.01 SOL per 10k messages, so this is the main spend control on the feed.
+   */
+  pumpportalMaxWatchMints: number;
   redis: RedisConfig | null;
   allowLocalOnly: boolean;
   port: number;
@@ -209,6 +214,14 @@ export function readConfig(env: Env = process.env): WorkerConfig {
     pumpportalEnabled: env.PUMPPORTAL_ENABLED !== "false",
     pumpportalWsUrl: text(env, "PUMPPORTAL_WS_URL", "wss://pumpportal.fun/api/data"),
     pumpportalApiKey: env.PUMPPORTAL_API_KEY?.trim() || null,
+    pumpportalMaxWatchMints: integer(
+      env,
+      "PUMPPORTAL_MAX_WATCH_MINTS",
+      300,
+      20,
+      2_000,
+      problems,
+    ),
     redis: redisUrl && redisToken ? { url: redisUrl, token: redisToken } : null,
     allowLocalOnly,
     port,

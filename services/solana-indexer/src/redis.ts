@@ -37,6 +37,67 @@ export interface HealthSnapshot {
 }
 
 /**
+ * Events packed into one stream entry. Upstash bills per command, and a busy
+ * pump.fun feed produces ~15 swaps/second: one XADD per swap would be ~38M
+ * commands a month, while one XADD per batch is ~2.6M.
+ */
+export const STREAM_EVENTS_PER_ENTRY = 50;
+
+/**
+ * Group swap payloads by mint, optionally restricted to the mints a viewer has
+ * open. Restricting is what makes trade persistence scale with viewers rather
+ * than with every launch on the feed.
+ */
+export function groupTradesByMint(
+  records: string[],
+  onlyMints?: Set<string> | null,
+): Map<string, string[]> {
+  const byMint = new Map<string, string[]>();
+  for (const raw of records) {
+    let mint: unknown;
+    try {
+      mint = (JSON.parse(raw) as { trade?: { tokenAddress?: unknown } }).trade?.tokenAddress;
+    } catch {
+      continue;
+    }
+    if (typeof mint !== "string" || mint.length < 20) continue;
+    if (onlyMints && !onlyMints.has(mint)) continue;
+    const bucket = byMint.get(mint);
+    if (bucket) bucket.push(raw);
+    else byMint.set(mint, [raw]);
+  }
+  return byMint;
+}
+
+/** Pack records into stream-entry payloads (JSON arrays when >1). */
+export function packStreamEntries(
+  records: string[],
+  perEntry = STREAM_EVENTS_PER_ENTRY,
+): string[] {
+  const entries: string[] = [];
+  const size = Math.max(1, perEntry);
+  for (let index = 0; index < records.length; index += size) {
+    const batch = records.slice(index, index + size);
+    entries.push(batch.length === 1 ? batch[0] : JSON.stringify(batch));
+  }
+  return entries;
+}
+
+/**
+ * Append + trim + TTL in one command. Upstash bills per command, so the
+ * three-command pipeline this replaces cost three times as much for the same
+ * result on every focused mint, every flush.
+ */
+export const APPEND_TRADE_LUA = `
+local max = tonumber(ARGV[1])
+local ttl = tonumber(ARGV[2])
+redis.call('LPUSH', KEYS[1], unpack(ARGV, 3))
+redis.call('LTRIM', KEYS[1], 0, max - 1)
+redis.call('EXPIRE', KEYS[1], ttl)
+return 1
+`;
+
+/**
  * Upstash REST sink. Uses the public https:// endpoint, so the Vercel app can
  * read the same keys without Railway private networking.
  *
@@ -81,16 +142,21 @@ export class RedisSink {
    */
   async publishEventsStream(key: string, maxLength: number, records: string[]): Promise<void> {
     if (records.length === 0) return;
-    const pipeline = this.redis.pipeline();
-    for (const record of records) {
-      pipeline.xadd(
-        key,
-        "*",
-        { e: record },
-        { trim: { type: "MAXLEN", comparison: "~", threshold: maxLength } },
-      );
+    // One XADD per batch, not per event: command billing dominates the plan.
+    const entries = packStreamEntries(records);
+    const CHUNK = 200;
+    for (let index = 0; index < entries.length; index += CHUNK) {
+      const pipeline = this.redis.pipeline();
+      for (const payload of entries.slice(index, index + CHUNK)) {
+        pipeline.xadd(
+          key,
+          "*",
+          { e: payload },
+          { trim: { type: "MAXLEN", comparison: "~", threshold: maxLength } },
+        );
+      }
+      await pipeline.exec();
     }
-    await pipeline.exec();
   }
 
   async publishTrades(key: string, maxLength: number, records: string[]): Promise<void> {
@@ -108,32 +174,32 @@ export class RedisSink {
     maxLength: number,
     ttlSeconds: number,
     records: string[],
+    onlyMints?: Set<string> | null,
   ): Promise<void> {
     if (records.length === 0) return;
-    const byMint = new Map<string, string[]>();
-    for (const raw of records) {
-      let mint: unknown;
-      try {
-        mint = (JSON.parse(raw) as { trade?: { tokenAddress?: unknown } }).trade?.tokenAddress;
-      } catch {
-        continue;
-      }
-      if (typeof mint !== "string" || mint.length < 20) continue;
-      const bucket = byMint.get(mint);
-      if (bucket) bucket.push(raw);
-      else byMint.set(mint, [raw]);
-    }
+    const byMint = groupTradesByMint(records, onlyMints);
     if (byMint.size === 0) return;
 
-    // One request for the whole batch: LPUSH + LTRIM + EXPIRE per mint.
-    const pipeline = this.redis.pipeline();
+    // One EVAL per mint covers LPUSH + LTRIM + EXPIRE. Chunked by payload so a
+    // wide batch (many open pages) stays well under the request-size limit.
+    const CHUNK_RECORDS = 500;
+    let pipeline = this.redis.pipeline();
+    let queued = 0;
     for (const [mint, items] of byMint) {
-      const key = `${prefix}:${mint}`;
-      pipeline.lpush(key, ...items.slice(0, 200));
-      pipeline.ltrim(key, 0, maxLength - 1);
-      pipeline.expire(key, ttlSeconds);
+      const slice = items.slice(0, 200);
+      pipeline.eval(
+        APPEND_TRADE_LUA,
+        [`${prefix}:${mint}`],
+        [String(maxLength), String(ttlSeconds), ...slice],
+      );
+      queued += slice.length;
+      if (queued >= CHUNK_RECORDS) {
+        await pipeline.exec();
+        pipeline = this.redis.pipeline();
+        queued = 0;
+      }
     }
-    await pipeline.exec();
+    if (queued > 0) await pipeline.exec();
   }
 
   /** Delete retired candle keys so eviction reclaims storage, not only memory. */

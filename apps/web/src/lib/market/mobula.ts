@@ -1,4 +1,5 @@
 import { Redis } from "@upstash/redis";
+import { instrumentRedis } from "@/lib/redis-ops";
 import {
   MOBULA_PRIORITY,
   MOBULA_QUEUE_KEY,
@@ -26,12 +27,12 @@ import { readTokenEnrichment, upsertTokenEnrichment } from "@/lib/db/enrichment"
 
 const redis =
   process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN
-    ? new Redis({
+    ? instrumentRedis(new Redis({
         url: process.env.UPSTASH_REDIS_REST_URL,
         token: process.env.UPSTASH_REDIS_REST_TOKEN,
         automaticDeserialization: false,
         retry: { retries: 1, backoff: () => 150 },
-      })
+      }))
     : null;
 
 export { MOBULA_PRIORITY };

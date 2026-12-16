@@ -5,6 +5,7 @@ import { getPublicConfig } from "@/lib/env";
 import { ensureLiveFeed, liveStats, providerStatuses } from "@/lib/market/live";
 import { mobulaQueueHealth } from "@/lib/market/mobula";
 import { candleStats } from "@/lib/market/candle-stats";
+import { redisOpsSnapshot } from "@/lib/redis-ops";
 
 export const dynamic = "force-dynamic";
 
@@ -64,6 +65,8 @@ export const GET = withApi(async (_req, meta) => {
         candleStats: candleStats(),
       },
       mobula: await mobulaQueueHealth(),
+      // Per-instance Upstash command counters — a lower bound for fleet usage.
+      redisOps: redisOpsSnapshot(),
       configuration: {
         authMode: config.auth.supabaseConfigured ? "supabase" : config.auth.localAuthAllowed ? "local" : "none",
         storeMode: store.mode,

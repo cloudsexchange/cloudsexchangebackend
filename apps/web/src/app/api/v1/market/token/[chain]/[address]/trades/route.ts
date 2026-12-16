@@ -3,7 +3,7 @@ import { isAddressForChain, getChain } from "@clouds/core";
 import { getTrades, getTokenDetail, type MarketTrade } from "@/lib/market";
 import { birdeyeConfigured, birdeyeTrades } from "@/lib/birdeye";
 import { recentTrades } from "@/lib/market/live";
-import { readWorkerTradesForToken } from "@/lib/market/remote-solana";
+import { readWorkerTradesForToken, noteTokenFocus } from "@/lib/market/remote-solana";
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +35,10 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
   // Chain-indexer prints buffered in-process are fresher than any provider
   // poll — merge them ahead of provider history, deduped by tx hash. The
   // Redis lists back this up so every serverless instance sees the same swaps.
+  // Keep the worker writing per-mint swaps while this page is open. Fire and
+  // forget: the write is coalesced for 60s and never blocks the response.
+  if (chain === "solana") void noteTokenFocus(address);
+
   const [workerTrades, bufferedLocal] = await Promise.all([
     chain === "solana" ? readWorkerTradesForToken(address, 100).catch(() => []) : Promise.resolve([]),
     Promise.resolve(recentTrades(chain, address, 60)),

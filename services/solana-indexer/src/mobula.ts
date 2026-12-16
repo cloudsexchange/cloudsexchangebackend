@@ -94,13 +94,49 @@ interface QueueEntry {
   score: number;
 }
 
+/**
+ * Empty-queue poll ceiling. Polling every `tickMs` costs two billed Redis
+ * commands, so an idle worker backs off to this instead of spending ~190k
+ * commands a day doing nothing.
+ */
+const IDLE_TICK_MAX_MS = 30_000;
+/**
+ * Hard ceiling on queued enrichment jobs. Discoveries arrive ~17k/day while the
+ * daily budget allows a few hundred fetches, so an uncapped queue would grow by
+ * megabytes of never-processed members (and their seen keys) every day.
+ */
+const MAX_QUEUE_DEPTH = 500;
+
+/**
+ * Claim the seen slot, enforce the queue cap, and enqueue — atomically, in one
+ * billed command. KEYS: [seenKey, queueKey]; ARGV: [maxDepth, ttlSec, score,
+ * member]. Returns 1 enqueued, -1 duplicate, -2 queue full.
+ */
+export const ENQUEUE_LUA = `
+if redis.call('EXISTS', KEYS[1]) == 1 then return -1 end
+if redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[1]) then return -2 end
+redis.call('SET', KEYS[1], '1', 'EX', tonumber(ARGV[2]))
+redis.call('ZADD', KEYS[2], ARGV[3], ARGV[4])
+return 1
+`;
+
 export class MobulaWorker {
   private readonly redis: Redis | null;
   private readonly cfg: MobulaConfig;
   private readonly stats: MobulaStats;
-  private timer: ReturnType<typeof setInterval> | null = null;
-  private running = false;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private stopped = false;
   private inFlight = false;
+  /** Current idle backoff; doubles while the queue stays empty. */
+  private idleDelayMs = 900;
+  /** Queue depth observed by the last tick, used to pick the next delay. */
+  private lastDepth = 0;
+  /**
+   * Set when the queue reports full. Discoveries arrive far faster than the
+   * daily budget drains them, so without this every launch would still cost one
+   * command to be told "full".
+   */
+  private queueFullUntil = 0;
 
   constructor(redis: Redis | null, cfg: MobulaConfig) {
     this.redis = redis;
@@ -139,19 +175,47 @@ export class MobulaWorker {
     console.log(
       `[mobula] worker started rps=${this.cfg.maxRps} dailyBudget=${this.cfg.maxDailyRequests} base=${this.cfg.baseUrl}`,
     );
-    this.timer = setInterval(() => void this.tick(), this.cfg.tickMs);
-    this.timer.unref?.();
-    void this.tick();
+    this.idleDelayMs = this.cfg.tickMs;
+    this.schedule(0);
   }
 
   stop(): void {
-    if (this.timer) clearInterval(this.timer);
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+  }
+
+  private schedule(delayMs: number): void {
+    if (this.stopped) return;
+    this.timer = setTimeout(() => void this.loop(), Math.max(0, delayMs));
+    this.timer.unref?.();
+  }
+
+  /**
+   * Self-scheduling loop. A backlog keeps the configured tick (responsive
+   * enrichment); an empty queue backs off exponentially to one poll per 30s.
+   */
+  private async loop(): Promise<void> {
+    if (this.stopped) return;
+    await this.tick();
+    if (this.stopped) return;
+    if (this.lastDepth > 0) {
+      this.idleDelayMs = this.cfg.tickMs;
+    } else {
+      this.idleDelayMs = Math.min(
+        IDLE_TICK_MAX_MS,
+        Math.max(this.cfg.tickMs, this.idleDelayMs * 2),
+      );
+    }
+    this.schedule(this.idleDelayMs);
   }
 
   /** Producer side: also usable by tests/other services sharing this Redis. */
   async enqueue(chain: string, address: string, priority: number): Promise<boolean> {
     if (!this.redis) return false;
+    // Local circuit breaker: the queue is capped, so once it reports full stop
+    // paying a command per launch to hear the same answer.
+    if (Date.now() < this.queueFullUntil) return false;
     const blockchain = mobulaBlockchain(chain);
     if (!blockchain) return false;
     const job: MobulaJob = {
@@ -164,11 +228,20 @@ export class MobulaWorker {
       attempts: 0,
     };
     const seen = mobulaSeenKey(job.kind, chain, address);
-    // SET NX dedupe: one queued job per token/kind within the seen window.
-    const claimed = await this.redis.set(seen, "1", { nx: true, ex: 6 * 3600 });
-    if (!claimed) return false;
-    await this.redis.zadd(MOBULA_QUEUE_KEY, { score: mobulaScore(priority, job.enqueuedAt), member: JSON.stringify(job) });
-    return true;
+    // One command does claim + cap + enqueue. Without the cap the queue grows
+    // ~17k members/day while the daily budget drains a few hundred.
+    const result = await this.redis.eval(
+      ENQUEUE_LUA,
+      [seen, MOBULA_QUEUE_KEY],
+      [
+        String(MAX_QUEUE_DEPTH),
+        String(6 * 3600),
+        String(mobulaScore(priority, job.enqueuedAt)),
+        JSON.stringify(job),
+      ],
+    );
+    const code = Array.isArray(result) ? Number(result[0]) : Number(result);
+    return code === 1;
   }
 
   /** Test/admin hook: run exactly one drain iteration. */
@@ -186,6 +259,7 @@ export class MobulaWorker {
       // Cheap gate: only touch the limiter when work exists.
       const depth = await this.redis.zcard(MOBULA_QUEUE_KEY);
       this.stats.queueDepth = depth;
+      this.lastDepth = depth;
       if (depth === 0) return;
       if (!(await this.dailyBudgetOk())) return;
 

@@ -1,4 +1,5 @@
 import { Redis } from "@upstash/redis";
+import { instrumentRedis } from "@/lib/redis-ops";
 import type { LiveTrade } from "./live";
 import type { Candle } from "./types";
 
@@ -131,6 +132,11 @@ const MAX_EVENT_AGE_MS = 15 * 60_000;
 const TOKEN_HINT_INTERVAL_MS = 30_000;
 /** Max stream entries per poll; a burst larger than this is picked up next tick. */
 const STREAM_BATCH = 500;
+/**
+ * First contact only needs the newest window: entries are packed with many
+ * events each, and anything older than MAX_EVENT_AGE_MS is discarded anyway.
+ */
+const STREAM_FIRST_BATCH = 120;
 
 function redisConfig(): { url: string; token: string } | null {
   const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
@@ -163,6 +169,29 @@ export function streamEntryEvent(entry: unknown): string | null {
     if (fields[index] === "e" && typeof fields[index + 1] === "string") return fields[index + 1] as string;
   }
   return null;
+}
+
+/**
+ * Expand one stream entry into event payloads. The worker packs several events
+ * per XADD to keep command billing low, writing a JSON array; single-event
+ * entries from older workers stay plain JSON objects.
+ */
+export function streamEntryEvents(entry: unknown): string[] {
+  const payload = streamEntryEvent(entry);
+  if (!payload) return [];
+  if (!payload.startsWith("[")) return [payload];
+  try {
+    const parsed = JSON.parse(payload) as unknown;
+    if (!Array.isArray(parsed)) return [payload];
+    const out: string[] = [];
+    for (const item of parsed) {
+      if (typeof item === "string") out.push(item);
+      else if (item && typeof item === "object") out.push(JSON.stringify(item));
+    }
+    return out;
+  } catch {
+    return [payload];
+  }
 }
 
 function healthKey(): string {
@@ -285,7 +314,7 @@ async function readHealth(redis: Redis, key: string): Promise<WorkerHealthReport
 export async function readWorkerHealth(): Promise<WorkerHealthReport> {
   const config = redisConfig();
   if (!config) return { configured: false, fresh: false, ageMs: null, key: null, health: null };
-  const redis = new Redis({ ...config, automaticDeserialization: false });
+  const redis = instrumentRedis(new Redis({ ...config, automaticDeserialization: false }));
   return readHealth(redis, healthKey());
 }
 
@@ -293,7 +322,7 @@ let sharedRedis: Redis | null = null;
 function sharedClient(): Redis | null {
   const config = redisConfig();
   if (!config) return null;
-  if (!sharedRedis) sharedRedis = new Redis({ ...config, automaticDeserialization: false });
+  if (!sharedRedis) sharedRedis = instrumentRedis(new Redis({ ...config, automaticDeserialization: false }));
   return sharedRedis;
 }
 
@@ -361,11 +390,20 @@ interface WorkerCandlePoint {
 }
 
 /**
- * Interest hash shared with the worker. The worker persists candles only for
- * members refreshed here, so Redis writes scale with open charts instead of
- * with every token the feed sees. Must match CANDLE_FOCUS_KEY in the indexer.
+ * Interest hash shared with the worker. Members are `<mint>:<intervalSec>`;
+ * interval 0 means "token page open, keep its trade list" rather than a chart
+ * interval. The worker persists candles and per-mint swaps only for fresh
+ * members, so Redis writes scale with viewers instead of every launch.
+ * Must match CANDLE_FOCUS_KEY in the indexer.
  */
 const CANDLE_FOCUS_KEY = "clouds:solana:candle-focus";
+/**
+ * A chart polls every 1-3s; refreshing interest on every request would cost two
+ * commands per poll. One write per minute keeps the worker's 180s freshness
+ * window comfortably alive at a fraction of the cost.
+ */
+const FOCUS_WRITE_MS = 60_000;
+const focusWrites = new Map<string, number>();
 
 /**
  * Ask the worker to keep this (mint, interval) candle tail warm. Best effort:
@@ -374,16 +412,32 @@ const CANDLE_FOCUS_KEY = "clouds:solana:candle-focus";
  */
 export async function noteCandleFocus(tokenAddress: string, intervalSec: number): Promise<void> {
   const redis = sharedClient();
-  if (!redis || typeof tokenAddress !== "string" || intervalSec <= 0) return;
+  if (!redis || typeof tokenAddress !== "string" || tokenAddress.length < 20) return;
+  if (!Number.isFinite(intervalSec) || intervalSec < 0) return;
+  const member = `${tokenAddress}:${intervalSec}`;
+  const now = Date.now();
+  const last = focusWrites.get(member);
+  if (last != null && now - last < FOCUS_WRITE_MS) return;
+  if (focusWrites.size > 2_000) focusWrites.clear();
+  focusWrites.set(member, now);
   try {
     await redis
       .pipeline()
-      .hset(CANDLE_FOCUS_KEY, { [`${tokenAddress}:${intervalSec}`]: Date.now() })
+      .hset(CANDLE_FOCUS_KEY, { [member]: now })
       .expire(CANDLE_FOCUS_KEY, 300)
       .exec();
   } catch {
     // Ignored — the chart falls back to trades + provider candles.
+    focusWrites.delete(member);
   }
+}
+
+/**
+ * Mark a token page as open so the worker keeps its recent swaps. Interval 0
+ * is token-level interest: no candle key is written for it.
+ */
+export async function noteTokenFocus(tokenAddress: string): Promise<void> {
+  return noteCandleFocus(tokenAddress, 0);
 }
 
 /**
@@ -421,7 +475,7 @@ export function startRemoteSolanaIndexer(handlers: RemoteSolanaHandlers): Remote
     return { available: false, stop: () => undefined };
   }
 
-  const redis = new Redis({ ...config, automaticDeserialization: false });
+  const redis = instrumentRedis(new Redis({ ...config, automaticDeserialization: false }));
   const eventKey = eventsKey();
   const streamKey = eventsStreamKey();
   const tradeKey = tradesKey();
@@ -469,16 +523,17 @@ export function startRemoteSolanaIndexer(handlers: RemoteSolanaHandlers): Remote
       try {
         const first = lastStreamId === null;
         const entries = (first
-          ? await redis.xrevrange(streamKey, "+", "-", STREAM_BATCH)
+          ? await redis.xrevrange(streamKey, "+", "-", STREAM_FIRST_BATCH)
           : await redis.xrange(streamKey, `(${lastStreamId}`, "+", STREAM_BATCH)) as unknown as string[][];
         if (!first || entries.length > 0) {
           const ordered = first ? [...entries].reverse() : entries;
           const parsed: ParsedRecord[] = [];
           for (const entry of ordered) {
-            const raw = streamEntryEvent(entry);
-            if (!raw) continue;
-            const record = parseEventRecord(raw);
-            if (record) parsed.push(record);
+            // A single entry may carry a batch of events (one XADD per flush).
+            for (const raw of streamEntryEvents(entry)) {
+              const record = parseEventRecord(raw);
+              if (record) parsed.push(record);
+            }
           }
           const newest = first ? entries[0] : entries[entries.length - 1];
           if (Array.isArray(newest) && typeof newest[0] === "string") lastStreamId = newest[0];

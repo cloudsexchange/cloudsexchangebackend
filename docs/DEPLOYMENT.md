@@ -115,21 +115,43 @@ ceiling), `SOLANA_PRICE_REFRESH_MS`, `WORKER_ID`. `PORT` is injected by Railway.
 
 The web app tails a Redis Stream (`SOLANA_INDEXER_EVENTS_STREAM_KEY`, default
 `clouds:solana:events:stream`) from the last id it consumed, so an idle poll
-costs a few hundred bytes. Charts read one bounded per-mint swap list
-(`clouds:solana:trades:mint:<mint>`), and candle tails are written only for
-`(mint, interval)` pairs an open chart registered interest in
-(`clouds:solana:candle-focus`). Those three choices keep both command volume and
-bandwidth proportional to viewers rather than to every token on the feed.
+costs a few hundred bytes. Several events are packed into each stream entry
+(one `XADD` per publish batch instead of one per swap), because Upstash bills
+per command: a busy feed is ~15 swaps/second, which would otherwise be ~38M
+commands a month.
+
+Charts read one bounded per-mint swap list
+(`clouds:solana:trades:mint:<mint>`). That list is written **only for mints a
+viewer has open** — the candles route and the trades route register interest in
+`clouds:solana:candle-focus` (`<mint>:<intervalSec>`, interval `0` means
+"token page open"). Each append is a single Lua `EVAL` that does LPUSH + LTRIM
++ EXPIRE, so one focused mint costs one command per flush rather than three.
+Candle tails are written for the same interest set. Together these keep command
+volume and bandwidth proportional to viewers rather than to every token on the
+feed.
 
 `SOLANA_INDEXER_LEGACY_LISTS=true` (default) additionally mirrors events and
 swaps into the bounded global lists for consumers deployed before the stream.
 Set it to `false` once the web deployment is live; the mirror roughly doubles
-Redis bandwidth.
+Redis commands and bandwidth.
+
+The Mobula enrichment worker backs off to one poll per 30s while its queue is
+empty instead of polling every 900ms, which alone was ~5.8M commands a month.
 
 The Upstash **Free plan (500K commands/month) cannot carry a 24/7 feed**: a 10s
-heartbeat alone is ~260K commands/month, before any event traffic. Use Fixed
-250MB ($10/month, unlimited commands) or a Pay-as-you-go database with a budget
-cap. When the plan limit is hit, every command — including reads — fails with
+heartbeat alone is ~260K commands/month, before any event traffic. Two paid
+options:
+
+| Plan | Cost | Commands | Notes |
+| --- | --- | --- | --- |
+| Pay as you go | $0.20 / 100K commands | unlimited | Budget cap available; cost grows with traffic |
+| Fixed 250MB | $10/month | unlimited | 50GB bandwidth, predictable |
+
+At the post-refactor cadence a worker plus one open viewer is roughly 6M
+commands/month (~$12 on pay-as-you-go); five simultaneous viewers push that
+past 20M (~$40). The Fixed plan is therefore cheaper above ~5M commands/month,
+which this pipeline reaches with a single active visitor. When any plan limit is
+hit, every command — including reads — fails with
 `This database has reached current Fixed plan limits`, the worker reports
 `published: 0`, and the public health route returns 503.
 
@@ -158,7 +180,9 @@ WebSocket is reconnecting.
   still publishes new-token and migration events; it just has no pump.fun trade
   prints.
 - Because `subscribeTokenTrade` is metered, the worker watches only mints
-  discovered in the last 30 minutes (max 300) and unsubscribes as they age out.
+  discovered in the last 30 minutes (max 300, `PUMPPORTAL_MAX_WATCH_MINTS`) and
+  unsubscribes as they age out. Lowering the cap cuts both PumpPortal spend
+  (0.01 SOL per 10k messages) and the number of swaps flowing into Redis.
 
 Set on the Railway service:
 
@@ -166,6 +190,7 @@ Set on the Railway service:
 PUMPPORTAL_ENABLED=true
 PUMPPORTAL_WS_URL=wss://pumpportal.fun/api/data
 PUMPPORTAL_API_KEY=<key from pumpportal.fun, linked to a funded wallet>
+PUMPPORTAL_MAX_WATCH_MINTS=300
 ```
 
 Leave `PUMPPORTAL_API_KEY` empty to run discovery-only. `PUMPPORTAL_ENABLED=false`

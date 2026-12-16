@@ -21,6 +21,8 @@ export interface PumpPortalConfig {
   enabled: boolean;
   /** SOL/USD reference price for converting quote amounts to USD. */
   solPriceUsd?: () => number | null;
+  /** Ceiling on metered per-token trade subscriptions (default 300). */
+  maxWatchMints?: number;
 }
 
 export interface PumpPortalHandlers {
@@ -83,6 +85,11 @@ export class PumpPortalFeed {
   start(): void {
     if (!this.config.enabled || this.stopped) return;
     this.connect();
+  }
+
+  /** Watch-list ceiling; env-tunable so Redis cost scales with the plan. */
+  private get maxWatchMints(): number {
+    return this.config.maxWatchMints ?? MAX_WATCH_MINTS;
   }
 
   stop(): void {
@@ -173,7 +180,7 @@ export class PumpPortalFeed {
   watchMint(mint: string): void {
     if (!mint || typeof mint !== "string") return;
     this.watched.set(mint, Date.now() + TRADE_WATCH_TTL_MS);
-    if (this.watched.size > MAX_WATCH_MINTS * 2) this.pruneWatched();
+    if (this.watched.size > this.maxWatchMints * 2) this.pruneWatched();
     this.reconcileQueued = true;
     // Reconcile soon so fresh launches get trade coverage immediately
     // instead of waiting for the next tick.
@@ -185,9 +192,9 @@ export class PumpPortalFeed {
     for (const [mint, expiry] of this.watched) {
       if (expiry <= now) this.watched.delete(mint);
     }
-    if (this.watched.size <= MAX_WATCH_MINTS) return;
+    if (this.watched.size <= this.maxWatchMints) return;
     const byExpiry = [...this.watched.entries()].sort((a, b) => a[1] - b[1]);
-    for (const [mint] of byExpiry.slice(0, this.watched.size - MAX_WATCH_MINTS)) {
+    for (const [mint] of byExpiry.slice(0, this.watched.size - this.maxWatchMints)) {
       this.watched.delete(mint);
     }
   }

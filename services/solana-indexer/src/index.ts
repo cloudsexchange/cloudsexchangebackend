@@ -120,6 +120,13 @@ let publishBackoffUntil = 0;
  */
 const CANDLE_FOCUS_KEY = "clouds:solana:candle-focus";
 const CANDLE_FOCUS_TTL_MS = 180_000;
+/**
+ * Mints with an open chart or trade panel, derived from the focus hash.
+ * `null` means "not read yet" and keeps the previous publish-all behaviour so a
+ * Redis hiccup degrades to extra writes instead of hiding data. An empty set
+ * means no viewers, so per-mint trade lists are skipped entirely.
+ */
+let focusMints: Set<string> | null = null;
 /** Per-mint swap window served to charts and the trades panel. */
 const MINT_TRADES_MAX = 200;
 const MINT_TRADES_TTL_SECONDS = 3_600;
@@ -714,11 +721,14 @@ async function flushOutbox(): Promise<void> {
   try {
     const writes: Promise<void>[] = [
       sink.publishEventsStream(config.eventsStreamKey, config.streamMaxLength, events),
+      // Only mints with an open chart/trade panel get a per-mint list; the SSE
+      // stream still carries every swap to the live tape.
       sink.publishTradesByMint(
         `${config.tradesKey}:mint`,
         MINT_TRADES_MAX,
         MINT_TRADES_TTL_SECONDS,
         trades,
+        focusMints,
       ),
     ];
     if (config.legacyListsEnabled) {
@@ -753,7 +763,7 @@ async function flushOutbox(): Promise<void> {
  * own; stale members are pruned here so it cannot grow forever.
  */
 async function flushCandles(): Promise<void> {
-  if (!candleStore || !sink) return;
+  if (!sink) return;
   let focus: Record<string, number>;
   try {
     focus = await sink.readFocus(CANDLE_FOCUS_KEY);
@@ -765,15 +775,22 @@ async function flushCandles(): Promise<void> {
   }
   const now = Date.now();
   const live = new Set<string>();
+  const mints = new Set<string>();
   const stale: string[] = [];
   for (const [member, at] of Object.entries(focus)) {
-    if (now - at <= CANDLE_FOCUS_TTL_MS) live.add(member);
-    else stale.push(member);
+    if (now - at <= CANDLE_FOCUS_TTL_MS) {
+      live.add(member);
+      const sep = member.lastIndexOf(":");
+      mints.add(sep > 0 ? member.slice(0, sep) : member);
+    } else {
+      stale.push(member);
+    }
   }
+  focusMints = mints;
   if (stale.length > 0) {
     void sink.pruneFocus(CANDLE_FOCUS_KEY, stale).catch(() => undefined);
   }
-  if (live.size === 0) return;
+  if (live.size === 0 || !candleStore) return;
   await candleStore.flush(live);
 }
 
@@ -824,6 +841,9 @@ function startTimers(): void {
   timers.push(setInterval(() => void flushOutbox(), config.publishBatchMs));
   timers.push(setInterval(() => void flushHealth(), config.heartbeatMs));
   timers.push(setInterval(() => void flushCandles().catch(() => undefined), 15_000));
+  // Read viewer interest immediately so trade writes are gated from the start
+  // rather than publishing everything until the first 15s tick.
+  void flushCandles().catch(() => undefined);
   timers.push(setInterval(() => {
     log("info", "indexer summary", {
       connected,
@@ -835,6 +855,7 @@ function startTimers(): void {
       solPriceUsd,
       pumpportal: pumpPortalStatus,
       outbox: { events: outboxEvents.length, trades: outboxTrades.length },
+      focus: { mints: focusMints?.size ?? null, trackedMints: candleStore?.trackedMints ?? 0 },
       mobula: mobula?.getStats() ?? "disabled",
     });
   }, 60_000));
@@ -951,6 +972,7 @@ async function main(): Promise<void> {
         apiKey: config.pumpportalApiKey,
         enabled: true,
         solPriceUsd: () => solPriceUsd,
+        maxWatchMints: config.pumpportalMaxWatchMints,
       },
       {
         onEvent: publishPumpPortalEvent,

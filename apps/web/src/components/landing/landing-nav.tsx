@@ -25,30 +25,36 @@ export function LandingNav() {
 
   return (
     <header
-      className={`landing-nav-in sticky top-0 z-50 border-b transition-colors duration-200 ${
-        scrolled ? "border-line bg-bg/90 backdrop-blur-md" : "border-transparent bg-bg"
+      className={`landing-nav-in sticky top-0 z-50 border-b transition-[background-color,border-color,box-shadow] duration-200 ${
+        scrolled
+          ? "border-line bg-bg/90 shadow-[0_10px_36px_-14px_rgba(0,0,0,0.9)] backdrop-blur-md"
+          : "border-transparent bg-transparent"
       }`}
     >
-      <nav className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-8">
+      {/* Banner artwork behind the header — fades out once the nav locks in. */}
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-x-0 top-0 h-24 overflow-hidden transition-opacity duration-300 ${
+          scrolled ? "opacity-0" : "opacity-100"
+        }`}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element -- decorative banner strip */}
+        <img
+          src="/header-banner.jpg"
+          alt=""
+          className="h-full w-full object-cover"
+          style={{ objectPosition: "center 42%" }}
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-bg/55 via-bg/70 to-bg" />
+        <div className="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-bg to-transparent" />
+      </div>
+      <nav className="relative mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-8">
         <Link href="/" className="flex min-h-11 items-center gap-2.5" aria-label="Clouds.exchange home">
           <Image src="/clouds-exchange-nobg.png" alt="" width={28} height={28} className="h-7 w-7 object-contain" />
           <span className="text-[15px] font-semibold tracking-tight text-ink">
             Clouds<span className="text-ink-2">.exchange</span>
           </span>
         </Link>
-        <div
-          className="header-orb ml-1.5 h-8 w-8 shrink-0 overflow-hidden rounded-full"
-          aria-hidden="true"
-        >
-          {/* eslint-disable-next-line @next/next/no-img-element -- tiny decorative orb, next/image adds nothing at 32px */}
-          <img
-            src="/header-mark.jpg"
-            alt=""
-            className="h-full w-full object-cover"
-            style={{ objectPosition: "center 35%" }}
-          />
-        </div>
-
         <div className="hidden items-center gap-8 md:flex">
           {LINKS.map((link) => (
             <a

@@ -25,6 +25,7 @@ export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [referralCode, setReferralCode] = useState(referral);
+  const [birthDate, setBirthDate] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -54,6 +55,7 @@ export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
               username: username.trim() || undefined,
               displayName: displayName.trim() || undefined,
               referralCode: referralCode.trim() || undefined,
+              birthDate,
             }),
           },
         );
@@ -135,6 +137,19 @@ export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
                 <Input id="displayName" value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
               </div>
               <div className="grid gap-1.5">
+                <Label htmlFor="birthDate">Date of birth</Label>
+                <Input
+                  id="birthDate"
+                  type="date"
+                  autoComplete="bday"
+                  value={birthDate}
+                  onChange={(event) => setBirthDate(event.target.value)}
+                  required
+                  max={new Date().toISOString().slice(0, 10)}
+                />
+                <p className="text-[10px] text-ink-3">You must be at least 18 years old to trade.</p>
+              </div>
+              <div className="grid gap-1.5">
                 <Label htmlFor="referral">Referral code <span className="text-ink-3">(optional)</span></Label>
                 <Input id="referral" value={referralCode} onChange={(event) => setReferralCode(event.target.value.toUpperCase())} />
               </div>
@@ -164,7 +179,7 @@ export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
             <p className="rounded border border-up/30 bg-up/10 px-2 py-1.5 text-[11px] text-up">{notice}</p>
           ) : null}
 
-          <Button type="submit" className={cn("h-9 w-full")} disabled={busy || !email || !password}>
+          <Button type="submit" className={cn("h-9 w-full")} disabled={busy || !email || !password || (mode === "signup" && !birthDate)}>
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
             {mode === "signin" ? "Sign in" : "Create account"}
           </Button>

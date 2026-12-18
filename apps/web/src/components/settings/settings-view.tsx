@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
-import { Loader2, Save } from "lucide-react";
+import { Loader2, Save, Trash2 } from "lucide-react";
 import { CHAINS } from "@clouds/core";
 import { api, errorMessage } from "@/lib/client";
 import { useSession } from "@/components/session-provider";
@@ -45,6 +46,7 @@ interface SettingsResponse {
 const TRADING_CHAINS = CHAINS.filter((chain) => chain.status !== "coming_soon");
 
 export function SettingsView() {
+  const router = useRouter();
   const { refresh } = useSession();
   const query = useQuery({ queryKey: ["settings"], queryFn: () => api<SettingsResponse>("/api/v1/settings") });
 
@@ -76,8 +78,25 @@ export function SettingsView() {
     security: true,
   });
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+
+  const deleteAccount = async () => {
+    if (!window.confirm("Permanently delete your account? This removes your profile, wallets, trades, orders, and social data. This cannot be undone.")) {
+      return;
+    }
+    setDeleting(true);
+    setError(null);
+    try {
+      await api("/api/v1/account", { method: "DELETE", body: JSON.stringify({ confirm: "DELETE" }) });
+      router.push("/");
+      router.refresh();
+    } catch (requestError) {
+      setError(errorMessage(requestError));
+      setDeleting(false);
+    }
+  };
 
   useEffect(() => {
     const profile = query.data?.profile;
@@ -339,6 +358,29 @@ export function SettingsView() {
             </p>
           </TabsContent>
         </Tabs>
+      </div>
+
+      <div className="rounded-lg border border-down/30 bg-down/5 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-[12px] font-medium text-ink">Danger zone</div>
+            <p className="mt-0.5 max-w-md text-[10px] leading-relaxed text-ink-3">
+              Permanently deletes your account, profile, linked wallets, trade and order history, and social
+              activity. On-chain transactions and treasury fee records are retained as required for financial
+              integrity. This cannot be undone.
+            </p>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 gap-1 border-down/40 text-[11px] text-down hover:bg-down/10"
+            onClick={() => void deleteAccount()}
+            disabled={deleting}
+          >
+            {deleting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+            Delete account
+          </Button>
+        </div>
       </div>
     </div>
   );

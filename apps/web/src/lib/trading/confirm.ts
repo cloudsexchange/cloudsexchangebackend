@@ -23,15 +23,45 @@ export interface ConfirmationResult {
   feeAmount: string | null;
   feeToken: string | null;
   error: string | null;
+  /**
+   * True when the transaction exists and succeeded but does not belong to the
+   * expected wallet or falls outside the quote's validity window — i.e. it is
+   * not the trade this quote produced. Callers must not record it.
+   */
+  mismatch?: boolean;
 }
 
 const EMPTY: ConfirmationResult = { status: "pending", receivedAmount: null, feeAmount: null, feeToken: null, error: null };
+const MISMATCH: ConfirmationResult = {
+  status: "failed",
+  receivedAmount: null,
+  feeAmount: null,
+  feeToken: null,
+  error: "transaction_mismatch",
+  mismatch: true,
+};
+
+export interface ConfirmWindow {
+  /** Earliest acceptable block time, unix milliseconds. */
+  notBefore?: number;
+  /** Latest acceptable block time, unix milliseconds. */
+  notAfter?: number;
+}
+
+function withinWindow(blockTimeSeconds: number | null | undefined, window?: ConfirmWindow): boolean {
+  if (blockTimeSeconds == null || !window) return true;
+  const ms = blockTimeSeconds * 1000;
+  if (window.notBefore != null && ms < window.notBefore) return false;
+  if (window.notAfter != null && ms > window.notAfter) return false;
+  return true;
+}
 
 export async function confirmSolana(
   signature: string,
   outputMint: string,
   owner: string,
   treasuryOwner?: string | null,
+  window?: ConfirmWindow,
 ): Promise<ConfirmationResult> {
   try {
     const response = await fetch(solanaRpcUrl(), {
@@ -48,15 +78,30 @@ export async function confirmSolana(
     if (!response.ok) return EMPTY;
     const json = (await response.json()) as {
       result?: {
+        blockTime?: number | null;
         meta?: {
           err: unknown;
           postTokenBalances?: Array<{ accountIndex: number; mint: string; owner?: string; uiTokenAmount: { amount: string } }>;
           preTokenBalances?: Array<{ accountIndex: number; mint: string; owner?: string; uiTokenAmount: { amount: string } }>;
         };
+        transaction?: {
+          message?: {
+            accountKeys?: Array<string | { pubkey?: string }>;
+          };
+        };
       } | null;
     };
     const tx = json.result;
     if (!tx) return EMPTY;
+
+    // Bind the transaction to the signing wallet: the fee payer (first account
+    // key) must be the wallet the quote was prepared for. This stops a txHash
+    // belonging to someone else's swap from being recorded against this user.
+    const feePayer = tx.transaction?.message?.accountKeys?.[0];
+    const feePayerAddress = typeof feePayer === "string" ? feePayer : feePayer?.pubkey;
+    if (feePayerAddress && feePayerAddress !== owner) return MISMATCH;
+    if (!withinWindow(tx.blockTime, window)) return MISMATCH;
+
     if (tx.meta?.err) {
       return { status: "failed", receivedAmount: null, feeAmount: null, feeToken: null, error: JSON.stringify(tx.meta.err).slice(0, 300) };
     }
@@ -95,6 +140,7 @@ export async function confirmEvm(
   owner: string,
   feeRecipient?: string | null,
   feeToken?: string | null,
+  window?: ConfirmWindow,
 ): Promise<ConfirmationResult> {
   const definition = VIEM_CHAINS[chainId as keyof typeof VIEM_CHAINS];
   const rpc = evmRpcUrl(chainId) ?? PUBLIC_RPC[chainId];
@@ -103,6 +149,16 @@ export async function confirmEvm(
     const client = createPublicClient({ chain: definition, transport: http(rpc, { timeout: 10_000 }) });
     const receipt = await client.getTransactionReceipt({ hash: hash as Hash });
     if (!receipt) return EMPTY;
+
+    // Bind the transaction to the signing wallet: `from` must be the wallet
+    // the quote was prepared for, and the block must fall inside the quote's
+    // validity window. Prevents replaying unrelated historical transactions.
+    if (receipt.from && receipt.from.toLowerCase() !== owner.toLowerCase()) return MISMATCH;
+    if (window && receipt.blockNumber != null) {
+      const block = await client.getBlock({ blockNumber: receipt.blockNumber });
+      if (!withinWindow(Number(block.timestamp), window)) return MISMATCH;
+    }
+
     if (receipt.status !== "success") {
       return { status: "failed", receivedAmount: null, feeAmount: null, feeToken: null, error: "Transaction reverted." };
     }

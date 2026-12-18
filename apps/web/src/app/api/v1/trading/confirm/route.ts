@@ -50,9 +50,16 @@ export const POST = withApi(async (req, meta) => {
         ? { address: evmRecipient.address, source: evmRecipient.source }
         : null;
 
+  // The transaction must have been mined around the time this quote was
+  // issued — quotes live 45s, so allow a small skew window on either side.
+  const confirmWindow = {
+    notBefore: new Date(quote.createdAt).getTime() - 120_000,
+    notAfter: Date.now() + 120_000,
+  };
+
   const confirmation =
     quote.chain === "solana"
-      ? await confirmSolana(input.txHash, quote.outputMint, input.walletAddress, feeRoute?.treasuryOwner || null)
+      ? await confirmSolana(input.txHash, quote.outputMint, input.walletAddress, feeRoute?.treasuryOwner || null, confirmWindow)
       : await confirmEvm(
           quote.chain,
           input.txHash,
@@ -60,26 +67,48 @@ export const POST = withApi(async (req, meta) => {
           input.walletAddress,
           evmRecipient?.address ?? null,
           quote.outputMint,
+          confirmWindow,
         );
 
-  const trade = await store.createTrade({
-    userId: user.id,
-    walletAddress: input.walletAddress,
-    chain: quote.chain,
-    txHash: input.txHash,
-    side: quote.side,
-    tokenAddress: quote.side === "buy" ? quote.outputMint : quote.inputMint,
-    tokenSymbol: quote.side === "buy" ? quote.outputSymbol : quote.inputSymbol,
-    inputMint: quote.inputMint,
-    outputMint: quote.outputMint,
-    inputAmount: quote.inputAmount,
-    outputAmount: confirmation.receivedAmount ?? quote.outputAmount,
-    notionalUsd: quote.notionalUsd,
-    feeUsdCents: null,
-    feeBps: quote.feeBps,
-    status: confirmation.status,
-    error: confirmation.error,
-  });
+  if (confirmation.mismatch) {
+    throw new ApiError(
+      422,
+      "transaction_mismatch",
+      "This transaction was not sent by the quoted wallet inside the quote window. It cannot be recorded as this trade.",
+    );
+  }
+
+  let trade;
+  try {
+    trade = await store.createTrade({
+      userId: user.id,
+      walletAddress: input.walletAddress,
+      chain: quote.chain,
+      txHash: input.txHash,
+      side: quote.side,
+      tokenAddress: quote.side === "buy" ? quote.outputMint : quote.inputMint,
+      tokenSymbol: quote.side === "buy" ? quote.outputSymbol : quote.inputSymbol,
+      inputMint: quote.inputMint,
+      outputMint: quote.outputMint,
+      inputAmount: quote.inputAmount,
+      outputAmount: confirmation.receivedAmount ?? quote.outputAmount,
+      notionalUsd: quote.notionalUsd,
+      feeUsdCents: null,
+      feeBps: quote.feeBps,
+      status: confirmation.status,
+      error: confirmation.error,
+    });
+  } catch (error) {
+    // Concurrent confirms of the same txHash race past the pre-check; the
+    // unique (user_id, tx_hash) constraint rejects the loser. Treat it as the
+    // idempotent replay it is instead of a 500.
+    const message = error instanceof Error ? error.message : String(error);
+    if (/duplicate|unique|23505/i.test(message)) {
+      const raced = await store.getTradeByTx(user.id, input.txHash);
+      if (raced) return json({ trade: raced, fee: null, idempotent: true }, meta);
+    }
+    throw error;
+  }
 
   // Verified execution record — deduplicated on (chain, tx hash).
   const execution = await store.recordTradeExecution({
@@ -147,7 +176,9 @@ export const POST = withApi(async (req, meta) => {
         feeAsset: "USD",
         feeBps: quote.feeBps,
         basis: `Quote notional at signing × ${quote.feeBps} bps, floor-rounded to the cent. ${confirmation.feeAmount != null ? "Amount verified on-chain from the treasury transfer." : "On-chain fee amount pending reconciliation."}`,
-        status: "collected",
+        // "collected" is reserved for fees actually observed on-chain; an
+        // unverified estimate stays "accrued" until reconciliation confirms it.
+        status: confirmation.feeAmount != null ? "collected" : "accrued",
       });
       await store.updateTrade(trade.id, {
         status: "confirmed",

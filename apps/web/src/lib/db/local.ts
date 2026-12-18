@@ -178,6 +178,34 @@ export class LocalStore implements CloudStore {
     });
   }
 
+  async deleteAccount(userId: string) {
+    await this.mutate((d) => {
+      d.profiles = d.profiles.filter((p) => p.id !== userId);
+      d.callouts = d.callouts.filter((c) => c.userId !== userId);
+      d.comments = d.comments.filter((c) => c.userId !== userId);
+      d.follows = d.follows.filter((f) => f.followerId !== userId && f.followingId !== userId);
+      d.likes = d.likes.filter((l) => l.userId !== userId);
+      d.bookmarks = d.bookmarks.filter((b) => b.userId !== userId);
+      d.watches = d.watches.filter((w) => w.userId !== userId);
+      d.wallets = d.wallets.filter((w) => w.userId !== userId);
+      d.orders = d.orders.filter((o) => o.userId !== userId);
+      d.copyStrategies = d.copyStrategies.filter((s) => s.userId !== userId);
+      d.copyEvents = d.copyEvents.filter((e) => e.userId !== userId);
+      d.notifications = d.notifications.filter((n) => n.userId !== userId);
+      d.referralCodes = d.referralCodes.filter((c) => c.userId !== userId);
+      d.referralAttributions = d.referralAttributions.filter(
+        (a) => a.referrerId !== userId && a.referredUserId !== userId,
+      );
+      d.referralRewards = d.referralRewards.filter((r) => r.referrerId !== userId);
+      d.trades = d.trades.filter((t) => t.userId !== userId);
+      d.fees = d.fees.filter((f) => f.userId !== userId);
+      d.tradeExecutions = d.tradeExecutions.filter((t) => t.userId !== userId);
+      d.tradingFees = d.tradingFees.filter((t) => t.userId !== userId);
+      d.reports = d.reports.filter((r) => r.reporterId !== userId);
+      d.audit = d.audit.map((a) => (a.actorId === userId ? { ...a, actorId: null } : a));
+    });
+  }
+
   async listPublicProfiles(limit: number) {
     return this.read((d) =>
       [...d.profiles]

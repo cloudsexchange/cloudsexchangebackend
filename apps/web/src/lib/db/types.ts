@@ -363,6 +363,12 @@ export interface CloudStore {
     settings?: Record<string, unknown>;
   }): Promise<ProfileRecord>;
   updateProfile(id: string, patch: Partial<ProfileRecord>): Promise<ProfileRecord>;
+  /**
+   * Permanently deletes the account and every record owned by it. For
+   * Supabase-backed stores this invokes the delete_own_account() RPC, which
+   * removes the auth user and cascades through all user tables.
+   */
+  deleteAccount(userId: string): Promise<void>;
   listPublicProfiles(limit: number): Promise<ProfileRecord[]>;
   listProfiles(limit: number): Promise<ProfileRecord[]>;
   counts(): Promise<{

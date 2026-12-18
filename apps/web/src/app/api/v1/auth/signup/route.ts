@@ -2,6 +2,7 @@ import { z } from "zod";
 import { cookies } from "next/headers";
 import { withApi, json, readJson, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { hashPassword, passwordIssues } from "@/lib/auth/local-password";
+import { birthDateIssue } from "@/lib/auth/age";
 import { issueLocalToken, SESSION_COOKIE, sessionCookieOptions, toSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 import { isLocalAuthAllowed, isSupabaseConfigured } from "@/lib/env";
@@ -16,11 +17,15 @@ const schema = z.object({
   username: z.string().trim().toLowerCase().min(3).max(24).optional(),
   displayName: z.string().trim().min(1).max(50).optional(),
   referralCode: z.string().trim().max(16).optional(),
+  birthDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD."),
 });
 
 export const POST = withApi(async (req, meta) => {
   await enforceRateLimit(`auth:signup:${clientIp(req)}`, 10, 600, meta);
   const input = await readJson(req, schema);
+
+  const ageIssue = birthDateIssue(input.birthDate);
+  if (ageIssue) throw new ApiError(422, "age_requirement", ageIssue);
 
   if (isSupabaseConfigured()) {
     const supabase = await createSupabaseServerClient();
@@ -32,6 +37,7 @@ export const POST = withApi(async (req, meta) => {
         data: {
           username: input.username ?? undefined,
           display_name: input.displayName ?? undefined,
+          birth_date: input.birthDate,
         },
         emailRedirectTo: `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/api/v1/auth/callback`,
       },
@@ -86,7 +92,7 @@ export const POST = withApi(async (req, meta) => {
     authMode: "local",
   });
   await store.updateProfile(profile.id, {
-    settings: { passwordHash: hash, passwordSalt: salt },
+    settings: { passwordHash: hash, passwordSalt: salt, birthDate: input.birthDate },
   });
 
   if (input.referralCode) {

@@ -198,7 +198,22 @@ function tradeFromRow(r: Row): TradeRecord {
  */
 export class SupabaseStore implements CloudStore {
   readonly mode = "supabase" as const;
-  constructor(private readonly db: SupabaseClient) {}
+  /**
+   * `db` is the caller's session client — reads stay under RLS so a missing
+   * userId filter can never leak another user's rows. `admin` is the
+   * service-role client used for every write: financial and social records
+   * are only writable through the API, never directly through PostgREST with
+   * a user JWT. When the service key is absent (local dev), writes fall back
+   * to the session client and the pre-hardening RLS policies still apply.
+   */
+  constructor(
+    private readonly db: SupabaseClient,
+    private readonly admin: SupabaseClient | null = null,
+  ) {}
+
+  private get w(): SupabaseClient {
+    return this.admin ?? this.db;
+  }
 
   private async one(promise: PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<Row | null> {
     const { data, error } = await promise;
@@ -241,7 +256,7 @@ export class SupabaseStore implements CloudStore {
     const { data: auth } = await this.db.auth.getUser();
     if (!auth.user) throw new Error("Sign in to create a profile.");
     const row = await this.one(
-      this.db
+      this.w
         .from("profiles")
         .upsert(
           {
@@ -265,7 +280,7 @@ export class SupabaseStore implements CloudStore {
 
   async updateProfile(id: string, patch: Partial<ProfileRecord>) {
     const row = await this.one(
-      this.db
+      this.w
         .from("profiles")
         .update({
           display_name: patch.displayName,
@@ -284,6 +299,15 @@ export class SupabaseStore implements CloudStore {
         .single(),
     );
     return profileFromRow(row as Row);
+  }
+
+  /**
+   * Deletes the auth user via the delete_own_account() security-definer RPC.
+   * Must run on the session client: auth.uid() identifies the caller, and the
+   * function cascades through profiles and every user-owned table.
+   */
+  async deleteAccount(_userId: string) {
+    await this.one(this.db.rpc("delete_own_account"));
   }
 
   async listPublicProfiles(limit: number) {
@@ -319,7 +343,7 @@ export class SupabaseStore implements CloudStore {
 
   async createCallout(input: Omit<CalloutRecord, "id" | "createdAt" | "updatedAt" | "edited">) {
     const row = await this.one(
-      this.db.from("callouts").insert(calloutToRow(input)).select("*").single(),
+      this.w.from("callouts").insert(calloutToRow(input)).select("*").single(),
     );
     return calloutFromRow(row as Row);
   }
@@ -371,7 +395,7 @@ export class SupabaseStore implements CloudStore {
 
   async updateCallout(id: string, patch: Partial<CalloutRecord>) {
     const row = await this.one(
-      this.db.from("callouts").update(calloutToRow(patch)).eq("id", id).select("*").maybeSingle(),
+      this.w.from("callouts").update(calloutToRow(patch)).eq("id", id).select("*").maybeSingle(),
     );
     return row ? calloutFromRow(row as Row) : null;
   }
@@ -381,10 +405,10 @@ export class SupabaseStore implements CloudStore {
       this.db.from("post_likes").select("callout_id").eq("user_id", userId).eq("callout_id", calloutId).maybeSingle(),
     );
     if (existing) {
-      await this.db.from("post_likes").delete().eq("user_id", userId).eq("callout_id", calloutId);
+      await this.w.from("post_likes").delete().eq("user_id", userId).eq("callout_id", calloutId);
       return false;
     }
-    const { error } = await this.db.from("post_likes").insert({ user_id: userId, callout_id: calloutId });
+    const { error } = await this.w.from("post_likes").insert({ user_id: userId, callout_id: calloutId });
     if (error) throw new Error(error.message);
     return true;
   }
@@ -411,7 +435,7 @@ export class SupabaseStore implements CloudStore {
 
   async addComment(input: Omit<CommentRecord, "id" | "createdAt">) {
     const row = await this.one(
-      this.db
+      this.w
         .from("post_comments")
         .insert({
           callout_id: input.calloutId,
@@ -460,10 +484,10 @@ export class SupabaseStore implements CloudStore {
       this.db.from("follows").select("follower_id").eq("follower_id", followerId).eq("following_id", followingId).maybeSingle(),
     );
     if (existing) {
-      await this.db.from("follows").delete().eq("follower_id", followerId).eq("following_id", followingId);
+      await this.w.from("follows").delete().eq("follower_id", followerId).eq("following_id", followingId);
       return false;
     }
-    const { error } = await this.db.from("follows").insert({ follower_id: followerId, following_id: followingId });
+    const { error } = await this.w.from("follows").insert({ follower_id: followerId, following_id: followingId });
     if (error) throw new Error(error.message);
     return true;
   }
@@ -498,10 +522,10 @@ export class SupabaseStore implements CloudStore {
       this.db.from("post_bookmarks").select("callout_id").eq("user_id", userId).eq("callout_id", calloutId).maybeSingle(),
     );
     if (existing) {
-      await this.db.from("post_bookmarks").delete().eq("user_id", userId).eq("callout_id", calloutId);
+      await this.w.from("post_bookmarks").delete().eq("user_id", userId).eq("callout_id", calloutId);
       return false;
     }
-    const { error } = await this.db.from("post_bookmarks").insert({ user_id: userId, callout_id: calloutId });
+    const { error } = await this.w.from("post_bookmarks").insert({ user_id: userId, callout_id: calloutId });
     if (error) throw new Error(error.message);
     return true;
   }
@@ -532,7 +556,7 @@ export class SupabaseStore implements CloudStore {
     );
     if (existing.length > 0) return watchFromRow(existing[0]);
     const row = await this.one(
-      this.db
+      this.w
         .from("token_watchlists")
         .insert({
           user_id: input.userId,
@@ -550,7 +574,7 @@ export class SupabaseStore implements CloudStore {
   }
 
   async removeWatch(userId: string, id: string) {
-    await this.db.from("token_watchlists").delete().eq("user_id", userId).eq("id", id);
+    await this.w.from("token_watchlists").delete().eq("user_id", userId).eq("id", id);
   }
 
   async listWallets(userId: string) {
@@ -574,10 +598,10 @@ export class SupabaseStore implements CloudStore {
 
   async upsertWallet(input: Omit<WalletRecord, "id" | "createdAt">) {
     if (input.isPrimary) {
-      await this.db.from("wallets").update({ is_primary: false }).eq("user_id", input.userId);
+      await this.w.from("wallets").update({ is_primary: false }).eq("user_id", input.userId);
     }
     const row = await this.one(
-      this.db
+      this.w
         .from("wallets")
         .upsert(
           {
@@ -607,7 +631,7 @@ export class SupabaseStore implements CloudStore {
   }
 
   async removeWallet(userId: string, id: string) {
-    await this.db.from("wallets").delete().eq("user_id", userId).eq("id", id);
+    await this.w.from("wallets").delete().eq("user_id", userId).eq("id", id);
   }
 
   async listOrders(userId: string) {
@@ -631,7 +655,7 @@ export class SupabaseStore implements CloudStore {
 
   async createOrder(input: Omit<OrderRecord, "id" | "createdAt" | "updatedAt">) {
     const row = await this.one(
-      this.db
+      this.w
         .from("limit_orders")
         .insert({
           user_id: input.userId,
@@ -659,7 +683,7 @@ export class SupabaseStore implements CloudStore {
 
   async updateOrder(userId: string, id: string, patch: Partial<OrderRecord>) {
     const row = await this.one(
-      this.db
+      this.w
         .from("limit_orders")
         .update({
           status: patch.status,
@@ -702,7 +726,7 @@ export class SupabaseStore implements CloudStore {
 
   async createStrategy(input: Omit<CopyStrategyRecord, "id" | "createdAt" | "updatedAt" | "lastEventAt">) {
     const row = await this.one(
-      this.db
+      this.w
         .from("copy_strategies")
         .insert({
           user_id: input.userId,
@@ -721,7 +745,7 @@ export class SupabaseStore implements CloudStore {
 
   async updateStrategy(userId: string, id: string, patch: Partial<CopyStrategyRecord>) {
     const row = await this.one(
-      this.db
+      this.w
         .from("copy_strategies")
         .update({
           status: patch.status,
@@ -762,7 +786,7 @@ export class SupabaseStore implements CloudStore {
 
   async createCopyEvent(input: Omit<CopyEventRecord, "id" | "createdAt">) {
     const row = await this.one(
-      this.db
+      this.w
         .from("copy_events")
         .upsert(
           {
@@ -818,7 +842,7 @@ export class SupabaseStore implements CloudStore {
 
   async createNotification(input: Omit<NotificationRecord, "id" | "createdAt" | "read">) {
     const row = await this.one(
-      this.db
+      this.w
         .from("notifications")
         .insert({
           user_id: input.userId,
@@ -844,7 +868,7 @@ export class SupabaseStore implements CloudStore {
   }
 
   async markNotificationsRead(userId: string) {
-    await this.db.from("notifications").update({ read: true }).eq("user_id", userId).eq("read", false);
+    await this.w.from("notifications").update({ read: true }).eq("user_id", userId).eq("read", false);
   }
 
   async getOrCreateReferralCode(userId: string, preferred?: string) {
@@ -861,7 +885,7 @@ export class SupabaseStore implements CloudStore {
       .replace(/[^A-Z0-9]/g, "")
       .slice(0, 16);
     const row = await this.one(
-      this.db.from("referral_codes").insert({ code: base, user_id: userId }).select("*").single(),
+      this.w.from("referral_codes").insert({ code: base, user_id: userId }).select("*").single(),
     );
     const r = row as Row;
     return { code: String(r.code), userId: String(r.user_id), active: Boolean(r.active), createdAt: String(r.created_at) };
@@ -876,7 +900,7 @@ export class SupabaseStore implements CloudStore {
 
   async createAttribution(input: Omit<ReferralAttributionRecord, "id" | "createdAt">) {
     const row = await this.one(
-      this.db
+      this.w
         .from("referral_attributions")
         .upsert(
           {
@@ -934,7 +958,7 @@ export class SupabaseStore implements CloudStore {
 
   async updateAttribution(id: string, patch: Partial<ReferralAttributionRecord>) {
     const row = await this.one(
-      this.db
+      this.w
         .from("referral_attributions")
         .update({ status: patch.status })
         .eq("id", id)
@@ -977,7 +1001,7 @@ export class SupabaseStore implements CloudStore {
   async updateReferralProgram(patch: Partial<ReferralProgram>) {
     const current = await this.getReferralProgram();
     const next = { ...current, ...patch, updatedAt: now() };
-    await this.db.from("referral_program_rules").upsert({
+    await this.w.from("referral_program_rules").upsert({
       id: "default",
       reward_bps: next.rewardBps,
       duration_days: next.durationDays,
@@ -1022,7 +1046,7 @@ export class SupabaseStore implements CloudStore {
 
   async createReferralReward(input: Omit<ReferralRewardRecord, "id" | "createdAt">) {
     const row = await this.one(
-      this.db
+      this.w
         .from("referral_rewards")
         .upsert(
           {
@@ -1051,7 +1075,7 @@ export class SupabaseStore implements CloudStore {
 
   async createTrade(input: Omit<TradeRecord, "id" | "createdAt" | "confirmedAt">) {
     const row = await this.one(
-      this.db
+      this.w
         .from("trades")
         .upsert(
           {
@@ -1082,7 +1106,7 @@ export class SupabaseStore implements CloudStore {
 
   async updateTrade(id: string, patch: Partial<TradeRecord>) {
     const row = await this.one(
-      this.db
+      this.w
         .from("trades")
         .update({
           status: patch.status,
@@ -1115,7 +1139,7 @@ export class SupabaseStore implements CloudStore {
 
   async recordFee(input: Omit<FeeRecord, "id" | "createdAt">) {
     const row = await this.one(
-      this.db
+      this.w
         .from("fee_ledger")
         .upsert(
           {
@@ -1223,7 +1247,7 @@ export class SupabaseStore implements CloudStore {
 
   async upsertTreasuryWallet(input: Omit<TreasuryWalletRecord, "id" | "createdAt"> & { id?: string }) {
     const row = await this.one(
-      this.db
+      this.w
         .from("treasury_wallets")
         .upsert(
           {
@@ -1276,7 +1300,7 @@ export class SupabaseStore implements CloudStore {
 
   async setFeeRate(input: Omit<FeeRateRecord, "id" | "createdAt">) {
     const row = await this.one(
-      this.db
+      this.w
         .from("fee_rates")
         .insert({
           fee_type: input.feeType,
@@ -1300,7 +1324,7 @@ export class SupabaseStore implements CloudStore {
 
   async recordTradeExecution(input: Omit<TradeExecutionRecord, "id" | "createdAt">) {
     const row = await this.one(
-      this.db
+      this.w
         .from("trade_executions")
         .upsert(
           {
@@ -1383,7 +1407,7 @@ export class SupabaseStore implements CloudStore {
 
   async recordTradingFee(input: Omit<TradingFeeRecord, "id" | "createdAt" | "confirmedAt">) {
     const row = await this.one(
-      this.db
+      this.w
         .from("trading_fees")
         .upsert(
           {
@@ -1426,7 +1450,7 @@ export class SupabaseStore implements CloudStore {
 
   async recordTreasuryTransfer(input: Omit<TreasuryTransferRecord, "id" | "createdAt">) {
     const row = await this.one(
-      this.db
+      this.w
         .from("treasury_transfers")
         .upsert(
           {
@@ -1479,7 +1503,7 @@ export class SupabaseStore implements CloudStore {
 
   async createReport(input: Omit<ReportRecord, "id" | "createdAt" | "status">) {
     const row = await this.one(
-      this.db
+      this.w
         .from("social_reports")
         .insert({
           reporter_id: input.reporterId,
@@ -1524,11 +1548,11 @@ export class SupabaseStore implements CloudStore {
   }
 
   async updateReport(id: string, patch: Partial<ReportRecord>) {
-    await this.db.from("social_reports").update({ status: patch.status }).eq("id", id);
+    await this.w.from("social_reports").update({ status: patch.status }).eq("id", id);
   }
 
   async appendAudit(input: Omit<AuditRecord, "id" | "createdAt">) {
-    await this.db.from("audit_events").insert({
+    await this.w.from("audit_events").insert({
       actor_id: input.actorId,
       action: input.action,
       target_type: input.targetType,

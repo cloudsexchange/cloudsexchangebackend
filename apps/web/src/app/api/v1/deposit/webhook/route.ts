@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { withApi, json, readJson, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 
@@ -11,8 +12,6 @@ const schema = z.object({
   confirmations: z.number().int().nonnegative().optional(),
   blockNumber: z.number().int().nonnegative().optional(),
 });
-
-import { z } from "zod";
 
 /** POST /api/v1/deposit/webhook — external deposit confirmation webhook.
  *

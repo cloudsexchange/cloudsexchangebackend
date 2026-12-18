@@ -1,5 +1,5 @@
 import { withApi, json, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
-import { getEvmBalances, getSolanaBalances, type WalletBalances } from "@/lib/balances";
+import { getEvmBalances, getSolanaBalances, getTronBalances, type WalletBalances } from "@/lib/balances";
 import { isAddressForChain, getChain } from "@clouds/core";
 
 export const dynamic = "force-dynamic";
@@ -44,7 +44,7 @@ export const GET = withApi(async (req, meta) => {
   const hit = cachedBalances(chain, address);
   if (hit) return json(hit, meta);
   try {
-    const result = chain === "solana" ? await getSolanaBalances(address) : await getEvmBalances(chain, address, []);
+    const result = chain === "solana" ? await getSolanaBalances(address) : chain === "tron" ? await getTronBalances(address) : await getEvmBalances(chain, address, []);
     storeBalances(chain, address, result);
     return json(result, meta);
   } catch (error) {

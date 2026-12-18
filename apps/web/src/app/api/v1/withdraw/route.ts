@@ -185,6 +185,13 @@ export const POST = withApi(async (req, meta) => {
     }
   }
 
+  // Tron withdrawals cannot be executed server-side (no Tron transaction
+  // builder configured). Reject with a clear error so the client can
+  // instruct the user to send funds directly from their Tron wallet.
+  if (chain === "tron") {
+    throw new ApiError(501, "tron_withdrawal_unsupported", "Tron withdrawals are not yet executable — send TRX/TRC20 directly from your Tron wallet.");
+  }
+
   // Record the withdrawal in the database before returning the unsigned tx.
   // This ensures server-authoritative tracking and idempotency.
   const admin = createSupabaseAdminClient();

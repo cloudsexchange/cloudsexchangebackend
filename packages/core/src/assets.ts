@@ -102,8 +102,8 @@ export const ASSETS: readonly AssetDefinition[] = [
     chains: [
       token("ethereum", null, USDC_DECIMALS, "OUSD on Ethereum", null),
       token("base", null, USDC_DECIMALS, "OUSD on Base", null),
+      token("tempo", null, USDC_DECIMALS, "OUSD on Tempo", null),
       token("solana", null, USDC_DECIMALS, "OUSD on Solana", null),
-      // Tempo — chain not yet registered in CHAINS; requires configuration
     ],
   },
   {
@@ -117,7 +117,7 @@ export const ASSETS: readonly AssetDefinition[] = [
       token("arbitrum", USDC_ARBITRUM, USDC_DECIMALS, "USDC on Arbitrum"),
       token("polygon", USDC_POLYGON, USDC_DECIMALS, "USDC on Polygon"),
       token("solana", USDC_SOLANA, USDC_DECIMALS, "USDC on Solana"),
-      // Tron — chain marked coming_soon; requires configuration
+      token("tron", null, USDC_DECIMALS, "USDC on Tron", null),
     ],
   },
   {
@@ -127,11 +127,11 @@ export const ASSETS: readonly AssetDefinition[] = [
     imageUrl: "https://assets.coingecko.com/coins/images/325/large/Tether.png?1668156455",
     chains: [
       token("ethereum", USDT_ETHEREUM, USDT_DECIMALS, "USDT on Ethereum"),
-      token("base", null, USDT_DECIMALS, "USDT on Base", null), // TODO: verify address
-      token("arbitrum", null, USDT_DECIMALS, "USDT on Arbitrum", null), // TODO: verify address
-      token("polygon", null, USDT_DECIMALS, "USDT on Polygon", null), // TODO: verify address
+      token("base", null, USDT_DECIMALS, "USDT on Base", null),
+      token("arbitrum", null, USDT_DECIMALS, "USDT on Arbitrum", null),
+      token("polygon", null, USDT_DECIMALS, "USDT on Polygon", null),
       token("solana", USDT_SOLANA, USDT_DECIMALS, "USDT on Solana"),
-      // Tron — chain marked coming_soon; requires configuration
+      token("tron", null, USDT_DECIMALS, "USDT on Tron", null),
     ],
   },
   {
@@ -153,7 +153,7 @@ export const ASSETS: readonly AssetDefinition[] = [
     chains: [
       token("arbitrum", USDC_E_ARBITRUM, USDC_DECIMALS, "USDC.e on Arbitrum"),
       token("polygon", USDC_E_POLYGON, USDC_DECIMALS, "USDC.e on Polygon"),
-      // Tempo — chain not yet registered in CHAINS; requires configuration
+      token("tempo", null, USDC_DECIMALS, "USDC.e on Tempo", null),
     ],
   },
   {
@@ -178,7 +178,8 @@ export const ASSETS: readonly AssetDefinition[] = [
     chains: [
       token("ethereum", USDB_ETHEREUM, USDC_DECIMALS, "USDB on Ethereum"),
       token("base", USDB_BASE, USDC_DECIMALS, "USDB on Base"),
-      // Tempo, Solana — require configuration
+      token("tempo", null, USDC_DECIMALS, "USDB on Tempo", null),
+      token("solana", null, USDC_DECIMALS, "USDB on Solana", null),
     ],
   },
   {
@@ -194,7 +195,9 @@ export const ASSETS: readonly AssetDefinition[] = [
     decimals: USDT_DECIMALS,
     imageUrl: null,
     chains: [
-      // Arbitrum, Base, Tempo — addresses not yet verified
+      token("arbitrum", null, USDT_DECIMALS, "USDT0 on Arbitrum", null),
+      token("base", null, USDT_DECIMALS, "USDT0 on Base", null),
+      token("tempo", null, USDT_DECIMALS, "USDT0 on Tempo", null),
     ],
   },
   {
@@ -204,7 +207,8 @@ export const ASSETS: readonly AssetDefinition[] = [
     imageUrl: null,
     chains: [
       token("ethereum", EURC_ETHEREUM, USDC_DECIMALS, "EURC on Ethereum"),
-      // Base, Solana — addresses not yet verified
+      token("base", null, USDC_DECIMALS, "EURC on Base", null),
+      token("solana", null, USDC_DECIMALS, "EURC on Solana", null),
     ],
   },
   {
@@ -213,7 +217,7 @@ export const ASSETS: readonly AssetDefinition[] = [
     decimals: USDC_DECIMALS,
     imageUrl: null,
     chains: [
-      // Tempo only — chain not yet registered in CHAINS; requires configuration
+      token("tempo", null, USDC_DECIMALS, "PathUSD on Tempo", null),
     ],
   },
 ] as const;
@@ -284,4 +288,5 @@ const CHAINS_CONFIGURED: readonly ChainDefinition[] = [
   getChain("polygon")!,
   getChain("solana")!,
   getChain("tron")!,
+  getChain("tempo")!,
 ].filter(Boolean);

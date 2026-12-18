@@ -5,6 +5,7 @@
 
 const EVM_ADDRESS = /^0x[a-fA-F0-9]{40}$/;
 const SOLANA_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const TRON_ADDRESS = /^T[A-Za-z1-9]{33}$/;
 const TX_HASH_EVM = /^0x[a-fA-F0-9]{64}$/;
 const TX_HASH_SOLANA = /^[1-9A-HJ-NP-Za-km-z]{80,90}$/;
 
@@ -16,8 +17,13 @@ export function isSolanaAddress(value: string): boolean {
   return SOLANA_ADDRESS.test(value);
 }
 
+export function isTronAddress(value: string): boolean {
+  return TRON_ADDRESS.test(value);
+}
+
 export function isAddressForChain(chain: string, value: string): boolean {
   if (chain === "solana") return isSolanaAddress(value);
+  if (chain === "tron") return isTronAddress(value);
   return isEvmAddress(value);
 }
 

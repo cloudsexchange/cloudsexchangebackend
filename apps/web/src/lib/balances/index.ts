@@ -217,6 +217,56 @@ async function fetchSolanaAccounts(connection: Connection, owner: PublicKey) {
   return [...legacy.value, ...token2022.value];
 }
 
+export async function getTronBalances(address: string): Promise<WalletBalances> {
+  const chain = requireChain("tron");
+  let trxBalance = 0n;
+  let source = "TronGrid public API";
+  let lastError: unknown = null;
+  try {
+    const response = await fetch("https://api.trongrid.io/wallet/getaccount", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ address, visible: true }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (response.ok) {
+      const data = await response.json() as { balance?: string };
+      trxBalance = BigInt(data.balance || "0");
+    } else {
+      lastError = new Error(`TronGrid returned ${response.status}`);
+    }
+  } catch (error) {
+    lastError = error;
+  }
+  const nativeBalance: TokenBalance = {
+    chain: "tron",
+    mint: chain.native.address,
+    amount: trxBalance.toString(),
+    uiAmount: Number(trxBalance) / 1e6,
+    decimals: chain.native.decimals,
+    symbol: "TRX",
+    name: "Tron",
+    imageUrl: null,
+    priceUsd: null,
+    valueUsd: null,
+    isNative: true,
+  };
+  await enrich([nativeBalance], chain.native.address);
+  const priced = [nativeBalance].filter((b) => b.valueUsd != null);
+  const total = priced.reduce((sum, b) => sum + (b.valueUsd ?? 0), 0);
+  return {
+    chain: "tron",
+    address,
+    native: nativeBalance,
+    tokens: [],
+    totalUsd: priced.length > 0 ? total : null,
+    pricedTokens: priced.length,
+    unpricedTokens: 1 - priced.length,
+    source,
+    warning: lastError ? "Tron balance lookup failed, showing zero balance." : null,
+  };
+}
+
 export async function getSolanaBalances(address: string): Promise<WalletBalances> {
   const chain = "solana";
   const owner = new PublicKey(address);

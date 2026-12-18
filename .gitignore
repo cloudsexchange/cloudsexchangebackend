@@ -7,3 +7,5 @@ apps/web/.next
 Privy.txt
 apps/web/.data
 *.tsbuildinfo
+
+.env*

@@ -20,6 +20,7 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CandleChart } from "@/components/market/candle-chart";
 import { TradePanel } from "@/components/trade/trade-panel";
+import { DiscoverRail } from "@/components/trade/discover-rail";
 import { SecurityPanel } from "@/components/trade/security-panel";
 import { GmgnResearchPanel } from "@/components/trade/gmgn-research-panel";
 import { formatBps, timeAgo } from "@/components/social/callout-card";
@@ -326,7 +327,8 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
     return (
       <div className="space-y-3">
         <div className="h-16 animate-pulse rounded-lg border border-line bg-panel" />
-        <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="grid gap-3 xl:grid-cols-[248px_minmax(0,1fr)_340px]">
+          <div className="hidden h-[460px] animate-pulse rounded-lg border border-line bg-panel xl:block" />
           <div className="h-[460px] animate-pulse rounded-lg border border-line bg-panel" />
           <div className="h-[460px] animate-pulse rounded-lg border border-line bg-panel" />
         </div>
@@ -428,7 +430,8 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
         </div>
       </div>
 
-      <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="grid gap-3 xl:grid-cols-[248px_minmax(0,1fr)_340px]">
+        <DiscoverRail chain={chain} address={address} />
         <div className="min-w-0 space-y-3">
           <CandleChart
             candles={chartCandles}

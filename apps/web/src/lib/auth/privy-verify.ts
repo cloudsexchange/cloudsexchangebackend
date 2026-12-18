@@ -54,7 +54,11 @@ export interface PrivyIdentity {
  */
 export async function verifyPrivyAccessToken(token: string): Promise<PrivyIdentity | null> {
   const appId = process.env.PRIVY_APP_ID ?? process.env.NEXT_PUBLIC_PRIVY_APP_ID;
-  if (!appId) return null;
+  if (!appId) {
+    // Privy app ID is not configured on the server. Token verification cannot
+    // proceed without it — this is a configuration error, not a user error.
+    return null;
+  }
 
   const parts = token.split(".");
   if (parts.length !== 3) return null;

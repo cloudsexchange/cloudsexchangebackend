@@ -90,6 +90,14 @@ export const POST = withApi(async (req, meta) => {
   const input = await readJson(req, schema);
   const identity = await verifyPrivyAccessToken(input.accessToken);
   if (!identity) {
+    const appId = process.env.PRIVY_APP_ID ?? process.env.NEXT_PUBLIC_PRIVY_APP_ID;
+    if (!appId) {
+      throw new ApiError(
+        503,
+        "privy_not_configured",
+        "Authentication is not configured on the server. Please contact support.",
+      );
+    }
     throw new ApiError(401, "invalid_privy_token", "The Privy session could not be verified. Sign in again.");
   }
 

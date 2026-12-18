@@ -53,36 +53,40 @@ export function PrivyLoginButtons({
   const isBusy = socialBusy !== null || exchangeBusy || otpBusy;
 
   // Once Privy reports an authenticated session, exchange its access token
-  // for a Clouds session exactly once.
+  // for a Clouds session exactly once. Retries on transient failures so new
+  // accounts are not left stuck after a brief network hiccup.
   useEffect(() => {
     if (!ready || !authenticated || appLoading || appUser || exchanged.current) return;
     exchanged.current = true;
     setExchangeBusy(true);
     void (async () => {
-      try {
-        const accessToken = await getAccessToken();
-        if (!accessToken) throw new Error("Privy did not return an access token.");
-        const result = await api<{ user: unknown; needsProfileSetup?: boolean }>(
-          "/api/v1/auth/privy",
-          {
-            method: "POST",
-            body: JSON.stringify({ accessToken }),
-          },
-        );
-        await refresh();
-        if (result.needsProfileSetup) {
-          router.push("/setup-profile");
-        } else {
-          router.push(next);
+      let lastError: unknown = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const accessToken = await getAccessToken();
+          if (!accessToken) throw new Error("Privy did not return an access token.");
+          const result = await api<{ user: unknown; needsProfileSetup?: boolean }>(
+            "/api/v1/auth/privy",
+            { method: "POST", body: JSON.stringify({ accessToken }) },
+          );
+          await refresh();
+          if (result.needsProfileSetup) {
+            router.push("/setup-profile");
+          } else {
+            router.push(next);
+          }
+          router.refresh();
+          onComplete();
+          return;
+        } catch (error) {
+          lastError = error;
+          if (attempt < 2) {
+            await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+          }
         }
-        router.refresh();
-        onComplete();
-      } catch (requestError) {
-        exchanged.current = false;
-        setError(errorMessage(requestError));
-      } finally {
-        setExchangeBusy(false);
       }
+      exchanged.current = false;
+      setError(errorMessage(lastError));
     })();
   }, [ready, authenticated, appLoading, appUser, getAccessToken, refresh, router, next, onComplete]);
 

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { cookies } from "next/headers";
-import { withApi, json, readJson, ApiError } from "@/lib/api";
+import { withApi, json, readJson, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import {
   fetchPrivyProfileHints,
   privyProfileId,
@@ -89,6 +89,7 @@ async function ensurePrivyProfile(sub: string) {
  * same Privy account always resolves the same Clouds profile.
  */
 export const POST = withApi(async (req, meta) => {
+  await enforceRateLimit(`auth:privy:${clientIp(req)}`, 30, 60, meta);
   const input = await readJson(req, schema);
   const identity = await verifyPrivyAccessToken(input.accessToken);
   if (!identity) {

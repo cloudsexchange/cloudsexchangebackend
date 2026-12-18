@@ -1,10 +1,11 @@
-import { withApi, json } from "@/lib/api";
+import { withApi, json, enforceRateLimit, clientIp } from "@/lib/api";
 import { CHAINS } from "@clouds/core";
 import { getPublicConfig } from "@/lib/env";
 
 export const dynamic = "force-dynamic";
 
-export const GET = withApi(async (_req, meta) => {
+export const GET = withApi(async (req, meta) => {
+  await enforceRateLimit(`chains:${clientIp(req)}`, 240, 60, meta);
   const config = getPublicConfig();
 
   const chains = CHAINS.map((chain) => ({

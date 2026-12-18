@@ -1,4 +1,4 @@
-import { withApi, json } from "@/lib/api";
+import { withApi, json, enforceRateLimit, clientIp } from "@/lib/api";
 import { getStore } from "@/lib/db";
 import { viewCallouts } from "@/lib/social-service";
 import { listPools, type MarketPool } from "@/lib/market";
@@ -11,7 +11,8 @@ export const dynamic = "force-dynamic";
  * never labels an address as an institution or "smart" by inference: it ranks
  * wallets that authors publicly attached to callouts and shows the evidence.
  */
-export const GET = withApi(async (_req, meta) => {
+export const GET = withApi(async (req, meta) => {
+  await enforceRateLimit(`smart-money:${clientIp(req)}`, 60, 60, meta);
   const store = await getStore();
   const callouts = await store.listCallouts({ limit: 400, offset: 0 });
   const views = await viewCallouts(store, callouts, null);

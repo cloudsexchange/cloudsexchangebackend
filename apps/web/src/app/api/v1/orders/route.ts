@@ -1,4 +1,4 @@
-import { withApi, json, readJson, ApiError } from "@/lib/api";
+import { withApi, json, readJson, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { requireSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 import { canTransition, ORDER_EXECUTION_NOTE, orderSchema, type OrderState } from "@clouds/core";
@@ -10,7 +10,8 @@ const patchSchema = z.object({
   action: z.enum(["cancel"]),
 });
 
-export const GET = withApi(async (_req, meta) => {
+export const GET = withApi(async (req, meta) => {
+  await enforceRateLimit(`orders:${clientIp(req)}`, 120, 60, meta);
   const user = await requireSessionUser();
   const store = await getStore();
   const orders = await store.listOrders(user.id);
@@ -18,6 +19,7 @@ export const GET = withApi(async (_req, meta) => {
 });
 
 export const POST = withApi(async (req, meta) => {
+  await enforceRateLimit(`orders:${clientIp(req)}`, 30, 60, meta);
   const user = await requireSessionUser();
   const input = await readJson(req, orderSchema);
   const store = await getStore();
@@ -74,6 +76,7 @@ export const POST = withApi(async (req, meta) => {
 });
 
 export const PATCH = withApi(async (req, meta) => {
+  await enforceRateLimit(`orders:${clientIp(req)}`, 30, 60, meta);
   const user = await requireSessionUser();
   const id = req.nextUrl.searchParams.get("id");
   if (!id) throw new ApiError(422, "missing_id", "Order id is required.");

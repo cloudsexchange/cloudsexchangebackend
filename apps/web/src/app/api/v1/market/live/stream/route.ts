@@ -1,4 +1,4 @@
-import { withApi } from "@/lib/api";
+import { withApi, enforceRateLimit, clientIp } from "@/lib/api";
 import {
   ensureLiveFeed,
   liveIntervalStats,
@@ -21,7 +21,8 @@ export const maxDuration = 60;
  * The ingestion engine batches store updates every ~300ms; each LiveEvent is
  * sent as one SSE frame. Clients merge `upsert` payloads by chain:address.
  */
-export const GET = withApi(async (_req, meta) => {
+export const GET = withApi(async (req, meta) => {
+  await enforceRateLimit(`market:stream:${clientIp(req)}`, 30, 60, meta);
   ensureLiveFeed();
 
   const encoder = new TextEncoder();

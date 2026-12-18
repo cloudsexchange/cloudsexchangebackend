@@ -1,4 +1,4 @@
-import { withApiContext, json, ApiError } from "@/lib/api";
+import { withApiContext, json, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { getSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 import { traderStats, viewCallouts } from "@/lib/social-service";
@@ -9,7 +9,8 @@ interface Context {
   params: Promise<{ username: string }>;
 }
 
-export const GET = withApiContext<Context>(async (_req, context, meta) => {
+export const GET = withApiContext<Context>(async (req, context, meta) => {
+  await enforceRateLimit(`social:user:${clientIp(req)}`, 60, 60, meta);
   const { username } = await context.params;
   const viewer = await getSessionUser();
   const store = await getStore();

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { cookies } from "next/headers";
-import { withApi, json, readJson, ApiError } from "@/lib/api";
+import { withApi, json, readJson, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { verifyPassword } from "@/lib/auth/local-password";
 import { issueLocalToken, SESSION_COOKIE, sessionCookieOptions, toSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
@@ -15,6 +15,7 @@ const schema = z.object({
 });
 
 export const POST = withApi(async (req, meta) => {
+  await enforceRateLimit(`auth:signin:${clientIp(req)}`, 10, 300, meta);
   const input = await readJson(req, schema);
 
   if (isSupabaseConfigured()) {

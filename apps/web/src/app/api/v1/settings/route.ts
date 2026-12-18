@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { withApi, json, readJson, ApiError } from "@/lib/api";
+import { withApi, json, readJson, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { requireSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 import {
@@ -35,7 +35,8 @@ function safeProfile(profile: Awaited<ReturnType<Awaited<ReturnType<typeof getSt
   return { ...rest, settings: publicSettings };
 }
 
-export const GET = withApi(async (_req, meta) => {
+export const GET = withApi(async (req, meta) => {
+  await enforceRateLimit(`settings:${clientIp(req)}`, 60, 60, meta);
   const user = await requireSessionUser();
   const store = await getStore();
   const profile = await store.getProfileById(user.id);
@@ -54,6 +55,7 @@ export const GET = withApi(async (_req, meta) => {
 });
 
 export const PATCH = withApi(async (req, meta) => {
+  await enforceRateLimit(`settings:${clientIp(req)}`, 30, 60, meta);
   const user = await requireSessionUser();
   const input = await readJson(req, patchSchema);
   const store = await getStore();

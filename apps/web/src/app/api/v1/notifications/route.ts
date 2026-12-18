@@ -1,10 +1,11 @@
-import { withApi, json } from "@/lib/api";
+import { withApi, json, enforceRateLimit, clientIp } from "@/lib/api";
 import { requireSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
-export const GET = withApi(async (_req, meta) => {
+export const GET = withApi(async (req, meta) => {
+  await enforceRateLimit(`notifications:${clientIp(req)}`, 120, 60, meta);
   const user = await requireSessionUser();
   const store = await getStore();
   const notifications = await store.listNotifications(user.id, 30);

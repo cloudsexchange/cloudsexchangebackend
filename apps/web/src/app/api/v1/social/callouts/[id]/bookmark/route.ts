@@ -1,4 +1,4 @@
-import { withApiContext, json, ApiError } from "@/lib/api";
+import { withApiContext, json, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { requireSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 
@@ -8,7 +8,8 @@ interface Context {
   params: Promise<{ id: string }>;
 }
 
-export const POST = withApiContext<Context>(async (_req, context, meta) => {
+export const POST = withApiContext<Context>(async (req, context, meta) => {
+  await enforceRateLimit(`callout:bookmark:${clientIp(req)}`, 60, 60, meta);
   const user = await requireSessionUser();
   const { id } = await context.params;
   const store = await getStore();

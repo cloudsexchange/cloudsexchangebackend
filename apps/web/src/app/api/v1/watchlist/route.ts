@@ -1,4 +1,4 @@
-import { withApi, json, readJson, ApiError } from "@/lib/api";
+import { withApi, json, readJson, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { requireSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 import { watchlistSchema } from "@clouds/core";
@@ -8,7 +8,8 @@ import { z } from "zod";
 
 export const dynamic = "force-dynamic";
 
-export const GET = withApi(async (_req, meta) => {
+export const GET = withApi(async (req, meta) => {
+  await enforceRateLimit(`watchlist:${clientIp(req)}`, 120, 60, meta);
   const user = await requireSessionUser();
   const store = await getStore();
   const watches = await store.listWatches(user.id);
@@ -27,6 +28,7 @@ export const GET = withApi(async (_req, meta) => {
 });
 
 export const POST = withApi(async (req, meta) => {
+  await enforceRateLimit(`watchlist:${clientIp(req)}`, 60, 60, meta);
   const user = await requireSessionUser();
   const input = await readJson(req, watchlistSchema);
   const store = await getStore();
@@ -47,6 +49,7 @@ export const POST = withApi(async (req, meta) => {
 });
 
 export const DELETE = withApi(async (req, meta) => {
+  await enforceRateLimit(`watchlist:${clientIp(req)}`, 60, 60, meta);
   const user = await requireSessionUser();
   const store = await getStore();
   const id = req.nextUrl.searchParams.get("id");

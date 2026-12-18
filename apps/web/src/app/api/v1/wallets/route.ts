@@ -1,11 +1,12 @@
-import { withApi, json, readJson, ApiError } from "@/lib/api";
+import { withApi, json, readJson, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { requireSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 import { walletLinkSchema } from "@clouds/core";
 
 export const dynamic = "force-dynamic";
 
-export const GET = withApi(async (_req, meta) => {
+export const GET = withApi(async (req, meta) => {
+  await enforceRateLimit(`wallets:${clientIp(req)}`, 120, 60, meta);
   const user = await requireSessionUser();
   const store = await getStore();
   const wallets = await store.listWallets(user.id);
@@ -13,6 +14,7 @@ export const GET = withApi(async (_req, meta) => {
 });
 
 export const POST = withApi(async (req, meta) => {
+  await enforceRateLimit(`wallets:${clientIp(req)}`, 30, 60, meta);
   const user = await requireSessionUser();
   const input = await readJson(req, walletLinkSchema);
   const store = await getStore();
@@ -35,6 +37,7 @@ export const POST = withApi(async (req, meta) => {
 });
 
 export const DELETE = withApi(async (req, meta) => {
+  await enforceRateLimit(`wallets:${clientIp(req)}`, 30, 60, meta);
   const user = await requireSessionUser();
   const id = req.nextUrl.searchParams.get("id");
   if (!id) throw new ApiError(422, "missing_id", "Wallet id is required.");

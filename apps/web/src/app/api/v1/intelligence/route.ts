@@ -1,4 +1,4 @@
-import { withApi, json } from "@/lib/api";
+import { withApi, json, enforceRateLimit, clientIp } from "@/lib/api";
 import { listPools, type MarketPool } from "@/lib/market";
 import { getPublicConfig } from "@/lib/env";
 import { getChain } from "@clouds/core";
@@ -142,7 +142,8 @@ async function aiNarrative(summary: ReturnType<typeof summarize>, pools: MarketP
   }
 }
 
-export const GET = withApi(async (_req, meta) => {
+export const GET = withApi(async (req, meta) => {
+  await enforceRateLimit(`intelligence:${clientIp(req)}`, 20, 60, meta);
   const config = getPublicConfig();
   let pools: MarketPool[] = [];
   let failures: string[] = [];

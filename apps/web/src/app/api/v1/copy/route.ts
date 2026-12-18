@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { withApi, json, readJson, ApiError } from "@/lib/api";
+import { withApi, json, readJson, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { requireSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 import { copyStrategySchema, validateCopyRules } from "@clouds/core";
@@ -13,7 +13,8 @@ const patchSchema = z.object({
   name: z.string().trim().min(2).max(60).optional(),
 });
 
-export const GET = withApi(async (_req, meta) => {
+export const GET = withApi(async (req, meta) => {
+  await enforceRateLimit(`copy:${clientIp(req)}`, 120, 60, meta);
   const user = await requireSessionUser();
   const store = await getStore();
   const [strategies, events] = await Promise.all([store.listStrategies(user.id), store.listCopyEvents(user.id, 40)]);
@@ -29,6 +30,7 @@ export const GET = withApi(async (_req, meta) => {
 });
 
 export const POST = withApi(async (req, meta) => {
+  await enforceRateLimit(`copy:${clientIp(req)}`, 20, 60, meta);
   const user = await requireSessionUser();
   const input = await readJson(req, copyStrategySchema);
   const chain = getChain(input.chain);
@@ -100,6 +102,7 @@ export const POST = withApi(async (req, meta) => {
 });
 
 export const PATCH = withApi(async (req, meta) => {
+  await enforceRateLimit(`copy:${clientIp(req)}`, 20, 60, meta);
   const user = await requireSessionUser();
   const input = await readJson(req, patchSchema);
   const store = await getStore();

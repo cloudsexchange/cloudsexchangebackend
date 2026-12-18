@@ -1,4 +1,4 @@
-import { withApi, json } from "@/lib/api";
+import { withApi, json, enforceRateLimit, clientIp } from "@/lib/api";
 import { assertAdmin, requireSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 import { getPublicConfig } from "@/lib/env";
@@ -9,7 +9,8 @@ import { redisOpsSnapshot } from "@/lib/redis-ops";
 
 export const dynamic = "force-dynamic";
 
-export const GET = withApi(async (_req, meta) => {
+export const GET = withApi(async (req, meta) => {
+  await enforceRateLimit(`admin:overview:${clientIp(req)}`, 120, 60, meta);
   const user = await requireSessionUser();
   assertAdmin(user);
 

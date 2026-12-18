@@ -1,12 +1,13 @@
 import { z } from "zod";
-import { withApi, json, readJson, ApiError } from "@/lib/api";
+import { withApi, json, readJson, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { requireSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 import { referralCodeSchema } from "@clouds/core";
 
 export const dynamic = "force-dynamic";
 
-export const GET = withApi(async (_req, meta) => {
+export const GET = withApi(async (req, meta) => {
+  await enforceRateLimit(`referrals:${clientIp(req)}`, 60, 60, meta);
   const user = await requireSessionUser();
   const store = await getStore();
   const [code, attributions, rewards, program] = await Promise.all([
@@ -42,6 +43,7 @@ export const GET = withApi(async (_req, meta) => {
 const applySchema = z.object({ code: referralCodeSchema });
 
 export const POST = withApi(async (req, meta) => {
+  await enforceRateLimit(`referrals:${clientIp(req)}`, 20, 60, meta);
   const user = await requireSessionUser();
   const { code } = await readJson(req, applySchema);
   const store = await getStore();

@@ -1,4 +1,4 @@
-import { withApi, json } from "@/lib/api";
+import { withApi, json, enforceRateLimit, clientIp } from "@/lib/api";
 import { getSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 import { traderStats, viewCallouts } from "@/lib/social-service";
@@ -12,6 +12,7 @@ const WINDOWS: Record<string, number | null> = {
 };
 
 export const GET = withApi(async (req, meta) => {
+  await enforceRateLimit(`leaderboard:${clientIp(req)}`, 60, 60, meta);
   const windowKey = req.nextUrl.searchParams.get("window") ?? "all";
   const sortKey = req.nextUrl.searchParams.get("sort") ?? "return";
   const windowMs = WINDOWS[windowKey] ?? null;

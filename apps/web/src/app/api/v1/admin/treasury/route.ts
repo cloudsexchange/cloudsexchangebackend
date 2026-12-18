@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { withApi, json, readJson, ApiError } from "@/lib/api";
+import { withApi, json, readJson, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { assertAdmin, requireSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 import { getSolanaBalances, getEvmBalances } from "@/lib/balances";
@@ -68,6 +68,7 @@ async function walletBalances(chainId: string, address: string, tokenAddresses: 
 }
 
 export const GET = withApi(async (req, meta) => {
+  await enforceRateLimit(`admin:treasury:${clientIp(req)}`, 120, 60, meta);
   const user = await requireSessionUser();
   assertAdmin(user);
   const store = await getStore();
@@ -181,6 +182,7 @@ const transferSchema = z.object({
 const schema = z.discriminatedUnion("action", [walletSchema, rateSchema, transferSchema]);
 
 export const POST = withApi(async (req, meta) => {
+  await enforceRateLimit(`admin:treasury:${clientIp(req)}`, 120, 60, meta);
   const user = await requireSessionUser();
   assertAdmin(user);
   const input = await readJson(req, schema);

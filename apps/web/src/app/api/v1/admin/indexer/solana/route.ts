@@ -1,4 +1,4 @@
-import { withApi, json } from "@/lib/api";
+import { withApi, json, enforceRateLimit, clientIp } from "@/lib/api";
 import { assertAdmin, requireSessionUser } from "@/lib/auth/session";
 import { liveStats, providerStatuses } from "@/lib/market/live";
 import { readWorkerHealth } from "@/lib/market/remote-solana";
@@ -37,7 +37,8 @@ function stage(state: StageState, detail: string, at: string | null = null): Sta
   return { state, detail, at };
 }
 
-export const GET = withApi(async (_req, meta) => {
+export const GET = withApi(async (req, meta) => {
+  await enforceRateLimit(`admin:indexer:${clientIp(req)}`, 120, 60, meta);
   const user = await requireSessionUser();
   assertAdmin(user);
 

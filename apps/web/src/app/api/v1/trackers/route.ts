@@ -1,4 +1,4 @@
-import { withApi, json, ApiError } from "@/lib/api";
+import { withApi, json, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { isAddressForChain } from "@clouds/core";
 import { cached } from "@/lib/cache";
 
@@ -42,6 +42,7 @@ export interface TrackedActivity {
  * per-chain explorer indexing is not implemented.
  */
 export const GET = withApi(async (req, meta) => {
+  await enforceRateLimit(`trackers:${clientIp(req)}`, 60, 60, meta);
   const url = new URL(req.url);
   const chain = url.searchParams.get("chain") ?? "solana";
   const address = url.searchParams.get("address") ?? "";

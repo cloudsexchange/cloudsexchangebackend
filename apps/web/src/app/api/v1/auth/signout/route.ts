@@ -1,12 +1,13 @@
 import { cookies } from "next/headers";
-import { withApi, json } from "@/lib/api";
+import { withApi, json, enforceRateLimit, clientIp } from "@/lib/api";
 import { SESSION_COOKIE, sessionCookieOptions } from "@/lib/auth/session";
 import { isSupabaseConfigured } from "@/lib/env";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
-export const POST = withApi(async (_req, meta) => {
+export const POST = withApi(async (req, meta) => {
+  await enforceRateLimit(`auth:signout:${clientIp(req)}`, 30, 60, meta);
   if (isSupabaseConfigured()) {
     const supabase = await createSupabaseServerClient();
     await supabase?.auth.signOut();

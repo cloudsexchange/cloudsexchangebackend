@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { withApiContext, json, readJson, ApiError, withApi } from "@/lib/api";
+import { withApiContext, json, readJson, ApiError, withApi, enforceRateLimit, clientIp } from "@/lib/api";
 import { getSessionUser, requireSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 import { viewCallouts } from "@/lib/social-service";
@@ -16,7 +16,8 @@ const patchSchema = z.object({
   close: z.boolean().optional(),
 });
 
-export const GET = withApiContext<Context>(async (_req, context, meta) => {
+export const GET = withApiContext<Context>(async (req, context, meta) => {
+  await enforceRateLimit(`callout:${clientIp(req)}`, 120, 60, meta);
   const { id } = await context.params;
   const viewer = await getSessionUser();
   const store = await getStore();
@@ -32,6 +33,7 @@ export const GET = withApiContext<Context>(async (_req, context, meta) => {
 });
 
 export const PATCH = withApiContext<Context>(async (req, context, meta) => {
+  await enforceRateLimit(`callout:${clientIp(req)}`, 30, 60, meta);
   const user = await requireSessionUser();
   const { id } = await context.params;
   const input = await readJson(req, patchSchema);

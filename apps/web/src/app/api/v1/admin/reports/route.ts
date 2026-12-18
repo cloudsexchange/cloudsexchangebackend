@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { withApi, json, readJson, ApiError } from "@/lib/api";
+import { withApi, json, readJson, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { assertAdmin, requireSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 
@@ -12,6 +12,7 @@ const patchSchema = z.object({
 });
 
 export const GET = withApi(async (req, meta) => {
+  await enforceRateLimit(`admin:reports:${clientIp(req)}`, 120, 60, meta);
   const user = await requireSessionUser();
   assertAdmin(user);
   const store = await getStore();
@@ -34,6 +35,7 @@ export const GET = withApi(async (req, meta) => {
 });
 
 export const PATCH = withApi(async (req, meta) => {
+  await enforceRateLimit(`admin:reports:${clientIp(req)}`, 120, 60, meta);
   const user = await requireSessionUser();
   assertAdmin(user);
   const input = await readJson(req, patchSchema);

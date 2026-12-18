@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { withApi, json, readJson, ApiError } from "@/lib/api";
+import { withApi, json, readJson, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { requireSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
 import { getStoredQuote, prepareSwap } from "@/lib/trading";
@@ -13,6 +13,7 @@ const schema = z.object({
 });
 
 export const POST = withApi(async (req, meta) => {
+  await enforceRateLimit(`trading:prepare:${clientIp(req)}`, 20, 60, meta);
   const user = await requireSessionUser();
   const input = await readJson(req, schema);
   const stored = await getStoredQuote(input.quoteId);

@@ -1190,10 +1190,16 @@ export function ensureLiveFeed() {
     });
   }
 
-  // PumpPortal runs client-side (browser WebSocket) — Vercel serverless
-  // cannot maintain a long-lived WS connection. The client-side hook
-  // (usePumpPortal) posts trades to /api/v1/market/pumpportal/trade which
-  // records them server-side for SSE broadcast to all clients.
+  // PumpPortal provides instant pump.fun real-time trades and new-mint
+  // discovery. It runs alongside Helius (primary real-time trade source for
+  // pump.fun; Helius is backup for non-pump.fun DEX swaps). GeckoTerminal and
+  // DexScreener remain for PFPs, backup prices, OHLCV, and non-Solana chains.
+  //
+  // The Pump Portal API key is a server-side secret (PUMPPORTAL_API_KEY).
+  // Vercel serverless cannot maintain a long-lived WebSocket, so the Pump
+  // Portal WS lives in the Railway solana indexer (which has the secret key)
+  // and trades reach clients via SSE (/api/v1/market/live/stream).
+  const pumpPortalApiKey = process.env.PUMPPORTAL_API_KEY ?? null;
 
   // Seed the EVM swap watch-set with pools we already know about, so
   // established pairs stream trades immediately instead of waiting for the

@@ -241,6 +241,7 @@ export class MobulaWorker {
       ],
     );
     const code = Array.isArray(result) ? Number(result[0]) : Number(result);
+    if (code === -2) this.queueFullUntil = Date.now() + 60_000;
     return code === 1;
   }
 

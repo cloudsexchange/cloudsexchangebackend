@@ -118,7 +118,7 @@ export function DiscoverSearch() {
                 openToken(looksLikeAddress[0], trimmed);
               }
             }}
-            placeholder="Search name, ticker, contract or pair address…"
+            placeholder="Search tokens or paste a contract address…"
             className="h-10 pl-9 text-[14px]"
             aria-label="Search tokens"
             autoFocus
@@ -252,7 +252,7 @@ export function DiscoverSearch() {
         </div>
       ) : (
         <div className="flex flex-wrap items-center gap-2 px-3 py-3">
-          <p className="mr-1 text-[11px] text-ink-3">Paste a contract address, or search by name, ticker, or pair address.</p>
+          <p className="mr-1 text-[11px] text-ink-3">Jump to a live view</p>
           {[
             { href: "/trenches", label: "Trenches", hint: "Live new-token stream" },
             { href: "/new-pairs", label: "New pairs", hint: "Fresh pool creations" },

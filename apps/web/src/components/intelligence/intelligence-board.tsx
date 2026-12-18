@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { Bot, RefreshCw, Sparkles, TriangleAlert } from "lucide-react";
+import { Bot, Gauge, RefreshCw, TriangleAlert } from "lucide-react";
 import { api, errorMessage } from "@/lib/client";
 import { Change, Price, TokenAvatar } from "@/components/common/format";
 import { Button } from "@/components/ui/button";
@@ -88,7 +88,7 @@ export function IntelligenceBoard() {
     <div className="space-y-3">
       <div className="panel overflow-hidden">
         <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
-          <Sparkles className="h-3.5 w-3.5 text-ink-3" />
+          <Gauge className="h-3.5 w-3.5 text-ink-3" />
           <span className="text-[12px] text-ink-2">Market regime</span>
           <Badge variant="outline" className={cn("text-[10px] uppercase", regime.className)}>{regime.label}</Badge>
           <span className="ml-auto text-[10px] text-ink-3">

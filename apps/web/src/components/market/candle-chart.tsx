@@ -19,7 +19,10 @@ import {
 import {
   ArrowDownRight,
   ArrowUpRight,
+  ArrowDownToLine,
+  ArrowUpToLine,
   BetweenVerticalStart,
+  Copy,
   Eraser,
   Eye,
   EyeOff,
@@ -30,6 +33,7 @@ import {
   MousePointer2,
   Infinity as InfiniteIcon,
   Lock,
+  LockOpen,
   Magnet,
   MoveUpRight,
   PenLine,
@@ -87,6 +91,8 @@ interface Drawing {
   /** Freehand stroke points for the brush tool. */
   points?: ChartPoint[];
   text?: string;
+  /** Per-drawing lock: selectable but not movable/erasable. */
+  locked?: boolean;
 }
 
 interface DrawingState {
@@ -327,10 +333,18 @@ export function CandleChart({
   const resolveClientPointRef = useRef<((clientX: number, clientY: number) => { point: ChartPoint; px: number; py: number } | null) | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [legend, setLegend] = useState<Candle | null>(null);
+  // crosshairMove fires on every mousemove, but the legend only changes when
+  // the hovered candle changes — a new object each tick would rerender the
+  // whole chart subtree ~60x/sec and reads as hover flicker. Mirror the last
+  // emitted values and skip identical updates.
+  const legendRef = useRef<Candle | null>(null);
 
   const [tool, setTool] = useState<DrawingTool>("cursor");
   const [state, setState] = useState<DrawingState>(() => loadDrawings(storageKey ?? null));
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  /** Right-click context menu anchored at client coordinates. */
+  const [drawingMenu, setDrawingMenu] = useState<{ x: number; y: number; id: string } | null>(null);
+  const drawingMenuRef = useRef<HTMLDivElement>(null);
   const [textDraft, setTextDraft] = useState("");
   const [drawingsReady, setDrawingsReady] = useState(false);
 
@@ -349,6 +363,8 @@ export function CandleChart({
   } | null>(null);
   const drawingsRef = useRef<Drawing[]>([]);
   drawingsRef.current = state.drawings;
+  const hiddenRef = useRef(false);
+  hiddenRef.current = state.hidden;
   const lastEventPointErrorLog = useRef(0);
   const lastPointerLog = useRef(0);
   // Latest-value refs so chart subscriptions (registered once) always see
@@ -434,7 +450,10 @@ export function CandleChart({
         }
       }
       if (!param.time) {
-        setLegend(null);
+        if (legendRef.current !== null) {
+          legendRef.current = null;
+          setLegend(null);
+        }
         return;
       }
       const data = param.seriesData.get(candleSeries) as CandlestickData | undefined;
@@ -443,14 +462,27 @@ export function CandleChart({
       const volume = param.seriesData.get(volumeSeries) as HistogramData | undefined;
       const close = data?.close ?? lineData?.value ?? areaData?.value;
       if (data || lineData || areaData) {
-        setLegend({
+        const next: Candle = {
           time: Number(param.time),
           open: data?.open ?? close ?? 0,
           high: data?.high ?? close ?? 0,
           low: data?.low ?? close ?? 0,
           close: close ?? 0,
           volume: volume?.value ?? 0,
-        });
+        };
+        const prev = legendRef.current;
+        if (
+          !prev ||
+          prev.time !== next.time ||
+          prev.open !== next.open ||
+          prev.high !== next.high ||
+          prev.low !== next.low ||
+          prev.close !== next.close ||
+          prev.volume !== next.volume
+        ) {
+          legendRef.current = next;
+          setLegend(next);
+        }
       }
     });
 
@@ -1457,7 +1489,19 @@ export function CandleChart({
       }
     }
 
-    if (!active || active === "cursor" || active === "move" || active === "eraser" || active === "brush") return;
+    // Cursor tool: a plain click selects the topmost drawing under the
+    // pointer (or clears the selection) so Delete/Backspace and the action
+    // bar work without switching to the move tool first.
+    if (active === "cursor") {
+      const hit0 = paramPoint(param);
+      if (hit0) {
+        const hit = hitAt(hit0.px, hit0.py);
+        setSelectedId(hit?.id ?? null);
+      }
+      return;
+    }
+
+    if (!active || active === "move" || active === "eraser" || active === "brush") return;
     const hit0 = paramPoint(param);
     if (!hit0) return;
     const { point, px, py } = hit0;
@@ -1551,14 +1595,18 @@ export function CandleChart({
       }
       const hit = hitAt(px, py);
       if (tool === "eraser") {
-        if (hit) {
+        if (hit && !hit.locked) {
           commit(drawingsRef.current.filter((d) => d.id !== hit.id));
           setSelectedId(null);
+        } else if (hit) {
+          // Locked drawings resist the eraser but still select.
+          setSelectedId(hit.id);
         }
         return;
       }
       if (hit) {
         setSelectedId(hit.id);
+        if (hit.locked) return;
         // Endpoint resize: pressing within ~10px of an anchor handle drags
         // just that point instead of translating the whole drawing.
         let endpoint: "p1" | "p2" | "p3" | null = null;
@@ -1844,6 +1892,9 @@ export function CandleChart({
       }
       if (event.key === "Delete" || event.key === "Backspace") {
         if (selectedId) {
+          // Stop the browser's Backspace navigation and any other default —
+          // the keypress is consumed by the drawing selection.
+          event.preventDefault();
           commit(drawingsRef.current.filter((d) => d.id !== selectedId));
           setSelectedId(null);
         }
@@ -1861,6 +1912,59 @@ export function CandleChart({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [undo, redo, selectedId, commit, redraw]);
+
+  /* ---------------- drawing context menu ---------------- */
+
+  // Right-click on a drawing opens a compact action menu anchored at the
+  // cursor. Works under every tool because it listens on the chart container
+  // (the overlay canvas is pointer-transparent for non-move tools).
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onContext = (event: MouseEvent) => {
+      if (hiddenRef.current) {
+        setDrawingMenu(null);
+        return;
+      }
+      const hit0 = resolveClientPointRef.current?.(event.clientX, event.clientY) ?? null;
+      if (!hit0) {
+        setDrawingMenu(null);
+        return;
+      }
+      const hit = hitTestPixels(hit0.px, hit0.py, drawingsRef.current, toX, toY);
+      if (!hit) {
+        setDrawingMenu(null);
+        return;
+      }
+      event.preventDefault();
+      setSelectedId(hit.id);
+      setDrawingMenu({ x: event.clientX, y: event.clientY, id: hit.id });
+    };
+    el.addEventListener("contextmenu", onContext);
+    return () => el.removeEventListener("contextmenu", onContext);
+  }, [toX, toY]);
+
+  // Close the menu on any outside press, Escape, or scroll/resize.
+  useEffect(() => {
+    if (!drawingMenu) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (drawingMenuRef.current && !drawingMenuRef.current.contains(event.target as Node)) {
+        setDrawingMenu(null);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDrawingMenu(null);
+    };
+    const onResize = () => setDrawingMenu(null);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [drawingMenu]);
 
   const timeLabel = legend ? new Date(legend.time * 1000).toLocaleString("en-US", { hour12: false }) : null;
   const drawingCount = state.drawings.length;
@@ -2256,6 +2360,65 @@ export function CandleChart({
               </button>
             </div>
           ) : null}
+          {drawingMenu
+            ? (() => {
+                const d = state.drawings.find((x) => x.id === drawingMenu.id);
+                if (!d) return null;
+                const reorder = (toEnd: boolean) => {
+                  const rest = state.drawings.filter((x) => x.id !== d.id);
+                  commit(toEnd ? [...rest, d] : [d, ...rest]);
+                };
+                const duplicate = () => {
+                  const copy: Drawing = JSON.parse(JSON.stringify(d)) as Drawing;
+                  copy.id = uid();
+                  const idx = state.drawings.findIndex((x) => x.id === d.id);
+                  const next = [...state.drawings];
+                  next.splice(idx + 1, 0, copy);
+                  commit(next);
+                  setSelectedId(copy.id);
+                };
+                const toggleLock = () => {
+                  commit(state.drawings.map((x) => (x.id === d.id ? { ...x, locked: !x.locked } : x)));
+                };
+                const remove = () => {
+                  commit(state.drawings.filter((x) => x.id !== d.id));
+                  setSelectedId(null);
+                };
+                const item =
+                  "focus-ring flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[11px] text-ink-2 hover:bg-hover hover:text-ink";
+                return (
+                  <div
+                    ref={drawingMenuRef}
+                    role="menu"
+                    aria-label="Drawing actions"
+                    className="fixed z-50 w-44 rounded-md border border-line bg-panel p-1 shadow-xl"
+                    style={{
+                      left: Math.max(4, Math.min(drawingMenu.x, (typeof window !== "undefined" ? window.innerWidth : 1200) - 190)),
+                      top: Math.max(4, Math.min(drawingMenu.y, (typeof window !== "undefined" ? window.innerHeight : 800) - 190)),
+                    }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    <button type="button" role="menuitem" className={item} onClick={() => { duplicate(); setDrawingMenu(null); }}>
+                      <Copy className="h-3.5 w-3.5" /> Duplicate
+                    </button>
+                    <button type="button" role="menuitem" className={item} onClick={() => { toggleLock(); setDrawingMenu(null); }}>
+                      {d.locked ? <LockOpen className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                      {d.locked ? "Unlock" : "Lock"}
+                    </button>
+                    <button type="button" role="menuitem" className={item} onClick={() => { reorder(true); setDrawingMenu(null); }}>
+                      <ArrowUpToLine className="h-3.5 w-3.5" /> Bring to front
+                    </button>
+                    <button type="button" role="menuitem" className={item} onClick={() => { reorder(false); setDrawingMenu(null); }}>
+                      <ArrowDownToLine className="h-3.5 w-3.5" /> Send to back
+                    </button>
+                    <div className="my-1 h-px bg-line" />
+                    <button type="button" role="menuitem" className={cn(item, "text-down hover:text-down")} onClick={() => { remove(); setDrawingMenu(null); }}>
+                      <Trash2 className="h-3.5 w-3.5" /> Delete
+                    </button>
+                  </div>
+                );
+              })()
+            : null}
         </div>
       </div>
     </div>

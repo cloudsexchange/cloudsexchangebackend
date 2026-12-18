@@ -2,6 +2,7 @@ import { CHAINS, shortAddress } from "@clouds/core";
 import { birdeyeConfigured, birdeyeTokenOverview, birdeyeTrending, connectBirdeyeWs, type BirdeyeWsEvent } from "@/lib/birdeye";
 import { startSolanaIndexer } from "@/lib/indexer/solana";
 import { startRemoteSolanaIndexer } from "@/lib/market/remote-solana";
+import { publishLiveEvents, startLiveBusConsumer } from "@/lib/market/live-bus";
 import { startEvmIndexer } from "@/lib/indexer/evm";
 import { tokenPrices } from "@/lib/market/prices";
 import { cached, cacheGet, cacheSet } from "@/lib/cache";
@@ -156,6 +157,8 @@ export function activityTiers(): { hot: number; warm: number; cold: number } {
 
 const store = new Map<string, LiveToken>();
 const listeners = new Set<(events: LiveEvent[]) => void>();
+/** Feed-leadership handle, set by ensureLiveFeed — the bus publisher gate. */
+let leaderHandle: { isLeader: () => boolean } | null = null;
 const pending = new Map<string, LiveToken>();
 const pendingTrades: LiveTrade[] = [];
 /** Recent trades per token key — powers instant trade feeds and dedupe. */
@@ -327,11 +330,7 @@ function scheduleFlush() {
   if (flushTimer) return;
   flushTimer = setTimeout(() => {
     flushTimer = null;
-    if ((pending.size === 0 && pendingTrades.length === 0) || listeners.size === 0) {
-      pending.clear();
-      pendingTrades.length = 0;
-      return;
-    }
+    if (pending.size === 0 && pendingTrades.length === 0) return;
     const events: LiveEvent[] = [
       ...[...pending.values()].map((token) => ({
         type: "upsert" as const,
@@ -340,6 +339,11 @@ function scheduleFlush() {
       ...pendingTrades.splice(0).map((trade) => ({ type: "trade" as const, trade })),
     ];
     pending.clear();
+    // Fan the batch out to the shared Redis stream so SSE subscribers on
+    // non-leader instances receive the same live events. The local store is
+    // already warm via enqueue(); this only replicates the notification.
+    if (leaderHandle?.isLeader()) publishLiveEvents(events);
+    if (listeners.size === 0) return;
     for (const listener of listeners) {
       try { listener(events); } catch { /* subscriber error must not break ingestion */ }
     }
@@ -789,6 +793,23 @@ function hydrateFromSnapshot(tokens: LiveToken[]) {
   if (added > 0) prune();
 }
 
+/**
+ * Apply a batch relayed from the feed leader through the Redis event bus.
+ * Upserts re-merge into the local store (idempotent — merge prefers
+ * non-null provider fields); trades go through recordLiveTrade so buffer
+ * dedupe and counter updates behave identically to locally ingested prints.
+ */
+function applyBusBatch(events: LiveEvent[]) {
+  for (const event of events) {
+    if (event.type === "upsert" && event.token) {
+      const t = event.token;
+      enqueue(merge(store.get(keyOf(t.chain, t.tokenAddress)), t));
+    } else if (event.type === "trade" && event.trade) {
+      recordLiveTrade(event.trade);
+    }
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Feed orchestration                                                  */
 /* ------------------------------------------------------------------ */
@@ -1066,6 +1087,16 @@ export function ensureLiveFeed() {
   const feedLeader = feedLeadership((leader) => {
     if (leader) startLeaderFeeds();
     else stopLeaderFeeds();
+  });
+  leaderHandle = feedLeader;
+
+  // Tail the leader's event stream so this instance's SSE subscribers and
+  // store see the same live batches the leader emits locally. The leader
+  // skips consumption — it already delivered those events.
+  startLiveBusConsumer({
+    isLeader: () => feedLeader.isLeader(),
+    active: () => listeners.size > 0,
+    onBatch: applyBusBatch,
   });
 
   // Warm start: seed this instance's store from the shared Redis snapshot

@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Check, ChevronRight, Copy, ExternalLink, Loader2, RefreshCw, Share2 } from "lucide-react";
 import { getChain, shortAddress } from "@clouds/core";
 import type { CalloutView, TokenDetailView } from "@/lib/view-types";
 import type { Candle, MarketTrade, Timeframe } from "@/lib/market/types";
-import { SECOND_TIMEFRAMES, timeframeSeconds } from "@/lib/market/types";
+import { SECOND_TIMEFRAMES, TIMEFRAMES, timeframeSeconds } from "@/lib/market/types";
 import type { LiveToken, LiveTrade } from "@/lib/market/live";
 import { api, errorMessage } from "@/lib/client";
 import { liveLatencyStats, subscribeLiveBatched } from "@/lib/client/live-stream";
@@ -37,8 +37,23 @@ const compact = (value: number | null | undefined) => {
 const num = (value: number | null | undefined) =>
   value == null ? "—" : value.toLocaleString("en-US", { maximumFractionDigits: 0 });
 
+const TIMEFRAME_STORAGE_KEY = "clouds.chart.timeframe";
+
+function loadTimeframe(): Timeframe {
+  if (typeof window === "undefined") return "1h";
+  try {
+    const saved = window.localStorage.getItem(TIMEFRAME_STORAGE_KEY);
+    if (saved && TIMEFRAMES.some((t) => t.id === saved)) return saved as Timeframe;
+  } catch { /* storage unavailable */ }
+  return "1h";
+}
+
 export function TokenTerminal({ chain, address }: { chain: string; address: string }) {
-  const [timeframe, setTimeframe] = useState<Timeframe>("1h");
+  const [timeframe, setTimeframeState] = useState<Timeframe>(loadTimeframe);
+  const setTimeframe = useCallback((next: Timeframe) => {
+    setTimeframeState(next);
+    try { window.localStorage.setItem(TIMEFRAME_STORAGE_KEY, next); } catch { /* ignore */ }
+  }, []);
   const [copied, setCopied] = useState(false);
   const [liveTick, setLiveTick] = useState<{ priceUsd: number | null; at: number } | null>(null);
   const candlesRefetchRef = useRef<(() => void) | null>(null);

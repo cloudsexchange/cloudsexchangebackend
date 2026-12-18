@@ -24,11 +24,11 @@ const METHODS: { id: LoginMethod; label: string; icon: React.ReactNode }[] = [
   { id: "google", label: "Continue with Google", icon: <Chrome className="h-4 w-4" /> },
   { id: "twitter", label: "Continue with X", icon: <Twitter className="h-4 w-4" /> },
   { id: "apple", label: "Continue with Apple", icon: <Apple className="h-4 w-4" /> },
-  { id: "email", label: "Continue with Email", icon: <Mail className="h-4 w-4" /> },
   { id: "wallet", label: "Connect Wallet", icon: <Wallet className="h-4 w-4" /> },
+  { id: "email", label: "Continue with Email", icon: <Mail className="h-4 w-4" /> },
 ];
 
-type OtpStep = "email" | "code";
+type OtpStep = "email" | "code" | "main";
 
 export function PrivyLoginButtons({
   next,
@@ -43,7 +43,7 @@ export function PrivyLoginButtons({
   const [socialBusy, setSocialBusy] = useState<LoginMethod | null>(null);
   const [exchangeBusy, setExchangeBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [otpStep, setOtpStep] = useState<OtpStep>("email");
+  const [otpStep, setOtpStep] = useState<OtpStep>("main");
   const [otpBusy, setOtpBusy] = useState(false);
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
@@ -152,7 +152,7 @@ export function PrivyLoginButtons({
         </Button>
         <button
           type="button"
-          onClick={() => setOtpStep("code")}
+          onClick={() => setOtpStep("main")}
           className="text-[11px] text-ink-3 underline underline-offset-2 hover:text-ink"
           disabled={otpBusy}
         >

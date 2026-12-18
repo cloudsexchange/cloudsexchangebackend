@@ -20,10 +20,10 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
   icons: {
     icon: [
-      { url: "/clouds-exchange-icon.png", type: "image/png", sizes: "919x919" },
+      { url: "/clouds-exchange-logo.png", type: "image/png", sizes: "919x919" },
       { url: "/clouds-exchange-nobg.png", type: "image/png", sizes: "919x919" },
     ],
-    apple: "/clouds-exchange-icon.png",
+    apple: "/clouds-exchange-logo.png",
   },
   openGraph: {
     title: "Clouds — Multi-chain trading terminal",

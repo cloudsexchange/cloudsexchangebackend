@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { LockKeyhole } from "lucide-react";
+import Image from "next/image";
+import { ArrowLeft, LockKeyhole } from "lucide-react";
 import { api, errorMessage } from "@/lib/client";
 import { useSession } from "@/components/session-provider";
 import { PrivyLoginButtons } from "@/components/auth/privy-login";
@@ -26,10 +27,21 @@ export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
 
   return (
     <div className="mx-auto grid w-full max-w-md gap-6 py-8 lg:py-12">
+      <button
+        type="button"
+        onClick={() => router.push("/")}
+        className="flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink underline underline-offset-2"
+      >
+        <ArrowLeft className="h-3 w-3" /> Home
+      </button>
       <div className="flex flex-col items-center gap-2">
-        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand/10">
-          <LockKeyhole className="h-6 w-6 text-brand-bright" />
-        </div>
+        <Image
+          src="/clouds-exchange-logo.png"
+          alt="Clouds Exchange"
+          width={48}
+          height={48}
+          className="h-12 w-12"
+        />
         <div className="text-center">
           <h1 className="text-2xl font-semibold tracking-tight text-ink">
             {mode === "signin" ? "Welcome back" : "Create account"}

@@ -45,6 +45,19 @@ export function Providers({ children, privyAppId }: { children: React.ReactNode;
           ethereum: { createOnLogin: "all-users" },
           solana: { createOnLogin: "all-users" },
         },
+        // Silences "Solana wallet login enabled, but no Solana wallet connectors"
+        // warning — Clouds uses embedded wallets exclusively, no external Solana
+        // connectors (Phantom, etc.) are needed. A no-op config satisfies the
+        // Privy type without registering any real connectors.
+        externalWallets: {
+          solana: {
+            connectors: {
+              onMount: () => {},
+              onUnmount: () => {},
+              get: () => [],
+            },
+          },
+        },
       }}
     >
       {app}

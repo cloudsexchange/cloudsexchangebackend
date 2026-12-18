@@ -43,6 +43,29 @@ function decodeSegment(segment: string): Record<string, unknown> | null {
   }
 }
 
+/**
+ * Resolve the Privy app ID from environment. PRIVY_APP_ID may be set to a
+ * base64-encoded JSON config object (e.g. from a dashboard export) instead of
+ * a plain app ID string. In that case, extract the `appId` / `privyAppId`
+ * field from the decoded object so JWT `aud` verification matches.
+ */
+function resolvePrivyAppId(): string | null {
+  const raw = process.env.PRIVY_APP_ID ?? process.env.NEXT_PUBLIC_PRIVY_APP_ID;
+  if (!raw) return null;
+  // Looks like base64-encoded JSON (starts with "eyJ" = base64url of "{")
+  if (raw.startsWith("eyJ") || raw.startsWith("{")) {
+    try {
+      const decoded = raw.startsWith("eyJ")
+        ? JSON.parse(Buffer.from(raw, "base64url").toString("utf8"))
+        : JSON.parse(raw);
+      return (decoded.appId ?? decoded.privyAppId ?? null) as string | null;
+    } catch {
+      // Fall back to raw value if decoding fails
+    }
+  }
+  return raw;
+}
+
 export interface PrivyIdentity {
   /** Privy user DID, e.g. did:privy:abc… */
   sub: string;
@@ -53,7 +76,7 @@ export interface PrivyIdentity {
  * malformed, expired, or wrongly-audienced token.
  */
 export async function verifyPrivyAccessToken(token: string): Promise<PrivyIdentity | null> {
-  const appId = process.env.PRIVY_APP_ID ?? process.env.NEXT_PUBLIC_PRIVY_APP_ID;
+  const appId = resolvePrivyAppId();
   if (!appId) {
     // Privy app ID is not configured on the server. Token verification cannot
     // proceed without it — this is a configuration error, not a user error.
@@ -118,7 +141,7 @@ interface PrivyLinkedAccount {
  * still succeeds with a generated username.
  */
 export async function fetchPrivyProfileHints(sub: string): Promise<PrivyProfileHints> {
-  const appId = process.env.PRIVY_APP_ID ?? process.env.NEXT_PUBLIC_PRIVY_APP_ID;
+  const appId = resolvePrivyAppId();
   const appSecret = process.env.PRIVY_APP_SECRET;
   const hints: PrivyProfileHints = { email: null, displayName: null, username: null, avatarUrl: null };
   if (!appId || !appSecret) return hints;

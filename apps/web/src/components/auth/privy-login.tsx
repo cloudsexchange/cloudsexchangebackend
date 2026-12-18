@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { usePrivy, getIdentityToken } from "@privy-io/react-auth";
+import { usePrivy, useIdentityToken } from "@privy-io/react-auth";
 import {
   Chrome,
   Mail,
@@ -38,6 +38,7 @@ export function PrivyLoginButtons({
   const router = useRouter();
   const { refresh, user: appUser, loading: appLoading } = useSession();
   const { ready, authenticated, login } = usePrivy();
+  const { identityToken } = useIdentityToken();
   const [socialBusy, setSocialBusy] = useState<LoginMethod | null>(null);
   const [exchangeBusy, setExchangeBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,18 +57,20 @@ export function PrivyLoginButtons({
   // for a Clouds session exactly once. Retries on transient failures so new
   // accounts are not left stuck after a brief network hiccup.
   useEffect(() => {
-    if (!ready || !authenticated || appLoading || appUser || exchanged.current) return;
+    // Wait for Privy's identity token to actually be minted. `authenticated`
+    // can flip true before `identityToken` is populated — calling
+    // `getIdentityToken()` too early returns null and triggers a 429 on
+    // Privy's /users/me endpoint.
+    if (!ready || !authenticated || !identityToken || appLoading || appUser || exchanged.current) return;
     exchanged.current = true;
     setExchangeBusy(true);
     void (async () => {
       let lastError: unknown = null;
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          const accessToken = await getIdentityToken();
-          if (!accessToken) throw new Error("Privy did not return an identity token.");
           const result = await api<{ user: unknown; needsProfileSetup?: boolean }>(
             "/api/v1/auth/privy",
-            { method: "POST", body: JSON.stringify({ accessToken }) },
+            { method: "POST", body: JSON.stringify({ accessToken: identityToken }) },
           );
           await refresh();
           if (result.needsProfileSetup) {
@@ -88,7 +91,7 @@ export function PrivyLoginButtons({
       exchanged.current = false;
       setError(errorMessage(lastError));
     })();
-  }, [ready, authenticated, appLoading, appUser, getIdentityToken, refresh, router, next, onComplete]);
+  }, [ready, authenticated, identityToken, appLoading, appUser, refresh, router, next, onComplete]);
 
   // Reset exchange flag when Privy session is no longer authenticated so the
   // user can retry after a cancelled or failed login attempt.

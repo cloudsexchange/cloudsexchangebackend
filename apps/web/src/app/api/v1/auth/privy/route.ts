@@ -27,27 +27,20 @@ async function ensurePrivyProfile(sub: string) {
   const store = await getStore();
   const id = privyProfileId(sub);
   const existing = await store.getProfileById(id);
-  if (existing) return existing;
+  if (existing) return { profile: existing, needsProfileSetup: false };
 
   const hints = await fetchPrivyProfileHints(sub);
-  const base = sanitizeHandle(hints.username ?? "") || sanitizeHandle(hints.email?.split("@")[0] ?? "") || "trader";
   const displayName = hints.displayName ?? hints.username ?? hints.email?.split("@")[0] ?? "Trader";
 
-  let username = "";
-  for (let attempt = 0; attempt < 6 && !username; attempt += 1) {
-    const candidate = `${base}${attempt === 0 ? "" : Math.floor(Math.random() * 9000 + 1000)}`.slice(0, 24);
-    const safe = candidate.length >= 3 ? candidate : `trader${candidate}`;
-    if (await store.getProfileByUsername(safe)) continue;
-    username = safe;
-  }
-  if (!username) throw new ApiError(500, "username_unavailable", "Could not allocate a username. Try again.");
-
-  const settings = { privyDid: sub };
+  // Create a minimal pending profile. The real username is chosen by the user
+  // in the profile-setup flow; this placeholder is never shown publicly.
+  const placeholderUsername = `privy_${id.slice(0, 8)}`;
+  const settings = { privyDid: sub, privySetupPending: true };
 
   if (store.mode === "local") {
-    return store.createProfile({
+    const profile = await store.createProfile({
       id,
-      username,
+      username: placeholderUsername,
       displayName,
       email: hints.email,
       avatarUrl: hints.avatarUrl,
@@ -55,6 +48,7 @@ async function ensurePrivyProfile(sub: string) {
       role: hints.email && adminEmails().includes(hints.email.toLowerCase()) ? "admin" : "user",
       settings,
     });
+    return { profile, needsProfileSetup: true };
   }
 
   // Supabase-backed store: profiles.id is a uuid and createProfile() is bound
@@ -66,7 +60,7 @@ async function ensurePrivyProfile(sub: string) {
   const { error } = await admin.from("profiles").upsert(
     {
       id,
-      username,
+      username: placeholderUsername,
       display_name: displayName,
       avatar_url: hints.avatarUrl,
       auth_mode: "local",
@@ -80,13 +74,16 @@ async function ensurePrivyProfile(sub: string) {
   if (error) throw new ApiError(500, "profile_create_failed", error.message);
   const profile = await store.getProfileById(id);
   if (!profile) throw new ApiError(500, "profile_create_failed", "Profile could not be loaded after creation.");
-  return profile;
+  return { profile, needsProfileSetup: true };
 }
 
 /**
  * Exchange a Privy access token (Google / X / wallet login) for a Clouds
  * session. The verified Privy DID maps to a deterministic profile id, so the
  * same Privy account always resolves the same Clouds profile.
+ *
+ * New Privy accounts get `needsProfileSetup: true` — the frontend redirects
+ * them to /setup-profile to choose a mandatory username before trading.
  */
 export const POST = withApi(async (req, meta) => {
   await enforceRateLimit(`auth:privy:${clientIp(req)}`, 30, 60, meta);
@@ -96,8 +93,12 @@ export const POST = withApi(async (req, meta) => {
     throw new ApiError(401, "invalid_privy_token", "The Privy session could not be verified. Sign in again.");
   }
 
-  const profile: ProfileRecord = await ensurePrivyProfile(identity.sub);
+  const { profile, needsProfileSetup } = await ensurePrivyProfile(identity.sub);
   const cookieStore = await cookies();
   cookieStore.set(SESSION_COOKIE, issueLocalToken(profile.id), sessionCookieOptions());
-  return json({ user: toSessionUser(profile) }, meta);
+  return json(
+    { user: toSessionUser(profile), needsProfileSetup },
+    meta,
+    needsProfileSetup ? 202 : 200,
+  );
 });

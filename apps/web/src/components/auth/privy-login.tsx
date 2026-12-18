@@ -8,20 +8,31 @@ import { api, errorMessage } from "@/lib/client";
 import { useSession } from "@/components/session-provider";
 import { Button } from "@/components/ui/button";
 
-type LoginMethod = "google" | "twitter" | "wallet";
+type LoginMethod = "google" | "twitter" | "wallet" | "email";
 
 const METHODS: { id: LoginMethod; label: string; icon: React.ReactNode }[] = [
   { id: "google", label: "Google", icon: <Chrome className="h-4 w-4" /> },
   { id: "twitter", label: "X", icon: <Twitter className="h-4 w-4" /> },
+  { id: "email", label: "Email", icon: <Chrome className="h-4 w-4" /> },
   { id: "wallet", label: "Wallet", icon: <Wallet className="h-4 w-4" /> },
 ];
 
 /**
- * Privy-powered sign-in (Google, X, external wallets). The Privy access token
- * is exchanged for a Clouds session at /api/v1/auth/privy, which verifies it
- * against Privy's JWKS and maps the DID to a deterministic profile.
+ * Privy-powered sign-in (Google, X, email magic link, external wallets).
+ * The Privy access token is exchanged for a Clouds session at
+ * /api/v1/auth/privy, which verifies it against Privy's JWKS and maps the
+ * DID to a deterministic profile.
+ *
+ * New accounts get `needsProfileSetup: true` — the user is redirected to
+ * /setup-profile to choose a mandatory username before trading.
  */
-export function PrivyLoginButtons({ next }: { next: string }) {
+export function PrivyLoginButtons({
+  next,
+  onComplete,
+}: {
+  next: string;
+  onComplete: () => void;
+}) {
   const router = useRouter();
   const { refresh, user: appUser, loading: appLoading } = useSession();
   const { ready, authenticated, login, getAccessToken } = usePrivy();
@@ -39,13 +50,21 @@ export function PrivyLoginButtons({ next }: { next: string }) {
       try {
         const accessToken = await getAccessToken();
         if (!accessToken) throw new Error("Privy did not return an access token.");
-        await api("/api/v1/auth/privy", {
-          method: "POST",
-          body: JSON.stringify({ accessToken }),
-        });
+        const result = await api<{ user: unknown; needsProfileSetup?: boolean }>(
+          "/api/v1/auth/privy",
+          {
+            method: "POST",
+            body: JSON.stringify({ accessToken }),
+          },
+        );
         await refresh();
-        router.push(next);
+        if (result.needsProfileSetup) {
+          router.push("/setup-profile");
+        } else {
+          router.push(next);
+        }
         router.refresh();
+        onComplete();
       } catch (requestError) {
         exchanged.current = false;
         setError(errorMessage(requestError));
@@ -53,7 +72,7 @@ export function PrivyLoginButtons({ next }: { next: string }) {
         setBusy(null);
       }
     })();
-  }, [ready, authenticated, appLoading, appUser, getAccessToken, refresh, router, next]);
+  }, [ready, authenticated, appLoading, appUser, getAccessToken, refresh, router, next, onComplete]);
 
   if (!ready) {
     return <div className="h-9 animate-pulse rounded-md bg-elevated" />;
@@ -72,9 +91,6 @@ export function PrivyLoginButtons({ next }: { next: string }) {
               setError(null);
               setBusy(method.id);
               login({ loginMethods: [method.id] });
-              // login() opens Privy's modal; busy clears when the flow settles
-              // via the authenticated effect or modal close. Reset shortly so
-              // a cancelled modal does not wedge the buttons.
               setTimeout(() => setBusy((current) => (current === method.id ? null : current)), 60_000);
             }}
             className="h-9 gap-1.5 text-[12px]"

@@ -66,30 +66,34 @@ export function PrivyLoginButtons({
     setExchangeBusy(true);
     void (async () => {
       let lastError: unknown = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          const result = await api<{ user: unknown; needsProfileSetup?: boolean }>(
-            "/api/v1/auth/privy",
-            { method: "POST", body: JSON.stringify({ accessToken: identityToken }) },
-          );
-          await refresh();
-          if (result.needsProfileSetup) {
-            router.push("/setup-profile");
-          } else {
-            router.push(next);
-          }
-          router.refresh();
-          onComplete();
-          return;
-        } catch (error) {
-          lastError = error;
-          if (attempt < 2) {
-            await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+      try {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const result = await api<{ user: unknown; needsProfileSetup?: boolean }>(
+              "/api/v1/auth/privy",
+              { method: "POST", body: JSON.stringify({ accessToken: identityToken }) },
+            );
+            await refresh();
+            if (result.needsProfileSetup) {
+              router.push("/setup-profile");
+            } else {
+              router.push(next);
+            }
+            router.refresh();
+            onComplete();
+            return;
+          } catch (error) {
+            lastError = error;
+            if (attempt < 2) {
+              await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+            }
           }
         }
+        exchanged.current = false;
+        setError(errorMessage(lastError));
+      } finally {
+        setExchangeBusy(false);
       }
-      exchanged.current = false;
-      setError(errorMessage(lastError));
     })();
   }, [ready, authenticated, identityToken, appLoading, appUser, refresh, router, next, onComplete]);
 

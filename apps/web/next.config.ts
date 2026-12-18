@@ -3,7 +3,7 @@ import type { NextConfig } from "next";
 const securityHeaders = [
   { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains; preload" },
   { key: "X-Content-Type-Options", value: "nosniff" },
-  { key: "X-Frame-Options", value: "SAMEORIGIN" },
+  { key: "X-Frame-Options", value: "ALLOW-FROM https://auth.privy.io https://*.privy.io" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
   { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
   // same-origin-allow-popups keeps opener isolation while letting wallet
@@ -18,9 +18,9 @@ const securityHeaders = [
       "img-src 'self' data: blob: https:",
       "font-src 'self' data:",
       "connect-src 'self' https: wss:",
-      // Privy renders its auth flow in a cross-origin iframe.
-      "frame-src 'self' https://auth.privy.io https://*.privy.io",
-      "frame-ancestors 'self'",
+      // frame-ancestors must list the embedding origin exactly (no wildcards).
+      // Add every origin the app is served from: prod, dev, and preview URLs.
+      "frame-ancestors 'self' http://localhost:* http://127.0.0.1:* https://*.vercel.app https://auth.privy.io https://*.privy.io https://clouds.exchange",
       "base-uri 'self'",
       "form-action 'self'",
     ].join("; "),

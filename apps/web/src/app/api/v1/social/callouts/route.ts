@@ -1,10 +1,53 @@
+import crypto from "node:crypto";
+import bs58 from "bs58";
+import { verifyMessage, type Address } from "viem";
 import { withApi, json, readJson, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { getSessionUser, requireSessionUser } from "@/lib/auth/session";
 import { getStore } from "@/lib/db";
-import { calloutSchema } from "@clouds/core";
+import { calloutSchema, getChain, isAddressForChain } from "@clouds/core";
+import { getEvmBalances, getSolanaBalances } from "@/lib/balances";
 import { getTokenDetail } from "@/lib/market";
 import { viewCallouts } from "@/lib/social-service";
 import { z } from "zod";
+
+const MIN_CALLOUT_HOLDING_USD = 5;
+const SIGNATURE_MAX_AGE_MS = 10 * 60_000;
+const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+
+const createCalloutBodySchema = calloutSchema.extend({
+  signature: z.string().min(10).max(512),
+  signedMessage: z.string().min(10).max(1000),
+});
+
+async function verifyWalletSignature(
+  family: "solana" | "evm",
+  walletAddress: string,
+  message: string,
+  signature: string,
+): Promise<boolean> {
+  try {
+    if (family === "evm") {
+      return await verifyMessage({
+        address: walletAddress as Address,
+        message,
+        signature: signature as `0x${string}`,
+      });
+    }
+    const pubBytes = bs58.decode(walletAddress);
+    if (pubBytes.length !== 32) return false;
+    const key = crypto.createPublicKey({
+      key: Buffer.concat([ED25519_SPKI_PREFIX, pubBytes]),
+      format: "der",
+      type: "spki",
+    });
+    const sigBytes = signature.startsWith("0x")
+      ? Buffer.from(signature.slice(2), "hex")
+      : bs58.decode(signature);
+    return crypto.verify(null, Buffer.from(message, "utf8"), key, sigBytes);
+  } catch {
+    return false;
+  }
+}
 
 export const dynamic = "force-dynamic";
 
@@ -66,7 +109,16 @@ export const GET = withApi(async (req, meta) => {
 export const POST = withApi(async (req, meta) => {
   const user = await requireSessionUser();
   await enforceRateLimit(`callout:create:${user.id}`, 6, 600, meta);
-  const input = await readJson(req, calloutSchema);
+  const input = await readJson(req, createCalloutBodySchema);
+
+  const walletAddress = input.walletAddress?.trim();
+  if (!walletAddress || !isAddressForChain(input.chain, walletAddress)) {
+    throw new ApiError(
+      422,
+      "wallet_required",
+      "A valid connected wallet address for this chain is required to publish a callout.",
+    );
+  }
 
   const detail = await getTokenDetail(input.chain, input.tokenAddress);
   if (!detail) {
@@ -77,7 +129,77 @@ export const POST = withApi(async (req, meta) => {
     );
   }
 
+  const msg = input.signedMessage;
+  const tsMatch = /Timestamp:\s*(\d+)/.exec(msg);
+  const ts = tsMatch ? Number(tsMatch[1]) : NaN;
+  const now = Date.now();
+  if (
+    !msg.includes(user.id) ||
+    !msg.toLowerCase().includes(detail.token.address.toLowerCase()) ||
+    !msg.toLowerCase().includes(input.chain.toLowerCase()) ||
+    !Number.isFinite(ts) ||
+    Math.abs(now - ts) > SIGNATURE_MAX_AGE_MS
+  ) {
+    throw new ApiError(
+      422,
+      "invalid_signed_message",
+      "Signed verification message is invalid or expired. Please sign again.",
+    );
+  }
+
+  const chainDef = getChain(input.chain);
+  if (!chainDef) {
+    throw new ApiError(422, "unsupported_chain", "This chain is not supported.");
+  }
+  if (chainDef.family === "tron") {
+    throw new ApiError(422, "unsupported_chain", "Callout verification is not available on this chain.");
+  }
+
+  const sigValid = await verifyWalletSignature(
+    chainDef.family,
+    walletAddress,
+    msg,
+    input.signature,
+  );
+  if (!sigValid) {
+    throw new ApiError(
+      403,
+      "invalid_signature",
+      "Wallet ownership signature verification failed.",
+    );
+  }
+
   const livePrice = detail.token.priceUsd;
+  if (livePrice == null || !Number.isFinite(livePrice) || livePrice <= 0) {
+    throw new ApiError(
+      422,
+      "price_unavailable",
+      "Cannot verify $5 minimum holding without a live USD price for this token.",
+    );
+  }
+
+  const balances =
+    chainDef.family === "solana"
+      ? await getSolanaBalances(walletAddress)
+      : await getEvmBalances(input.chain, walletAddress, [detail.token.address]);
+
+  const targetAddr = detail.token.address.toLowerCase();
+  const isNative = targetAddr === chainDef.native.address.toLowerCase();
+  const matchedBalance = isNative
+    ? balances.native
+    : balances.tokens.find((t) => t.mint.toLowerCase() === targetAddr) ?? null;
+
+  const uiAmount = matchedBalance?.uiAmount ?? 0;
+  const holdingUsd = uiAmount * livePrice;
+
+  if (!Number.isFinite(holdingUsd) || holdingUsd < MIN_CALLOUT_HOLDING_USD) {
+    throw new ApiError(
+      403,
+      "insufficient_holding",
+      `You must hold at least $${MIN_CALLOUT_HOLDING_USD.toFixed(2)} of ${detail.token.symbol} in your verified wallet to publish a callout (verified balance: $${holdingUsd.toFixed(2)}).`,
+    );
+  }
+
   const liveMarketCap = detail.token.marketCapUsd ?? detail.token.fdvUsd;
   const store = await getStore();
 
@@ -96,22 +218,25 @@ export const POST = withApi(async (req, meta) => {
     thesis: input.thesis,
     tags: input.tags ?? [],
     txHash: input.txHash ?? null,
-    walletAddress: input.walletAddress ?? null,
-    verification: input.txHash ? "reported" : "idea",
+    walletAddress,
+    verification: "verified",
     visibility: input.visibility,
     closedAt: null,
     closedPriceUsd: null,
   });
 
-  if (input.txHash) {
-    await store.appendAudit({
-      actorId: user.id,
-      action: "callout.tx_reported",
-      targetType: "callout",
-      targetId: callout.id,
-      metadata: { chain: callout.chain, txHash: input.txHash, note: "Transaction hash reported, not yet independently verified." },
-    });
-  }
+  await store.appendAudit({
+    actorId: user.id,
+    action: "callout.holding_verified",
+    targetType: "callout",
+    targetId: callout.id,
+    metadata: {
+      chain: callout.chain,
+      walletAddress,
+      uiAmount,
+      holdingUsd: Number(holdingUsd.toFixed(2)),
+    },
+  });
 
   const followers = await store.listFollowers(user.id);
   await Promise.all(

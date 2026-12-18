@@ -9,7 +9,8 @@ import {
 } from "@solana/web3.js";
 import { withApi, json, readJson, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import { requireSessionUser } from "@/lib/auth/session";
-import { CHAINS, getChain, isAddressForChain, isSolanaAddress, isEvmAddress } from "@clouds/core";
+import { createSupabaseAdminClient } from "@/lib/supabase/server";
+import { CHAINS, getChain, getTokenOnChain, isAddressForChain, isAssetSupportedOnChain, isSolanaAddress, isEvmAddress } from "@clouds/core";
 import { solanaRpcUrl } from "@/lib/env";
 
 export const dynamic = "force-dynamic";
@@ -26,6 +27,7 @@ const schema = z.object({
   symbol: z.string().trim().max(20).nullable().optional(),
   amount: z.string().trim().min(1).max(40),
   decimals: z.number().int().min(0).max(24),
+  idempotencyKey: z.string().trim().min(1).max(120).optional(),
 });
 
 /** Convert a decimal string amount to base units without float drift. */
@@ -70,8 +72,6 @@ async function buildSolanaWithdrawal(input: {
     const mint = new PublicKey(input.mint);
     const sourceAta = await associatedTokenAddress(from, mint);
     const destAta = await associatedTokenAddress(to, mint);
-    // Create the destination ATA idempotently so withdrawals to fresh
-    // addresses still land in a token account.
     instructions.push(
       new TransactionInstruction({
         programId: SOLANA_ATA_PROGRAM,
@@ -86,7 +86,6 @@ async function buildSolanaWithdrawal(input: {
         data: Buffer.from([1]),
       }),
     );
-    // spl-token transferChecked (instruction 12): u64 amount + u8 decimals.
     const data = Buffer.alloc(10);
     data[0] = 12;
     data.writeBigUInt64LE(raw, 1);
@@ -120,7 +119,6 @@ async function buildSolanaWithdrawal(input: {
 const pad32 = (hex: string) => hex.replace(/^0x/, "").padStart(64, "0");
 
 function evmCalldata(to: string, amount: bigint): string {
-  // ERC-20 transfer(address,uint256)
   return `0xa9059cbb${pad32(to)}${pad32(amount.toString(16))}`;
 }
 
@@ -129,30 +127,111 @@ export const POST = withApi(async (req, meta) => {
   await enforceRateLimit(`withdraw:prepare:${clientIp(req)}`, 20, 60, meta);
 
   const input = await readJson(req, schema);
-  if (!WITHDRAW_CHAINS.has(input.chain)) {
+  const { chain, from, to, mint, symbol, amount, decimals, idempotencyKey } = input;
+
+  if (!WITHDRAW_CHAINS.has(chain)) {
     throw new ApiError(422, "unsupported_chain", "Withdrawals are not available on this chain yet.");
   }
-  const definition = getChain(input.chain);
+  const definition = getChain(chain);
   if (!definition) throw new ApiError(404, "unknown_chain", "Unknown chain.");
 
-  const chain = input.chain;
-  const from = input.from;
+  const assetSymbol = symbol ?? definition.native.symbol;
+  if (!isAssetSupportedOnChain(assetSymbol, chain)) {
+    throw new ApiError(422, "unsupported_combination", `${assetSymbol} is not supported on ${chain}.`);
+  }
+
+  const tokenEntry = getTokenOnChain(assetSymbol, chain);
+  if (!tokenEntry) throw new ApiError(422, "unsupported_asset", `No token metadata for ${assetSymbol} on ${chain}.`);
+
+  const raw = toSmallestUnit(amount, tokenEntry.decimals);
+  const native = !mint;
+
+  // Idempotency: if a withdrawal with this key already exists, return its record.
+  if (idempotencyKey) {
+    const admin = createSupabaseAdminClient();
+    if (admin) {
+      const user = await requireSessionUser();
+      const existing = await admin
+        .from("withdrawals")
+        .select("id, status, tx_hash, error")
+        .eq("idempotency_key", idempotencyKey)
+        .maybeSingle();
+      if (existing.data && existing.data.status !== "failed") {
+        return json({
+          id: existing.data.id,
+          status: existing.data.status,
+          txHash: existing.data.tx_hash,
+          error: existing.data.error,
+          idempotent: true,
+        }, meta);
+      }
+    }
+  }
+
+  // Validate addresses.
   if (chain === "solana") {
-    if (!isSolanaAddress(from) || !isSolanaAddress(input.to)) {
+    if (!isSolanaAddress(from) || !isSolanaAddress(to)) {
       throw new ApiError(422, "invalid_address", "Enter valid Solana addresses.");
     }
-    if (input.mint && !isSolanaAddress(input.mint)) {
+    if (mint && !isSolanaAddress(mint)) {
       throw new ApiError(422, "invalid_mint", "Invalid token mint.");
     }
+  } else {
+    if (!isEvmAddress(from) || !isEvmAddress(to)) {
+      throw new ApiError(422, "invalid_address", "Enter valid EVM addresses.");
+    }
+    if (mint && !isEvmAddress(mint)) {
+      throw new ApiError(422, "invalid_mint", "Invalid token contract.");
+    }
+  }
+
+  // Record the withdrawal in the database before returning the unsigned tx.
+  // This ensures server-authoritative tracking and idempotency.
+  const admin = createSupabaseAdminClient();
+  let withdrawalId: string | null = null;
+  if (admin) {
+    const user = await requireSessionUser();
+    const now = new Date().toISOString();
+    const insert: Record<string, unknown> = {
+      id: crypto.randomUUID(),
+      user_id: user.id,
+      chain,
+      token_address: native ? null : (mint ?? ""),
+      token_symbol: assetSymbol,
+      token_name: tokenEntry.name,
+      token_decimals: tokenEntry.decimals,
+      amount: raw.toString(),
+      fee_amount: "0", // network fee paid by user; estimated client-side
+      fee_asset: definition.native.symbol,
+      from_address: from,
+      to_address: to,
+      status: "pending",
+      idempotency_key: idempotencyKey ?? crypto.randomUUID(),
+      created_at: now,
+      updated_at: now,
+    };
+    const { data, error } = await admin.from("withdrawals").insert(insert).select("id").single();
+    if (error) throw new ApiError(500, "withdrawal_record_failed", error.message);
+    withdrawalId = data.id;
+  }
+
+  if (chain === "solana") {
     try {
       const prepared = await buildSolanaWithdrawal({
         from,
-        to: input.to,
-        mint: input.mint ?? null,
-        amount: input.amount,
-        decimals: input.decimals,
+        to: to,
+        mint: mint ?? null,
+        amount,
+        decimals: tokenEntry.decimals,
       });
-      return json(prepared, meta);
+      return json({
+        id: withdrawalId,
+        ...prepared,
+        chain,
+        symbol: assetSymbol,
+        decimals: tokenEntry.decimals,
+        idempotent: false,
+      }, meta);
     } catch (error) {
       throw new ApiError(502, "build_failed", error instanceof Error ? error.message : "Could not build the withdrawal transaction.");
     }
@@ -160,16 +239,16 @@ export const POST = withApi(async (req, meta) => {
 
   // EVM chains: return unsigned calldata; the wallet provider fills nonce, gas
   // and signs. Native sends use value; token sends use ERC-20 transfer().
-  if (!isEvmAddress(from) || !isEvmAddress(input.to)) {
-    throw new ApiError(422, "invalid_address", "Enter valid EVM addresses.");
-  }
-  if (input.mint && !isEvmAddress(input.mint)) {
-    throw new ApiError(422, "invalid_mint", "Invalid token contract.");
-  }
-  const raw = toSmallestUnit(input.amount, input.decimals);
-  const native = !input.mint;
   const prepared = native
-    ? { to: input.to, data: "0x", value: raw.toString() }
-    : { to: input.mint!, data: evmCalldata(input.to, raw), value: "0" };
-  return json({ kind: "evm", chain, ...prepared }, meta);
+    ? { to: to, data: "0x", value: raw.toString() }
+    : { to: mint!, data: evmCalldata(to, raw), value: "0" };
+  return json({
+    id: withdrawalId,
+    kind: "evm",
+    ...prepared,
+    chain,
+    symbol: assetSymbol,
+    decimals: tokenEntry.decimals,
+    idempotent: false,
+  }, meta);
 });

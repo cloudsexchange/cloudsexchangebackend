@@ -22,7 +22,16 @@ import type {
   TreasuryTransferRecord,
   TreasuryWalletRecord,
   WalletRecord,
+  WatchAlertEventRecord,
+  WatchAlertKind,
+  WatchAlertRecord,
   WatchRecord,
+  WatchlistListRecord,
+  PnlCardRecord,
+  TrackerEntityType,
+  TrackerEventRecord,
+  TrackerRecord,
+  PortfolioSnapshotRecord,
 } from "./types";
 
 type Row = Record<string, unknown>;
@@ -91,9 +100,119 @@ function watchFromRow(row: unknown): WatchRecord {
     name: strOrNull(r.name),
     note: strOrNull(r.note),
     addedPriceUsd: num(r.added_price_usd),
+    listId: strOrNull(r.list_id),
+    position: r.position == null ? 0 : Number(r.position),
     createdAt: String(r.created_at),
   };
 }
+
+const watchlistListFromRow = (row: unknown): WatchlistListRecord => {
+  const r = row as Row;
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    name: String(r.name),
+    position: r.position == null ? 0 : Number(r.position),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at ?? r.created_at),
+  };
+};
+
+const watchAlertFromRow = (row: unknown): WatchAlertRecord => {
+  const r = row as Row;
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    watchId: String(r.watch_id),
+    kind: r.kind as WatchAlertKind,
+    threshold: Number(r.threshold),
+    enabled: Boolean(r.enabled),
+    lastTriggeredAt: strOrNull(r.last_triggered_at),
+    lastObservedValue: num(r.last_observed_value),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at ?? r.created_at),
+  };
+};
+
+const watchAlertEventFromRow = (row: unknown): WatchAlertEventRecord => {
+  const r = row as Row;
+  return {
+    id: String(r.id),
+    alertId: String(r.alert_id),
+    userId: String(r.user_id),
+    watchId: String(r.watch_id),
+    kind: r.kind as WatchAlertKind,
+    threshold: Number(r.threshold),
+    observedValue: Number(r.observed_value),
+    message: String(r.message),
+    createdAt: String(r.created_at),
+  };
+};
+
+const pnlCardFromRow = (row: unknown): PnlCardRecord => {
+  const r = row as Row;
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    slug: String(r.slug),
+    tokenChain: String(r.token_chain),
+    tokenAddress: String(r.token_address),
+    tokenSymbol: strOrNull(r.token_symbol),
+    tokenName: strOrNull(r.token_name),
+    config: (r.config as Record<string, unknown>) ?? {},
+    snapshot: (r.snapshot as Record<string, unknown>) ?? {},
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at ?? r.created_at),
+  };
+};
+
+const trackerFromRow = (row: unknown): TrackerRecord => {
+  const r = row as Row;
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    entityType: r.entity_type as TrackerEntityType,
+    chain: String(r.chain),
+    address: String(r.address),
+    label: strOrNull(r.label),
+    conditions: (r.conditions as Record<string, unknown>) ?? {},
+    enabled: Boolean(r.enabled),
+    lastCheckedAt: strOrNull(r.last_checked_at),
+    lastValue: (r.last_value as Record<string, unknown>) ?? {},
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at ?? r.created_at),
+  };
+};
+
+const trackerEventFromRow = (row: unknown): TrackerEventRecord => {
+  const r = row as Row;
+  return {
+    id: String(r.id),
+    trackerId: String(r.tracker_id),
+    userId: String(r.user_id),
+    entityType: r.entity_type as TrackerEntityType,
+    chain: String(r.chain),
+    address: String(r.address),
+    kind: String(r.kind),
+    message: String(r.message),
+    payload: (r.payload as Record<string, unknown>) ?? {},
+    createdAt: String(r.created_at),
+  };
+};
+
+const portfolioSnapshotFromRow = (row: unknown): PortfolioSnapshotRecord => {
+  const r = row as Row;
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    totalUsd: num(r.total_usd),
+    realizedPnlUsd: num(r.realized_pnl_usd),
+    unrealizedPnlUsd: num(r.unrealized_pnl_usd),
+    pricedWallets: r.priced_wallets == null ? 0 : Number(r.priced_wallets),
+    positionCount: r.position_count == null ? 0 : Number(r.position_count),
+    createdAt: String(r.created_at),
+  };
+};
 
 const calloutToRow = (input: Partial<CalloutRecord>): Row => {
   const map: [keyof CalloutRecord, string][] = [
@@ -537,9 +656,19 @@ export class SupabaseStore implements CloudStore {
 
   async listWatches(userId: string) {
     const rows = await this.many(
-      this.db.from("token_watchlists").select("*").eq("user_id", userId).order("created_at", { ascending: false }),
+      this.db
+        .from("token_watchlists")
+        .select("*")
+        .eq("user_id", userId)
+        .order("position", { ascending: true })
+        .order("created_at", { ascending: false }),
     );
     return rows.map(watchFromRow);
+  }
+
+  async getWatch(id: string) {
+    const row = await this.one(this.db.from("token_watchlists").select("*").eq("id", id).maybeSingle());
+    return row ? watchFromRow(row) : null;
   }
 
   async addWatch(input: Omit<WatchRecord, "id" | "createdAt">) {
@@ -554,7 +683,19 @@ export class SupabaseStore implements CloudStore {
         .ilike("token_address", input.tokenAddress)
         .limit(1),
     );
-    if (existing.length > 0) return watchFromRow(existing[0]);
+    if (existing.length > 0) {
+      const current = watchFromRow(existing[0]);
+      if (input.listId !== undefined || input.position !== undefined) {
+        const patch: Row = {};
+        if (input.listId !== undefined) patch.list_id = input.listId;
+        if (input.position !== undefined) patch.position = input.position;
+        const row = await this.one(
+          this.w.from("token_watchlists").update(patch).eq("id", current.id).eq("user_id", input.userId).select("*").single(),
+        );
+        return watchFromRow(row);
+      }
+      return current;
+    }
     const row = await this.one(
       this.w
         .from("token_watchlists")
@@ -566,6 +707,8 @@ export class SupabaseStore implements CloudStore {
           name: input.name,
           note: input.note,
           added_price_usd: input.addedPriceUsd,
+          list_id: input.listId ?? null,
+          position: input.position ?? 0,
         })
         .select("*")
         .single(),
@@ -573,8 +716,418 @@ export class SupabaseStore implements CloudStore {
     return watchFromRow(row);
   }
 
+  async updateWatch(
+    userId: string,
+    id: string,
+    patch: Partial<Pick<WatchRecord, "note" | "listId" | "position" | "symbol" | "name">>,
+  ) {
+    const row: Row = {};
+    if (patch.note !== undefined) row.note = patch.note;
+    if (patch.listId !== undefined) row.list_id = patch.listId;
+    if (patch.position !== undefined) row.position = patch.position;
+    if (patch.symbol !== undefined) row.symbol = patch.symbol;
+    if (patch.name !== undefined) row.name = patch.name;
+    if (Object.keys(row).length === 0) {
+      const existing = await this.getWatch(id);
+      return existing && existing.userId === userId ? existing : null;
+    }
+    const updated = await this.one(
+      this.w.from("token_watchlists").update(row).eq("user_id", userId).eq("id", id).select("*").maybeSingle(),
+    );
+    return updated ? watchFromRow(updated) : null;
+  }
+
   async removeWatch(userId: string, id: string) {
     await this.w.from("token_watchlists").delete().eq("user_id", userId).eq("id", id);
+  }
+
+  async reorderWatches(userId: string, updates: { id: string; listId?: string | null; position: number }[]) {
+    await Promise.all(
+      updates.map((update) => {
+        const patch: Row = { position: update.position };
+        if (update.listId !== undefined) patch.list_id = update.listId;
+        return this.w.from("token_watchlists").update(patch).eq("user_id", userId).eq("id", update.id);
+      }),
+    );
+  }
+
+  async listWatchlistLists(userId: string) {
+    const rows = await this.many(
+      this.db
+        .from("watchlist_lists")
+        .select("*")
+        .eq("user_id", userId)
+        .order("position", { ascending: true })
+        .order("created_at", { ascending: true }),
+    );
+    return rows.map(watchlistListFromRow);
+  }
+
+  async createWatchlistList(input: { userId: string; name: string; position?: number }) {
+    let position = input.position;
+    if (position == null) {
+      const existing = await this.many(
+        this.db.from("watchlist_lists").select("position").eq("user_id", input.userId).order("position", { ascending: false }).limit(1),
+      );
+      position = existing.length > 0 ? Number((existing[0] as Row).position ?? 0) + 1 : 0;
+    }
+    const row = await this.one(
+      this.w
+        .from("watchlist_lists")
+        .insert({ user_id: input.userId, name: input.name, position })
+        .select("*")
+        .single(),
+    );
+    return watchlistListFromRow(row);
+  }
+
+  async updateWatchlistList(userId: string, id: string, patch: Partial<Pick<WatchlistListRecord, "name" | "position">>) {
+    const row: Row = {};
+    if (patch.name !== undefined) row.name = patch.name;
+    if (patch.position !== undefined) row.position = patch.position;
+    if (Object.keys(row).length === 0) {
+      const existing = await this.one(
+        this.db.from("watchlist_lists").select("*").eq("user_id", userId).eq("id", id).maybeSingle(),
+      );
+      return existing ? watchlistListFromRow(existing) : null;
+    }
+    const updated = await this.one(
+      this.w.from("watchlist_lists").update(row).eq("user_id", userId).eq("id", id).select("*").maybeSingle(),
+    );
+    return updated ? watchlistListFromRow(updated) : null;
+  }
+
+  async deleteWatchlistList(userId: string, id: string) {
+    await this.w.from("token_watchlists").update({ list_id: null }).eq("user_id", userId).eq("list_id", id);
+    await this.w.from("watchlist_lists").delete().eq("user_id", userId).eq("id", id);
+  }
+
+  async listWatchAlerts(userId: string) {
+    const rows = await this.many(
+      this.db.from("watchlist_alerts").select("*").eq("user_id", userId).order("created_at", { ascending: false }),
+    );
+    return rows.map(watchAlertFromRow);
+  }
+
+  async getWatchAlert(id: string) {
+    const row = await this.one(this.db.from("watchlist_alerts").select("*").eq("id", id).maybeSingle());
+    return row ? watchAlertFromRow(row) : null;
+  }
+
+  async createWatchAlert(
+    input: Omit<WatchAlertRecord, "id" | "createdAt" | "updatedAt" | "lastTriggeredAt" | "lastObservedValue">,
+  ) {
+    const row = await this.one(
+      this.w
+        .from("watchlist_alerts")
+        .insert({
+          user_id: input.userId,
+          watch_id: input.watchId,
+          kind: input.kind,
+          threshold: input.threshold,
+          enabled: input.enabled,
+        })
+        .select("*")
+        .single(),
+    );
+    return watchAlertFromRow(row);
+  }
+
+  async updateWatchAlert(
+    userId: string,
+    id: string,
+    patch: Partial<Pick<WatchAlertRecord, "threshold" | "enabled" | "lastTriggeredAt" | "lastObservedValue" | "kind">>,
+  ) {
+    const row: Row = {};
+    if (patch.threshold !== undefined) row.threshold = patch.threshold;
+    if (patch.enabled !== undefined) row.enabled = patch.enabled;
+    if (patch.lastTriggeredAt !== undefined) row.last_triggered_at = patch.lastTriggeredAt;
+    if (patch.lastObservedValue !== undefined) row.last_observed_value = patch.lastObservedValue;
+    if (patch.kind !== undefined) row.kind = patch.kind;
+    if (Object.keys(row).length === 0) {
+      const existing = await this.one(
+        this.db.from("watchlist_alerts").select("*").eq("user_id", userId).eq("id", id).maybeSingle(),
+      );
+      return existing ? watchAlertFromRow(existing) : null;
+    }
+    const updated = await this.one(
+      this.w.from("watchlist_alerts").update(row).eq("user_id", userId).eq("id", id).select("*").maybeSingle(),
+    );
+    return updated ? watchAlertFromRow(updated) : null;
+  }
+
+  async deleteWatchAlert(userId: string, id: string) {
+    await this.w.from("watchlist_alerts").delete().eq("user_id", userId).eq("id", id);
+  }
+
+  async listActiveWatchAlerts(limit: number) {
+    const rows = await this.many(
+      this.w
+        .from("watchlist_alerts")
+        .select("*")
+        .eq("enabled", true)
+        .order("updated_at", { ascending: true })
+        .limit(limit),
+    );
+    const alerts = rows.map(watchAlertFromRow);
+    if (alerts.length === 0) return [];
+    const watchIds = [...new Set(alerts.map((a) => a.watchId))];
+    const watchRows = await this.many(this.w.from("token_watchlists").select("*").in("id", watchIds));
+    const watches = new Map(watchRows.map((row) => {
+      const w = watchFromRow(row);
+      return [w.id, w] as const;
+    }));
+    const out: { alert: WatchAlertRecord; watch: WatchRecord }[] = [];
+    for (const alert of alerts) {
+      const watch = watches.get(alert.watchId);
+      if (watch) out.push({ alert, watch });
+    }
+    return out;
+  }
+
+  async listWatchAlertEvents(userId: string, limit: number) {
+    const rows = await this.many(
+      this.db
+        .from("watchlist_alert_events")
+        .select("*")
+        .eq("user_id", userId)
+        .order("created_at", { ascending: false })
+        .limit(limit),
+    );
+    return rows.map(watchAlertEventFromRow);
+  }
+
+  async createWatchAlertEvent(input: Omit<WatchAlertEventRecord, "id" | "createdAt">) {
+    const row = await this.one(
+      this.w
+        .from("watchlist_alert_events")
+        .insert({
+          alert_id: input.alertId,
+          user_id: input.userId,
+          watch_id: input.watchId,
+          kind: input.kind,
+          threshold: input.threshold,
+          observed_value: input.observedValue,
+          message: input.message,
+        })
+        .select("*")
+        .single(),
+    );
+    return watchAlertEventFromRow(row);
+  }
+
+  async listPnlCards(userId: string) {
+    const rows = await this.many(
+      this.db.from("pnl_cards").select("*").eq("user_id", userId).order("created_at", { ascending: false }),
+    );
+    return rows.map(pnlCardFromRow);
+  }
+
+  async createPnlCard(input: Omit<PnlCardRecord, "id" | "createdAt" | "updatedAt">) {
+    const row = await this.one(
+      this.w
+        .from("pnl_cards")
+        .insert({
+          user_id: input.userId,
+          slug: input.slug,
+          token_chain: input.tokenChain,
+          token_address: input.tokenAddress,
+          token_symbol: input.tokenSymbol,
+          token_name: input.tokenName,
+          config: input.config,
+          snapshot: input.snapshot,
+        })
+        .select("*")
+        .single(),
+    );
+    return pnlCardFromRow(row);
+  }
+
+  async getPnlCardBySlug(slug: string) {
+    const row = await this.one(this.w.from("pnl_cards").select("*").eq("slug", slug).maybeSingle());
+    return row ? pnlCardFromRow(row) : null;
+  }
+
+  async deletePnlCard(userId: string, id: string) {
+    await this.w.from("pnl_cards").delete().eq("user_id", userId).eq("id", id);
+  }
+
+  async listTrackers(userId: string) {
+    const rows = await this.many(
+      this.db.from("trackers").select("*").eq("user_id", userId).order("created_at", { ascending: false }),
+    );
+    return rows.map(trackerFromRow);
+  }
+
+  async createTracker(
+    input: Omit<TrackerRecord, "id" | "createdAt" | "updatedAt" | "lastCheckedAt" | "lastValue">,
+  ) {
+    const existing = await this.many(
+      this.db
+        .from("trackers")
+        .select("*")
+        .eq("user_id", input.userId)
+        .eq("entity_type", input.entityType)
+        .eq("chain", input.chain)
+        .ilike("address", input.address)
+        .limit(1),
+    );
+    if (existing.length > 0) {
+      const current = trackerFromRow(existing[0]);
+      const row = await this.one(
+        this.w
+          .from("trackers")
+          .update({
+            label: input.label ?? current.label,
+            conditions: input.conditions,
+            enabled: input.enabled,
+            updated_at: now(),
+          })
+          .eq("user_id", input.userId)
+          .eq("id", current.id)
+          .select("*")
+          .single(),
+      );
+      return trackerFromRow(row);
+    }
+    const row = await this.one(
+      this.w
+        .from("trackers")
+        .insert({
+          user_id: input.userId,
+          entity_type: input.entityType,
+          chain: input.chain,
+          address: input.address,
+          label: input.label,
+          conditions: input.conditions,
+          enabled: input.enabled,
+        })
+        .select("*")
+        .single(),
+    );
+    return trackerFromRow(row);
+  }
+
+  async updateTracker(
+    userId: string,
+    id: string,
+    patch: Partial<Pick<TrackerRecord, "label" | "conditions" | "enabled" | "lastCheckedAt" | "lastValue">>,
+  ) {
+    const row: Row = {};
+    if (patch.label !== undefined) row.label = patch.label;
+    if (patch.conditions !== undefined) row.conditions = patch.conditions;
+    if (patch.enabled !== undefined) row.enabled = patch.enabled;
+    if (patch.lastCheckedAt !== undefined) row.last_checked_at = patch.lastCheckedAt;
+    if (patch.lastValue !== undefined) row.last_value = patch.lastValue;
+    if (Object.keys(row).length === 0) {
+      const existing = await this.one(
+        this.db.from("trackers").select("*").eq("user_id", userId).eq("id", id).maybeSingle(),
+      );
+      return existing ? trackerFromRow(existing) : null;
+    }
+    row.updated_at = now();
+    const updated = await this.one(
+      this.w.from("trackers").update(row).eq("user_id", userId).eq("id", id).select("*").maybeSingle(),
+    );
+    return updated ? trackerFromRow(updated) : null;
+  }
+
+  async deleteTracker(userId: string, id: string) {
+    await this.w.from("trackers").delete().eq("user_id", userId).eq("id", id);
+  }
+
+  async listEnabledTrackers(limit: number) {
+    const rows = await this.many(
+      this.w
+        .from("trackers")
+        .select("*")
+        .eq("enabled", true)
+        .order("last_checked_at", { ascending: true, nullsFirst: true })
+        .limit(limit),
+    );
+    return rows.map(trackerFromRow);
+  }
+
+  async listTrackerEvents(userId: string, limit: number) {
+    const rows = await this.many(
+      this.db
+        .from("tracker_events")
+        .select("*")
+        .eq("user_id", userId)
+        .order("created_at", { ascending: false })
+        .limit(limit),
+    );
+    return rows.map(trackerEventFromRow);
+  }
+
+  async createTrackerEvent(input: Omit<TrackerEventRecord, "id" | "createdAt">) {
+    const row = await this.one(
+      this.w
+        .from("tracker_events")
+        .insert({
+          tracker_id: input.trackerId,
+          user_id: input.userId,
+          entity_type: input.entityType,
+          chain: input.chain,
+          address: input.address,
+          kind: input.kind,
+          message: input.message,
+          payload: input.payload,
+        })
+        .select("*")
+        .single(),
+    );
+    return trackerEventFromRow(row);
+  }
+
+  async createPortfolioSnapshot(input: Omit<PortfolioSnapshotRecord, "id" | "createdAt">) {
+    const row = await this.one(
+      this.w
+        .from("portfolio_snapshots")
+        .insert({
+          user_id: input.userId,
+          total_usd: input.totalUsd,
+          realized_pnl_usd: input.realizedPnlUsd,
+          unrealized_pnl_usd: input.unrealizedPnlUsd,
+          priced_wallets: input.pricedWallets,
+          position_count: input.positionCount,
+        })
+        .select("*")
+        .single(),
+    );
+    return portfolioSnapshotFromRow(row);
+  }
+
+  async listPortfolioSnapshots(userId: string, sinceIso: string | null, limit: number) {
+    let q = this.db
+      .from("portfolio_snapshots")
+      .select("*")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false })
+      .limit(limit);
+    if (sinceIso) q = q.gte("created_at", sinceIso);
+    const rows = await this.many(q);
+    return rows.map(portfolioSnapshotFromRow);
+  }
+
+  async listWalletUserIds(limit: number) {
+    const rows = await this.many(
+      this.w
+        .from("wallets")
+        .select("user_id")
+        .order("created_at", { ascending: true })
+        .limit(Math.max(limit * 4, limit)),
+    );
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const id = String((row as Row).user_id);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+      if (ids.length >= limit) break;
+    }
+    return ids;
   }
 
   async listWallets(userId: string) {

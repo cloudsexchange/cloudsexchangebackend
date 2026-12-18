@@ -142,6 +142,8 @@ export function MarketTable({
         interval,
         holders: (p) => items?.[`${p.chain}:${p.baseToken.address}`]?.holders ?? null,
         securityLevel: (p) => items?.[`${p.chain}:${p.baseToken.address}`]?.security?.level ?? null,
+        securityScore: (p) => items?.[`${p.chain}:${p.baseToken.address}`]?.security?.score ?? null,
+        txns: (p) => poolTxns(p, interval),
         watchlisted: watchlistKeys,
         now: now || undefined,
       }),

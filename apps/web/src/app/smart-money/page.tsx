@@ -14,7 +14,7 @@ export default function SmartMoneyPage() {
         title="Smart Money"
         description="Wallets disclosed on public callouts, ranked by realised callout performance, alongside live liquidity turnover. No wallet is labelled “smart” by inference."
         actions={
-          <Link href="/leaderboard" className="rounded-md border border-line px-2 py-1 text-[11px] text-ink-2 hover:border-line-strong hover:text-ink">
+          <Link href="/social?tab=leaderboard" className="rounded-md border border-line px-2 py-1 text-[11px] text-ink-2 hover:border-line-strong hover:text-ink">
             Trader leaderboard
           </Link>
         }

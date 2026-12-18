@@ -13,7 +13,21 @@ import { tokenPrices } from "@/lib/market/prices";
 import { tokenDecimals } from "@/lib/trading/decimals";
 import { confirmEvm, confirmSolana } from "@/lib/trading/confirm";
 import { evmFeeRecipient, solanaFeeAccount, treasuryAddress } from "@/lib/treasury";
-import type { CopyStrategyRecord, OrderRecord, TradeRecord } from "@/lib/db/types";
+import { warmLeaderboardCache } from "@/lib/leaderboard-service";
+import { loadPortfolioSnapshot } from "@/lib/portfolio-service";
+import {
+  alertConditionMet,
+  alertKindLabel,
+  alertObservedValue,
+  getMarketMetrics,
+  type MarketMetrics,
+} from "@/lib/watchlist-service";
+import type {
+  CopyStrategyRecord,
+  OrderRecord,
+  TradeRecord,
+  WatchAlertKind,
+} from "@/lib/db/types";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -198,13 +212,16 @@ interface HeliusTransfer {
   toUserAccount?: string;
   mint?: string;
   tokenAmount?: number;
+  rawTokenAmount?: { tokenAmount?: string; decimals?: number };
 }
 
 interface HeliusTransaction {
   signature?: string;
   timestamp?: number;
   type?: string;
+  description?: string;
   tokenTransfers?: HeliusTransfer[];
+  nativeTransfers?: { fromUserAccount?: string; toUserAccount?: string; amount?: number }[];
 }
 
 function detectedSwap(strategy: CopyStrategyRecord, tx: HeliusTransaction) {
@@ -442,6 +459,465 @@ async function processTreasuryReconciliation(store: Awaited<ReturnType<typeof ge
   return result;
 }
 
+/* -------------------------------------------------------------------------- */
+/*  Watchlist alerts                                                          */
+/* -------------------------------------------------------------------------- */
+
+const ALERT_BATCH = 150;
+
+function formatAlertValue(kind: WatchAlertKind, value: number): string {
+  if (kind === "price_above" || kind === "price_below") {
+    return `$${value >= 1 ? value.toPrecision(6) : value.toPrecision(5)}`;
+  }
+  if (value >= 1_000_000_000) return `$${(value / 1_000_000_000).toFixed(2)}B`;
+  if (value >= 1_000_000) return `$${(value / 1_000_000).toFixed(2)}M`;
+  if (value >= 1_000) return `$${(value / 1_000).toFixed(1)}K`;
+  return `$${value.toFixed(2)}`;
+}
+
+/**
+ * Evaluate enabled watchlist alerts against live market metrics. An alert
+ * fires on the rising edge of its condition (previous observed value did not
+ * satisfy it) so a price that stays above the threshold only notifies once.
+ * Every evaluation persists the observed value to arm the next check.
+ */
+async function processWatchAlerts(store: Awaited<ReturnType<typeof getWorkerStore>>) {
+  const rows = await store.listActiveWatchAlerts(ALERT_BATCH);
+  const result = {
+    scanned: rows.length,
+    priced: 0,
+    triggered: 0,
+    updated: 0,
+    skipped: 0,
+    errors: [] as string[],
+  };
+  if (rows.length === 0) return result;
+
+  const unique = new Map<string, { chain: string; address: string }>();
+  for (const row of rows) {
+    const key = `${row.watch.chain}:${row.watch.tokenAddress}`;
+    if (!unique.has(key) && unique.size < 60) {
+      unique.set(key, { chain: row.watch.chain, address: row.watch.tokenAddress });
+    }
+  }
+  const metrics = await getMarketMetrics([...unique.values()], {
+    security: false,
+    sparkline: false,
+    limit: 60,
+  }).catch((): Record<string, MarketMetrics> => ({}));
+
+  for (const { alert, watch } of rows) {
+    try {
+      const key = `${watch.chain}:${watch.tokenAddress.toLowerCase()}`;
+      const observed = metrics[key] ? alertObservedValue(alert.kind, metrics[key]) : null;
+      if (observed == null) {
+        result.skipped += 1;
+        continue;
+      }
+      result.priced += 1;
+      const previous = alert.lastObservedValue;
+      const met = alertConditionMet(alert.kind, alert.threshold, observed);
+      const wasMet = previous != null && alertConditionMet(alert.kind, alert.threshold, previous);
+      if (met && !wasMet) {
+        const label =
+          watch.symbol ?? watch.name ?? `${watch.tokenAddress.slice(0, 4)}…${watch.tokenAddress.slice(-4)}`;
+        const message = `${alertKindLabel(alert.kind)} ${formatAlertValue(alert.kind, alert.threshold)} triggered for ${label} — observed ${formatAlertValue(alert.kind, observed)} on ${watch.chain}.`;
+        await store.createWatchAlertEvent({
+          alertId: alert.id,
+          userId: alert.userId,
+          watchId: watch.id,
+          kind: alert.kind,
+          threshold: alert.threshold,
+          observedValue: observed,
+          message,
+        });
+        await store.createNotification({
+          userId: alert.userId,
+          type: "watchlist",
+          title: `Watchlist alert: ${label}`,
+          body: message,
+          href: `/trade/${watch.chain}/${watch.tokenAddress}`,
+        });
+        await store.updateWatchAlert(alert.userId, alert.id, {
+          lastTriggeredAt: new Date().toISOString(),
+          lastObservedValue: observed,
+        });
+        result.triggered += 1;
+      } else if (observed !== previous) {
+        await store.updateWatchAlert(alert.userId, alert.id, { lastObservedValue: observed });
+        result.updated += 1;
+      }
+    } catch (error) {
+      result.errors.push(`${alert.id}: ${error instanceof Error ? error.message : "failed"}`);
+    }
+  }
+  return result;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Trackers (wallet / token / trader)                                        */
+/* -------------------------------------------------------------------------- */
+
+const TRACKER_BATCH = 120;
+const TRACKER_COOLDOWN_MS = 60_000;
+
+type TokenConditionKey =
+  | "priceAbove"
+  | "priceBelow"
+  | "marketCapAbove"
+  | "marketCapBelow"
+  | "volumeAbove"
+  | "change24hAbove"
+  | "change24hBelow";
+
+const TOKEN_CONDITION_DEFS: Record<
+  TokenConditionKey,
+  { read: (m: MarketMetrics) => number | null; label: string; unit: "usd" | "pct" }
+> = {
+  priceAbove: { read: (m) => m.priceUsd, label: "Price above", unit: "usd" },
+  priceBelow: { read: (m) => m.priceUsd, label: "Price below", unit: "usd" },
+  marketCapAbove: { read: (m) => m.marketCapUsd, label: "Market cap above", unit: "usd" },
+  marketCapBelow: { read: (m) => m.marketCapUsd, label: "Market cap below", unit: "usd" },
+  volumeAbove: { read: (m) => m.volume24hUsd, label: "24h volume above", unit: "usd" },
+  change24hAbove: { read: (m) => m.change24h, label: "24h change above", unit: "pct" },
+  change24hBelow: { read: (m) => m.change24h, label: "24h change below", unit: "pct" },
+};
+
+function formatMetric(unit: "usd" | "pct", value: number): string {
+  if (unit === "pct") return `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000_000) return `$${(value / 1_000_000_000).toFixed(2)}B`;
+  if (abs >= 1_000_000) return `$${(value / 1_000_000).toFixed(3)}M`;
+  if (abs >= 1_000) return `$${(value / 1_000).toFixed(2)}K`;
+  if (abs >= 1) return `$${value.toFixed(4)}`;
+  return `$${value.toPrecision(4)}`;
+}
+
+interface TrackerEventDraft {
+  kind: string;
+  message: string;
+  payload: Record<string, unknown>;
+}
+
+async function processTrackers(store: Awaited<ReturnType<typeof getWorkerStore>>) {
+  const trackers = await store.listEnabledTrackers(TRACKER_BATCH);
+  const result = {
+    scanned: trackers.length,
+    checked: 0,
+    events: 0,
+    skipped: 0,
+    walletNotConfigured: 0,
+    errors: [] as string[],
+  };
+  if (trackers.length === 0) return result;
+
+  const now = Date.now();
+  const heliusKey = process.env.HELIUS_API_KEY?.trim();
+  const tokenTrackers = trackers.filter((t) => t.entityType === "token");
+  const tokenMetrics =
+    tokenTrackers.length > 0
+      ? await getMarketMetrics(
+          tokenTrackers.slice(0, 60).map((t) => ({ chain: t.chain, address: t.address })),
+          { security: false, sparkline: false, limit: 60 },
+        ).catch((): Record<string, MarketMetrics> => ({}))
+      : {};
+  const activityCache = new Map<string, HeliusTransaction[] | null>();
+
+  const loadActivity = async (address: string): Promise<HeliusTransaction[] | null> => {
+    if (!heliusKey) return null;
+    const cacheKey = address.toLowerCase();
+    if (activityCache.has(cacheKey)) return activityCache.get(cacheKey) ?? null;
+    try {
+      const response = await fetch(
+        `https://api.helius.xyz/v0/addresses/${encodeURIComponent(address)}/transactions?api-key=${encodeURIComponent(heliusKey)}&limit=15`,
+        { cache: "no-store" },
+      );
+      if (!response.ok) throw new Error(`Helius returned ${response.status}.`);
+      const data = (await response.json()) as HeliusTransaction[];
+      const list = Array.isArray(data) ? data : [];
+      activityCache.set(cacheKey, list);
+      return list;
+    } catch {
+      activityCache.set(cacheKey, null);
+      return null;
+    }
+  };
+
+  for (const tracker of trackers) {
+    if (
+      tracker.lastCheckedAt &&
+      now - new Date(tracker.lastCheckedAt).getTime() < TRACKER_COOLDOWN_MS
+    ) {
+      result.skipped += 1;
+      continue;
+    }
+    try {
+      const previous = tracker.lastValue ?? {};
+      const lastCheckedMs = tracker.lastCheckedAt
+        ? new Date(tracker.lastCheckedAt).getTime()
+        : new Date(tracker.createdAt).getTime();
+      const nextValue: Record<string, unknown> = { ...previous };
+      const events: TrackerEventDraft[] = [];
+      const label =
+        tracker.label ??
+        (tracker.entityType === "trader"
+          ? `@${tracker.address}`
+          : `${tracker.address.slice(0, 4)}…${tracker.address.slice(-4)}`);
+
+      if (tracker.entityType === "token") {
+        const key = `${tracker.chain}:${tracker.address.toLowerCase()}`;
+        const metrics = tokenMetrics[key] ?? null;
+        if (metrics) {
+          for (const [keyName, def] of Object.entries(TOKEN_CONDITION_DEFS) as [
+            TokenConditionKey,
+            (typeof TOKEN_CONDITION_DEFS)[TokenConditionKey],
+          ][]) {
+            const threshold = tracker.conditions?.[keyName];
+            if (typeof threshold !== "number" || !Number.isFinite(threshold)) continue;
+            const actual = def.read(metrics);
+            if (actual == null || !Number.isFinite(actual)) continue;
+            const isAbove = keyName.endsWith("Above");
+            const met = isAbove ? actual >= threshold : actual <= threshold;
+            const prevActual =
+              typeof previous[keyName] === "number" && Number.isFinite(previous[keyName])
+                ? (previous[keyName] as number)
+                : null;
+            const wasMet = prevActual != null && (isAbove ? prevActual >= threshold : prevActual <= threshold);
+            nextValue[keyName] = actual;
+            if (met && !wasMet) {
+              events.push({
+                kind: keyName,
+                message: `${label}: ${def.label} ${formatMetric(def.unit, threshold)} triggered — observed ${formatMetric(def.unit, actual)}.`,
+                payload: { threshold, observed: actual, unit: def.unit },
+              });
+            }
+          }
+        }
+      } else if (tracker.entityType === "wallet") {
+        if (tracker.chain !== "solana") {
+          // EVM wallet activity is not indexed by this worker; keep the
+          // tracker editable without pretending to check it.
+          await store.updateTracker(tracker.userId, tracker.id, {
+            lastCheckedAt: new Date().toISOString(),
+          });
+          result.skipped += 1;
+          continue;
+        }
+        const transactions = await loadActivity(tracker.address);
+        if (transactions == null) {
+          result.walletNotConfigured += 1;
+          result.skipped += 1;
+          continue;
+        }
+        const wallet = tracker.address.toLowerCase();
+        const swapsOnly = tracker.conditions?.swapsOnly !== false;
+        const minMovement =
+          typeof tracker.conditions?.minSolMovement === "number"
+            ? (tracker.conditions.minSolMovement as number)
+            : null;
+        const seen = new Set(
+          Array.isArray(previous.seenSignatures)
+            ? (previous.seenSignatures as unknown[]).filter((s): s is string => typeof s === "string")
+            : [],
+        );
+        const fresh = transactions
+          .filter((tx) => {
+            if (!tx.signature || seen.has(tx.signature)) return false;
+            return tx.timestamp != null && tx.timestamp * 1000 > lastCheckedMs;
+          })
+          .sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0))
+          .slice(0, 8);
+        for (const tx of fresh) {
+          if (!tx.signature) continue;
+          seen.add(tx.signature);
+          const isSwap = (tx.type ?? "").toUpperCase().includes("SWAP");
+          if (swapsOnly && !isSwap) continue;
+          const solDelta = (tx.nativeTransfers ?? []).reduce((sum, t) => {
+            const amount = t.amount ?? 0;
+            if (t.fromUserAccount?.toLowerCase() === wallet) return sum - amount;
+            if (t.toUserAccount?.toLowerCase() === wallet) return sum + amount;
+            return sum;
+          }, 0);
+          if (minMovement != null && Math.abs(solDelta) < minMovement) continue;
+          const movements = new Map<string, "buy" | "sell">();
+          for (const transfer of tx.tokenTransfers ?? []) {
+            if (!transfer.mint) continue;
+            if (transfer.toUserAccount?.toLowerCase() === wallet) movements.set(transfer.mint, "buy");
+            else if (transfer.fromUserAccount?.toLowerCase() === wallet) movements.set(transfer.mint, "sell");
+          }
+          const swapText = [...movements.entries()]
+            .slice(0, 3)
+            .map(([mint, side]) => `${side === "buy" ? "Bought" : "Sold"} ${mint.slice(0, 6)}…`)
+            .join(", ");
+          const detail =
+            tx.description ??
+            (swapText || `${solDelta >= 0 ? "+" : ""}${solDelta.toFixed(4)} SOL`);
+          events.push({
+            kind: isSwap ? "wallet_swap" : "wallet_tx",
+            message: `${label}: new ${isSwap ? "swap" : "transaction"} — ${detail}`,
+            payload: {
+              signature: tx.signature,
+              timestamp: tx.timestamp ?? null,
+              type: tx.type ?? null,
+              solDelta,
+              swaps: [...movements.entries()].map(([mint, side]) => ({ mint, side })),
+            },
+          });
+        }
+        nextValue.seenSignatures = [...seen].slice(-40);
+      } else if (tracker.entityType === "trader") {
+        const profile = await store
+          .getProfileByUsername(tracker.address.replace(/^@/, "").toLowerCase())
+          .catch(() => null);
+        if (profile) {
+          if (tracker.conditions?.newCallouts !== false) {
+            const callouts = await store.listCallouts({ userId: profile.id, limit: 10 }).catch(() => []);
+            for (const callout of callouts) {
+              if (new Date(callout.createdAt).getTime() <= lastCheckedMs) continue;
+              events.push({
+                kind: "trader_callout",
+                message: `${label}: new ${callout.direction} callout on ${callout.tokenSymbol ?? `${callout.tokenAddress.slice(0, 4)}…`} (${callout.chain}).`,
+                payload: {
+                  calloutId: callout.id,
+                  chain: callout.chain,
+                  tokenAddress: callout.tokenAddress,
+                  direction: callout.direction,
+                },
+              });
+            }
+          }
+          if (tracker.conditions?.newTrades !== false) {
+            const trades = await store.listTrades(profile.id, 20).catch(() => []);
+            for (const trade of trades) {
+              if (trade.status !== "confirmed") continue;
+              const at = new Date(trade.confirmedAt ?? trade.createdAt).getTime();
+              if (at <= lastCheckedMs) continue;
+              events.push({
+                kind: "trader_trade",
+                message: `${label}: new ${trade.side} — ${trade.tokenSymbol ?? `${trade.tokenAddress.slice(0, 4)}…`} on ${trade.chain}${trade.notionalUsd != null ? ` (${formatMetric("usd", trade.notionalUsd)})` : ""}.`,
+                payload: {
+                  tradeId: trade.id,
+                  chain: trade.chain,
+                  tokenAddress: trade.tokenAddress,
+                  side: trade.side,
+                  notionalUsd: trade.notionalUsd,
+                  txHash: trade.txHash,
+                },
+              });
+            }
+          }
+        }
+      }
+
+      for (const event of events.slice(0, 20)) {
+        await store.createTrackerEvent({
+          trackerId: tracker.id,
+          userId: tracker.userId,
+          entityType: tracker.entityType,
+          chain: tracker.chain,
+          address: tracker.address,
+          kind: event.kind,
+          message: event.message,
+          payload: event.payload,
+        });
+        result.events += 1;
+      }
+      if (events.length > 0) {
+        const first = events[0];
+        await store.createNotification({
+          userId: tracker.userId,
+          type: "tracker",
+          title: `Tracker alert: ${label}`,
+          body:
+            events.length > 1 ? `${first.message} (+${events.length - 1} more)` : first.message,
+          href:
+            tracker.entityType === "trader"
+              ? `/u/${encodeURIComponent(tracker.address)}`
+              : tracker.entityType === "token"
+                ? `/trade/${tracker.chain}/${tracker.address}`
+                : "/social?tab=trackers",
+        });
+      }
+      await store.updateTracker(tracker.userId, tracker.id, {
+        lastCheckedAt: new Date().toISOString(),
+        lastValue: nextValue,
+      });
+      result.checked += 1;
+    } catch (error) {
+      result.errors.push(
+        `${tracker.id}: ${error instanceof Error ? error.message : "failed"}`,
+      );
+    }
+  }
+  return result;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Portfolio snapshots                                                       */
+/* -------------------------------------------------------------------------- */
+
+const SNAPSHOT_BATCH = 6;
+const SNAPSHOT_INTERVAL_MS = 55 * 60_000;
+
+/**
+ * Periodic portfolio snapshot for accounts with linked wallets (at most one
+ * per user per ~hour, bounded per worker run to keep RPC fan-out small).
+ */
+async function processPortfolioSnapshots(store: Awaited<ReturnType<typeof getWorkerStore>>) {
+  const userIds = await store.listWalletUserIds(SNAPSHOT_BATCH * 4);
+  const result = {
+    candidates: userIds.length,
+    scanned: 0,
+    created: 0,
+    skipped: 0,
+    errors: [] as string[],
+  };
+  const sinceIso = new Date(Date.now() - SNAPSHOT_INTERVAL_MS).toISOString();
+  for (const userId of userIds) {
+    if (result.created >= SNAPSHOT_BATCH) break;
+    result.scanned += 1;
+    try {
+      const recent = await store.listPortfolioSnapshots(userId, sinceIso, 1);
+      if (recent.length > 0) {
+        result.skipped += 1;
+        continue;
+      }
+      const snapshot = await loadPortfolioSnapshot(store, userId, {
+        resolveDecimals: false,
+        maxWallets: 4,
+        tradeLimit: 400,
+        includeFees: false,
+      });
+      await store.createPortfolioSnapshot({
+        userId,
+        totalUsd: snapshot.totalUsd,
+        realizedPnlUsd: snapshot.pnl.realizedPnlUsd,
+        unrealizedPnlUsd: snapshot.pnl.unrealizedPnlUsd,
+        pricedWallets: snapshot.pricedWallets,
+        positionCount: Object.keys(snapshot.positions).length,
+      });
+      result.created += 1;
+    } catch (error) {
+      result.errors.push(`${userId}: ${error instanceof Error ? error.message : "failed"}`);
+    }
+  }
+  return result;
+}
+
+async function runJob<T>(
+  name: string,
+  job: () => Promise<T>,
+  failures: string[],
+): Promise<T | { error: string }> {
+  try {
+    return await job();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "failed";
+    failures.push(`${name}: ${message}`);
+    return { error: message };
+  }
+}
+
 export async function POST(request: Request) {
   const auth = authorized(request);
   if (!auth.ok) {
@@ -451,18 +927,35 @@ export async function POST(request: Request) {
   try {
     const store = await getWorkerStore();
     const startedAt = Date.now();
-    const [orders, referrals, copy, treasury] = await Promise.all([
-      processOrders(store),
-      processReferrals(store),
-      processCopyStrategies(store),
-      processTreasuryReconciliation(store),
-    ]);
+    const failures: string[] = [];
+    const [orders, referrals, copy, treasury, watchAlerts, trackers, snapshots, social] =
+      await Promise.all([
+        runJob("orders", () => processOrders(store), failures),
+        runJob("referrals", () => processReferrals(store), failures),
+        runJob("copy", () => processCopyStrategies(store), failures),
+        runJob("treasury", () => processTreasuryReconciliation(store), failures),
+        runJob("watchAlerts", () => processWatchAlerts(store), failures),
+        runJob("trackers", () => processTrackers(store), failures),
+        runJob("snapshots", () => processPortfolioSnapshots(store), failures),
+        runJob("social", () => warmLeaderboardCache(store), failures),
+      ]);
     await store.appendAudit({
       actorId: null,
       action: "worker.run",
       targetType: "system",
       targetId: null,
-      metadata: { orders, referrals, copy, treasury, durationMs: Date.now() - startedAt },
+      metadata: {
+        orders,
+        referrals,
+        copy,
+        treasury,
+        watchAlerts,
+        trackers,
+        snapshots,
+        social,
+        failures,
+        durationMs: Date.now() - startedAt,
+      },
     });
     return NextResponse.json({
       ok: true,
@@ -472,6 +965,11 @@ export async function POST(request: Request) {
       referrals,
       copy,
       treasury,
+      watchAlerts,
+      trackers,
+      snapshots,
+      social,
+      failures,
     });
   } catch (error) {
     return NextResponse.json(

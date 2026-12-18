@@ -42,6 +42,7 @@ import { TokenAvatar } from "@/components/common/format";
 import type { PublicConfig } from "@/lib/env";
 import { useSession } from "@/components/session-provider";
 import { useWallet } from "@/components/wallet/wallet-provider";
+import { useAddFunds } from "@privy-io/react-auth";
 import { ChainIcon } from "@/components/common/chain-icon";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -53,7 +54,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { CHAINS, getChain, shortAddress } from "@clouds/core";
+import { CHAINS, getChain, shortAddress, ASSETS, getTokenOnChain, isAssetSupportedOnChain } from "@clouds/core";
 import { api } from "@/lib/client";
 import type { WalletBalances } from "@/lib/balances";
 import { toast } from "sonner";
@@ -76,39 +77,17 @@ import {
 
 const NAV = [
   {
-    label: "Market",
+    label: "Terminal",
     items: [
-      { href: "/pulse", label: "Pulse", icon: Activity },
-      { href: "/discover", label: "Discover", icon: Compass },
-      { href: "/new-pairs", label: "New Pairs", icon: Zap },
-      { href: "/trenches", label: "Trenches", icon: Flame },
-      { href: "/trending", label: "Trending", icon: TrendingUp },
       { href: "/trade", label: "Trade", icon: LineChart },
-      { href: "/perpetuals", label: "Perpetuals", icon: Pickaxe },
-      { href: "/predictions", label: "Predictions", icon: Dices },
-    ],
-  },
-  {
-    label: "Intelligence",
-    items: [
-      { href: "/smart-money", label: "Smart Money", icon: Users },
-      { href: "/copy-trading", label: "Copy Trading", icon: Copy },
-      { href: "/leaderboard", label: "Leaderboard", icon: Trophy },
-      { href: "/intelligence", label: "Intelligence", icon: Radar },
-    ],
-  },
-  {
-    label: "Social",
-    items: [
       { href: "/social", label: "Social", icon: MessageSquare },
-      { href: "/callouts", label: "Signals", icon: Megaphone },
+      { href: "/portfolio", label: "Portfolio", icon: PieChart },
+      { href: "/watchlist", label: "Watchlist", icon: Star },
     ],
   },
   {
     label: "Account",
     items: [
-      { href: "/portfolio", label: "Portfolio", icon: PieChart },
-      { href: "/watchlist", label: "Watchlist", icon: Star },
       { href: "/wallets", label: "Wallets", icon: Wallet },
       { href: "/rewards", label: "Rewards", icon: Coins },
       { href: "/referrals", label: "Referrals", icon: Gift },
@@ -118,21 +97,17 @@ const NAV = [
 ];
 
 const MOBILE_NAV = [
-  { href: "/pulse", label: "Pulse", icon: Activity },
-  { href: "/discover", label: "Discover", icon: Compass },
+  { href: "/trade", label: "Trade", icon: LineChart },
   { href: "/social", label: "Social", icon: MessageSquare },
   { href: "/portfolio", label: "Portfolio", icon: PieChart },
-  { href: "/wallets", label: "Wallets", icon: Wallet },
+  { href: "/watchlist", label: "Watchlist", icon: Star },
 ];
 
 const DESKTOP_NAV = [
-  { href: "/discover", label: "Discover" },
-  { href: "/pulse", label: "Pulse" },
-  { href: "/trenches", label: "Trenches" },
-  { href: "/smart-money", label: "Trackers" },
   { href: "/trade", label: "Trade" },
-  { href: "/perpetuals", label: "Perpetuals" },
-  { href: "/predictions", label: "Predictions" },
+  { href: "/social", label: "Social" },
+  { href: "/portfolio", label: "Portfolio" },
+  { href: "/watchlist", label: "Watchlist" },
 ];
 
 const WALLET_CHAINS = CHAINS.filter(
@@ -145,6 +120,78 @@ const BARE_PATHS = new Set(["/", "/home", "/terms", "/privacy"]);
 function isActive(pathname: string, href: string) {
   if (href === "/") return pathname === "/";
   return pathname === href || pathname.startsWith(`${href}/`);
+}
+
+/** Buy crypto via Privy's fiat on-ramp (Stripe, Meld, MoonPay, etc.). */
+function OnRampButton({
+  chain,
+  asset,
+  address,
+  caip2,
+  assetAddress,
+  onComplete,
+}: {
+  chain: string;
+  asset: string;
+  address: string;
+  caip2: string;
+  assetAddress: string;
+  onComplete: () => void;
+}) {
+  const { addFunds } = useAddFunds();
+  const [status, setStatus] = useState<"idle" | "submitted" | "confirmed" | "error">("idle");
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const handleBuy = async () => {
+    setStatus("idle");
+    setErrorMessage(null);
+    try {
+      const result = await addFunds({
+        destination: { address, chain: caip2 as `${string}:${string}`, asset: assetAddress ?? "" },
+        fiat: {
+          defaultAmount: "50",
+          environment: "production",
+        },
+      });
+      if (result.method === "fiat" && (result.status === "confirmed" || result.status === "submitted")) {
+        setStatus("confirmed");
+        onComplete();
+      } else if (result.method === "crypto" && result.status === "completed") {
+        setStatus("confirmed");
+        onComplete();
+      } else {
+        setStatus("idle");
+      }
+    } catch (error) {
+      setStatus("error");
+      setErrorMessage(error instanceof Error ? error.message : "Purchase was cancelled or failed.");
+    }
+  };
+
+  return (
+    <div className="space-y-2">
+      {status === "error" && errorMessage ? (
+        <div className="rounded-xl border border-red/[0.2] bg-red/[0.05] p-3">
+          <p className="text-[11px] text-red">{errorMessage}</p>
+        </div>
+      ) : null}
+      {status === "confirmed" ? (
+        <div className="rounded-xl border border-up/[0.2] bg-up/[0.05] p-3">
+          <p className="text-[11px] text-up">Purchase submitted — funds are on the way to your wallet.</p>
+        </div>
+      ) : null}
+      <Button
+        className="w-full h-10 rounded-xl bg-brand text-[12px] font-semibold text-white hover:bg-brand-bright disabled:opacity-50"
+        disabled={status === "confirmed"}
+        onClick={handleBuy}
+      >
+        {status === "confirmed" ? "Purchased — check wallet" : "Buy with Card / Bank"}
+      </Button>
+      <p className="text-[10px] text-ink-3">
+        Powered by Privy's on-ramp — Stripe, Meld, and MoonPay. Payment methods vary by region.
+      </p>
+    </div>
+  );
 }
 
 export function AppShell({ config, children }: { config: PublicConfig; children: React.ReactNode }) {
@@ -162,23 +209,10 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
   const [depositQr, setDepositQr] = useState<string | null>(null);
   const [depositCopied, setDepositCopied] = useState(false);
   const [activeChain, setActiveChain] = useState("solana");
-  const [navCollapsed, setNavCollapsed] = useState(false);
   const [walletMenuOpen, setWalletMenuOpen] = useState(false);
   const [assetTab, setAssetTab] = useState("all");
   const [withdrawOpen, setWithdrawOpen] = useState(false);
   const searchRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    setNavCollapsed(window.localStorage.getItem("clouds.nav-collapsed") === "1");
-  }, []);
-
-  const toggleNav = useCallback(() => {
-    setNavCollapsed((prev) => {
-      const next = !prev;
-      window.localStorage.setItem("clouds.nav-collapsed", next ? "1" : "0");
-      return next;
-    });
-  }, []);
 
   useEffect(() => {
     setMobileOpen(false);
@@ -221,9 +255,6 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
     const chains = WALLET_CHAINS.filter((chain) => chain.family === "solana" ? Boolean(wallet.wallet.solanaAddress) : Boolean(wallet.wallet.evmAddress));
     return chains.length ? chains : WALLET_CHAINS.filter((chain) => chain.id === "solana");
   }, [wallet.wallet.solanaAddress, wallet.wallet.evmAddress]);
-  const depositAssets = useMemo(() => depositChainDefinition.family === "solana"
-    ? ["SOL", "USDC", "USDT"]
-    : [depositChainDefinition.native.symbol, "USDC", "USDT"], [depositChainDefinition]);
   const walletLabel = activeWalletAddress ? shortAddress(activeWalletAddress, 4, 4) : null;
   const balanceQuery = useQuery({
     queryKey: ["header-balance", activeChain, activeWalletAddress],
@@ -254,6 +285,56 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
     refetchOnWindowFocus: false,
     retry: false,
   });
+  // Real tokens for the selected chain, derived from the user's balance lookup.
+  // Always includes the native token plus common stablecoins so the dropdown
+  // always has options even before balances finish loading.
+  // Supported assets for the selected chain, from the exact Privy asset registry.
+  // Always includes the native token so there is always something to deposit.
+  const depositTokens = useMemo<{ key: string; symbol: string | null; imageUrl: string | null; address: string; uiAmount: number; isNative: boolean }[]>(() => {
+    const definition = depositChainDefinition;
+    const tokens: { key: string; symbol: string | null; imageUrl: string | null; address: string; uiAmount: number; isNative: boolean }[] = [
+      { key: "native", symbol: definition.native.symbol, imageUrl: null, address: definition.native.address, uiAmount: 0, isNative: true },
+    ];
+    // Add all registry assets supported on this chain.
+    for (const asset of ASSETS) {
+      const tokenEntry = getTokenOnChain(asset.symbol, definition.id);
+      if (!tokenEntry) continue;
+      const isNative = tokenEntry.isNative;
+      const tokenAddress = tokenEntry.address ?? definition.native.address;
+      const existing = tokens.find((t) => t.address === tokenAddress);
+      if (existing) {
+        // Update native token with balance data if available.
+        if (isNative && depositWatchQuery.data?.native) {
+          existing.imageUrl = depositWatchQuery.data.native.imageUrl ?? null;
+          existing.uiAmount = depositWatchQuery.data.native.uiAmount;
+        }
+        continue;
+      }
+      tokens.push({
+        key: `${asset.symbol}:${definition.id}`,
+        symbol: asset.symbol,
+        imageUrl: tokenEntry.imageUrl ?? null,
+        address: tokenAddress,
+        uiAmount: 0,
+        isNative,
+      });
+    }
+    // Overlay on-chain balance data for tokens the user already holds.
+    const data = depositWatchQuery.data;
+    for (const token of (data?.tokens ?? []).slice(0, 30)) {
+      const existing = tokens.find((t) => t.address === token.mint);
+      if (existing) {
+        existing.uiAmount = token.uiAmount;
+        if (!existing.imageUrl) existing.imageUrl = token.imageUrl ?? null;
+      } else {
+        tokens.push({ key: `chain:${token.mint}`, symbol: token.symbol, imageUrl: token.imageUrl ?? null, address: token.mint, uiAmount: token.uiAmount, isNative: false });
+      }
+    }
+    return tokens;
+  }, [depositWatchQuery.data, depositChainDefinition]);
+
+  const selectedToken = depositTokens.find((t) => t.symbol === depositAsset) ?? depositTokens[0] ?? null;
+  const selectedTokenImage = selectedToken?.imageUrl ?? null;
   const [depositStatus, setDepositStatus] = useState<"idle" | "detected" | "confirmed">("idle");
   const depositBaseline = useRef<number | null>(null);
   const depositBaselineAsset = useRef<string | null>(null);
@@ -303,6 +384,15 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
     setDepositChain(next);
     setDepositAsset(nextDefinition?.family === "solana" ? "SOL" : nextDefinition?.native.symbol ?? "");
   }, [receiveChains, depositChain]);
+
+  // When the user picks an asset not supported on the current chain, switch
+  // to a chain that does support it (preferring the current chain if possible).
+  useEffect(() => {
+    if (isAssetSupportedOnChain(depositAsset, depositChain)) return;
+    const supporting = receiveChains.find((c) => isAssetSupportedOnChain(depositAsset, c.id));
+    if (!supporting) return;
+    setDepositChain(supporting.id);
+  }, [depositAsset, depositChain, receiveChains]);
 
   const selectChain = useCallback(async (chainId: string) => {
     const next = getChain(chainId);
@@ -363,480 +453,340 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
   // route requires a session. "/" is the public landing page and public
   // legal pages render without the terminal chrome; /login and /signup
   // stay reachable.
-  const isBarePage = BARE_PATHS.has(pathname);
+  const isPublicPnl = pathname.startsWith("/pnl/");
+  const isBarePage = BARE_PATHS.has(pathname) || isPublicPnl;
+  const waitingGateSkipped = BARE_PATHS.has(pathname) || pathname === "/login" || pathname === "/signup" || isPublicPnl;
   useEffect(() => {
     if (!config.waitlist.enabled || loading || user) return;
-    if (BARE_PATHS.has(pathname) || pathname === "/login" || pathname === "/signup") return;
+    if (waitingGateSkipped) return;
     router.replace("/");
-  }, [config.waitlist.enabled, loading, user, pathname, router]);
+  }, [config.waitlist.enabled, loading, user, pathname, router, waitingGateSkipped]);
 
   if (isBarePage) {
     return <>{children}</>;
   }
 
+  const isTradeRoute = pathname === "/trade" || pathname.startsWith("/trade/");
+
   return (
-    <div className="min-h-dvh bg-bg">
+    <div className="flex min-h-dvh flex-col bg-bg text-ink">
       <a
         href="#main"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-100 focus:rounded-md focus:bg-elevated focus:px-3 focus:py-2 focus:text-sm"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-100 focus:rounded-xl focus:bg-elevated focus:px-3 focus:py-2 focus:text-sm"
       >
         Skip to content
       </a>
 
-      <div className="mx-auto flex w-full max-w-[1800px]">
-        <aside
-          className={cn(
-            "sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-line bg-surface transition-[width] duration-200 ease-out lg:flex xl:hidden",
-            navCollapsed ? "w-[60px]" : "w-[224px]",
-          )}
-        >
-          <div className={cn("flex h-[56px] shrink-0 items-center border-b border-line", navCollapsed ? "justify-center px-0" : "px-4")}>
-            <Link href="/pulse" className="flex items-center" aria-label="Clouds Exchange terminal">
-              <Image src="/clouds-exchange-nobg.png" alt="" width={28} height={28} className="h-7 w-7 shrink-0 object-contain" />
-              {!navCollapsed ? (
-                <span className="ml-2 whitespace-nowrap text-[14px] font-semibold tracking-tight text-ink">
-                  Clouds<span className="text-ink-3">.exchange</span>
-                </span>
-              ) : null}
-            </Link>
-            {!navCollapsed ? (
-              <button
-                onClick={toggleNav}
-                className="focus-ring ml-auto rounded-md p-1 text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-                aria-label="Collapse sidebar"
-                title="Collapse sidebar"
-              >
-                <ChevronDown className="h-4 w-4 rotate-90" />
-              </button>
-            ) : null}
-          </div>
-          {navCollapsed ? (
-            <button
-              onClick={toggleNav}
-              className="focus-ring mx-auto mt-2 grid h-8 w-8 place-items-center rounded-md text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-              aria-label="Expand sidebar"
-              title="Expand sidebar"
-            >
-              <ChevronDown className="h-4 w-4 -rotate-90" />
-            </button>
-          ) : null}
+      <header className="sticky top-0 z-40 flex h-[60px] shrink-0 items-center justify-between gap-3 border-b border-white/[0.06] bg-bg/95 px-3 backdrop-blur-md sm:px-4">
+        {/* Left: Brand + Primary Navigation */}
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="rounded-xl lg:hidden"
+            aria-label="Open navigation"
+            onClick={() => setMobileOpen(true)}
+          >
+            <Menu className="h-4 w-4" />
+          </Button>
+          <Link href="/trade" className="flex shrink-0 items-center gap-2 rounded-xl px-1.5 py-1 transition-colors hover:bg-white/[0.04]" aria-label="Clouds Exchange terminal">
+            <Image src="/clouds-exchange-nobg.png" alt="" width={26} height={26} className="h-[26px] w-[26px] shrink-0 object-contain" />
+            <span className="text-[15px] font-semibold tracking-tight text-ink">
+              Clouds<span className="text-ink-3 font-normal">.exchange</span>
+            </span>
+          </Link>
 
-          <nav className={cn("flex-1 space-y-4 overflow-y-auto py-3", navCollapsed ? "px-1.5" : "px-2")} aria-label="Primary">
-            {visibleNav.map((group) => (
-              <div key={group.label}>
-                {!navCollapsed ? <div className="rail-label px-2 pb-1.5">{group.label}</div> : null}
-                <ul className="space-y-0.5">
-                  {group.items.map((item) => {
-                    const active = isActive(pathname, item.href);
-                    const Icon = item.icon;
-                    return (
-                      <li key={item.href}>
-                        <Link
-                          href={item.href}
-                          title={navCollapsed ? item.label : undefined}
-                          className={cn(
-                            "flex h-9 items-center gap-2.5 rounded-md text-[13px] transition-colors",
-                            navCollapsed ? "justify-center px-0" : "px-2.5",
-                            active
-                              ? "bg-hover font-medium text-ink"
-                              : "text-ink-2 hover:bg-hover/60 hover:text-ink",
-                          )}
-                        >
-                          <Icon className={cn("h-[18px] w-[18px] shrink-0", active ? "text-brand" : "text-ink-3")} />
-                          {!navCollapsed ? item.label : null}
-                        </Link>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
+          <nav className="hidden items-center gap-0.5 lg:flex" aria-label="Primary">
+            {DESKTOP_NAV.map((item) => (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={cn(
+                  "rounded-xl px-3 py-1.5 text-[12.5px] font-medium transition-colors",
+                  isActive(pathname, item.href)
+                    ? "bg-white/[0.08] text-ink"
+                    : "text-ink-3 hover:bg-white/[0.04] hover:text-ink-2",
+                )}
+              >
+                {item.label}
+              </Link>
             ))}
           </nav>
+        </div>
 
-          {!navCollapsed ? (
-            <div className="shrink-0 border-t border-line p-2">
-              <div className="rounded-md border border-line bg-panel px-2.5 py-2">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-ink-3">Platform fee</span>
-                  <span className="num text-ink">0.75%</span>
-                </div>
-                <div className="mt-1 flex items-center justify-between text-[11px]">
-                  <span className="text-ink-3">Custody</span>
-                  <span className="text-ink">Non-custodial</span>
-                </div>
-                <div className="mt-1 flex items-center justify-between text-[11px]">
-                  <span className="text-ink-3">Market data</span>
-                  <span className="text-ink">Live</span>
-                </div>
-              </div>
-              <p className="px-1 pb-1 pt-2 text-[10px] leading-relaxed text-ink-3">
-                {config.auth.supabaseConfigured
-                  ? "Supabase auth active"
-                  : config.auth.localAuthAllowed
-                    ? "Local dev auth · not for production"
-                    : "Auth not configured"}
-              </p>
-            </div>
-          ) : null}
-        </aside>
+        {/* Center: Compact Global Search */}
+        <button
+          ref={searchRef}
+          onClick={() => setSearchOpen(true)}
+          className="focus-ring flex h-9 min-w-[160px] flex-1 items-center gap-2.5 rounded-xl border border-white/[0.07] bg-[#111119] px-3 text-left text-[12.5px] text-ink-3 transition-colors hover:border-white/[0.14] hover:bg-[#151520] hover:text-ink-2 sm:min-w-[220px] sm:max-w-[440px]"
+          aria-label="Search tokens, pools, or wallets"
+        >
+          <Search className="h-3.5 w-3.5 shrink-0 text-ink-3" />
+          <span className="truncate">Search for anything…</span>
+          <kbd className="ml-auto hidden shrink-0 rounded-md border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 text-[10px] text-ink-3 sm:inline-block">
+            /
+          </kbd>
+        </button>
 
-        <div className="flex min-w-0 flex-1 flex-col">
-          <header className="sticky top-0 z-40 flex h-[56px] shrink-0 items-center gap-2 border-b border-line bg-bg/95 px-3 backdrop-blur supports-[backdrop-filter]:bg-bg/80 sm:px-4">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="lg:hidden"
-              aria-label="Open navigation"
-              onClick={() => setMobileOpen(true)}
-            >
-              <Menu className="h-4 w-4" />
-            </Button>
-            <Link href="/pulse" className="flex shrink-0 items-center lg:hidden xl:flex" aria-label="Clouds Exchange terminal">
-              <Image src="/clouds-exchange-nobg.png" alt="" width={24} height={24} className="mr-1.5 h-6 w-6 object-contain" />
-              <span className="text-[14px] font-semibold tracking-tight text-ink">Clouds<span className="text-ink-3">.exchange</span></span>
-            </Link>
-
-            <nav className="hidden items-center gap-0.5 xl:flex" aria-label="Primary">
-              {DESKTOP_NAV.map((item) => (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className={cn(
-                    "rounded px-2.5 py-1.5 text-[12px] transition-colors",
-                    isActive(pathname, item.href) ? "font-medium text-brand-bright" : "text-ink-2 hover:bg-hover hover:text-ink",
-                  )}
-                >
-                  {item.label}
-                </Link>
+        {/* Right: Network, Notifications, Deposit, Account, Wallet */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button className="focus-ring flex h-9 items-center gap-1.5 rounded-xl border border-white/[0.07] bg-[#111119] px-2.5 text-[12px] text-ink-2 transition-colors hover:border-white/[0.14] hover:bg-[#151520]" aria-label="Select network">
+                <ChainIcon chain={activeChainDefinition.id} size={15} />
+                <span className="hidden sm:inline">{activeChainDefinition.shortName}</span>
+                <ChevronDown className="h-3 w-3 text-ink-3" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="max-h-[min(70vh,480px)] w-56 overflow-y-auto rounded-xl border-white/[0.08] bg-[#12121b] p-1">
+              <DropdownMenuLabel className="text-[11px] text-ink-3">Network</DropdownMenuLabel>
+              {WALLET_CHAINS.map((chain) => (
+                <DropdownMenuItem key={chain.id} className="rounded-lg" onSelect={() => void selectChain(chain.id)}>
+                  <ChainIcon chain={chain.id} size={16} />
+                  <span className="flex-1">{chain.name}</span>
+                  {chain.status === "limited" ? <span className="text-[10px] text-warn">Limited</span> : null}
+                  {activeChain === chain.id ? <span className="text-brand-bright">✓</span> : null}
+                </DropdownMenuItem>
               ))}
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button className={cn("flex items-center gap-1 rounded px-2.5 py-1.5 text-[12px] text-ink-2 hover:bg-hover hover:text-ink", isActive(pathname, "/intelligence") || isActive(pathname, "/copy-trading") || isActive(pathname, "/leaderboard") || isActive(pathname, "/watchlist") || isActive(pathname, "/portfolio") || isActive(pathname, "/rewards") || isActive(pathname, "/social") ? "text-brand-bright" : "")}>
-                    <MoreHorizontal className="h-3.5 w-3.5" /> More
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="w-48">
-                  <DropdownMenuItem onSelect={() => router.push("/watchlist")}>Watchlist</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => router.push("/portfolio")}>Portfolio</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => router.push("/rewards")}>Rewards</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => router.push("/social")}>Callouts</DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => router.push("/copy-trading")}>Copy trading</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => router.push("/leaderboard")}>Leaderboard</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => router.push("/intelligence")}>Intelligence</DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => router.push("/wallets")}>Wallets</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => router.push("/referrals")}>Referrals</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => router.push("/settings")}>Settings</DropdownMenuItem>
-                  {user?.role === "admin" ? <DropdownMenuItem onSelect={() => router.push("/admin")}>Admin</DropdownMenuItem> : null}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </nav>
+            </DropdownMenuContent>
+          </DropdownMenu>
 
-            <button
-              ref={searchRef}
-              onClick={() => setSearchOpen(true)}
-              className="focus-ring flex h-8 min-w-0 flex-1 basis-0 items-center gap-2 rounded-md border border-line bg-panel px-2.5 text-left text-[13px] text-ink-3 transition-colors hover:border-line-strong hover:text-ink-2 lg:ml-0 lg:max-w-[420px]"
-              aria-label="Search tokens, pools, or wallets"
-            >
-              <Search className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">Search tokens, pools, wallets</span>
-              <kbd className="ml-auto hidden shrink-0 rounded border border-line bg-elevated px-1 text-[10px] text-ink-3 sm:block">
-                ⌘K
-              </kbd>
-            </button>
+          <NotificationsMenu />
 
-            <div className="ml-auto flex shrink-0 items-center gap-1.5">
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button className="focus-ring flex h-8 items-center gap-1.5 rounded-md border border-line bg-panel px-2 text-[12px] text-ink-2 hover:border-line-strong" aria-label="Select network">
-                    <ChainIcon chain={activeChainDefinition.id} size={16} />
-                    <span className="hidden sm:inline">{activeChainDefinition.shortName}</span>
-                    <ChevronDown className="h-3 w-3 text-ink-3" />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="max-h-[min(70vh,480px)] w-56 overflow-y-auto">
-                  <DropdownMenuLabel>Network</DropdownMenuLabel>
-                  {WALLET_CHAINS.map((chain) => (
-                    <DropdownMenuItem key={chain.id} onSelect={() => void selectChain(chain.id)}>
-                      <ChainIcon chain={chain.id} size={17} />
-                      <span className="flex-1">{chain.name}</span>
-                      {chain.status === "limited" ? <span className="text-[10px] text-warn">Limited</span> : null}
-                      {activeChain === chain.id ? <span className="text-brand-bright">✓</span> : null}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <NotificationsMenu />
-              <Button
-                size="sm"
-                onClick={() => setBridgeOpen(true)}
-                className="hidden h-8 gap-1.5 bg-brand px-3 text-[12px] font-medium text-white hover:bg-brand-bright sm:inline-flex"
-              >
-                Deposit
-              </Button>
-              {user ? (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <button className="focus-ring flex h-8 items-center gap-1.5 rounded-md border border-line bg-panel px-2 text-[12px] text-ink transition-colors hover:border-line-strong">
-                      <span className="grid h-5 w-5 place-items-center rounded-full bg-brand-dim text-[10px] font-semibold text-brand-bright">
-                        {user.displayName.slice(0, 1).toUpperCase()}
-                      </span>
-                      <span className="hidden max-w-24 truncate sm:block">{user.displayName}</span>
-                      <ChevronDown className="h-3 w-3 text-ink-3" />
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-56">
-                    <DropdownMenuLabel>
-                      <div className="truncate text-sm">{user.displayName}</div>
-                      <div className="truncate text-xs font-normal text-ink-3">@{user.username}</div>
-                    </DropdownMenuLabel>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem onSelect={() => router.push(`/u/${user.username}`)}>Profile</DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => router.push("/portfolio")}>Portfolio</DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => router.push("/settings")}>Settings</DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onSelect={async () => {
-                        await signOut();
-                        router.push("/");
-                      }}
-                    >
-                      <LogOut className="h-3.5 w-3.5" /> Sign out
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => router.push("/login")}
-                  disabled={loading}
-                  className="hidden sm:inline-flex"
+          <button
+            onClick={() => setBridgeOpen(true)}
+            className="focus-ring hidden h-9 items-center gap-2 rounded-xl border border-white/[0.07] bg-[#111119] px-3 text-[12px] transition-colors hover:border-white/[0.14] hover:bg-[#151520] sm:inline-flex"
+          >
+            <span className="num font-semibold text-ink">
+              {balanceQuery.data?.totalUsd != null ? formatUsd(balanceQuery.data.totalUsd) : "$0.00"}
+            </span>
+            <span className="font-medium text-brand-bright">Deposit</span>
+          </button>
+
+          {user ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button className="focus-ring flex h-9 items-center gap-1.5 rounded-xl border border-white/[0.07] bg-[#111119] px-2.5 text-[12px] text-ink transition-colors hover:border-white/[0.14] hover:bg-[#151520]">
+                  <span className="grid h-5 w-5 place-items-center rounded-full bg-brand-dim text-[10px] font-semibold text-brand-bright">
+                    {user.displayName.slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="hidden max-w-20 truncate sm:block">{user.displayName}</span>
+                  <ChevronDown className="h-3 w-3 text-ink-3" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56 rounded-xl border-white/[0.08] bg-[#12121b] p-1">
+                <DropdownMenuLabel>
+                  <div className="truncate text-sm">{user.displayName}</div>
+                  <div className="truncate text-xs font-normal text-ink-3">@{user.username}</div>
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator className="bg-white/[0.06]" />
+                <DropdownMenuItem className="rounded-lg" onSelect={() => router.push(`/u/${user.username}`)}>Profile</DropdownMenuItem>
+                <DropdownMenuItem className="rounded-lg" onSelect={() => router.push("/wallets")}>Wallets</DropdownMenuItem>
+                <DropdownMenuItem className="rounded-lg" onSelect={() => router.push("/referrals")}>Referrals</DropdownMenuItem>
+                <DropdownMenuItem className="rounded-lg" onSelect={() => router.push("/settings")}>Settings</DropdownMenuItem>
+                {user.role === "admin" ? <DropdownMenuItem className="rounded-lg" onSelect={() => router.push("/admin")}>Admin</DropdownMenuItem> : null}
+                <DropdownMenuSeparator className="bg-white/[0.06]" />
+                <DropdownMenuItem
+                  className="rounded-lg"
+                  onSelect={async () => {
+                    await signOut();
+                    router.push("/");
+                  }}
                 >
-                  Sign in
-                </Button>
-              )}
+                  <LogOut className="h-3.5 w-3.5" /> Sign out
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => router.push("/login")}
+              disabled={loading}
+              className="hidden h-9 rounded-xl border-white/[0.08] bg-[#111119] sm:inline-flex"
+            >
+              Sign in
+            </Button>
+          )}
 
-              {walletLabel ? (
-                <Popover open={walletMenuOpen} onOpenChange={setWalletMenuOpen}>
-                  <PopoverTrigger asChild>
-                    <button className="focus-ring flex h-8 items-center gap-1.5 rounded-md border border-brand/40 bg-brand-dim px-2.5 text-[12px] font-medium text-ink transition-colors hover:border-brand">
-                      <Wallet className="h-3.5 w-3.5 text-brand-bright" />
-                      <span className="num">{balanceQuery.data?.native ? `${Number(balanceQuery.data.native.uiAmount.toFixed(4))} ${balanceQuery.data.native.symbol ?? activeChainDefinition.native.symbol}` : walletLabel}</span>
-                      <ChevronDown className={cn("h-3 w-3 text-ink-3 transition-transform", walletMenuOpen && "rotate-180")} />
-                    </button>
-                  </PopoverTrigger>
-                  <PopoverContent align="end" sideOffset={8} className="w-[340px] border-line bg-[#111216] p-0 shadow-2xl">
-                    {/* Header: chain + portfolio value + address */}
-                    <div className="border-b border-line px-3.5 py-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="flex items-center gap-1.5 text-[11px] text-ink-3">
-                          <ChainIcon chain={activeChain} size={14} />
-                          {activeChainDefinition.name}
-                        </span>
-                        {balanceQuery.data?.totalUsd != null ? (
-                          <span className="num text-[15px] font-semibold text-ink">{formatUsd(balanceQuery.data.totalUsd)}</span>
-                        ) : balanceQuery.isFetching ? (
-                          <span className="h-4 w-16 animate-pulse rounded bg-elevated" />
-                        ) : null}
-                      </div>
-                      {activeWalletAddress ? (
-                        <div className="mt-1.5 flex items-center gap-1.5">
-                          <span className="num truncate font-mono text-[10px] text-ink-3">{activeWalletAddress}</span>
-                          <button
-                            className="shrink-0 text-ink-3 transition-colors hover:text-ink"
-                            aria-label="Copy address"
-                            onClick={() => void navigator.clipboard.writeText(activeWalletAddress).then(() => toast.success("Address copied")).catch(() => toast.error("Could not copy"))}
-                          >
-                            <Copy className="h-3 w-3" />
-                          </button>
-                        </div>
-                      ) : null}
+          {walletLabel ? (
+            <Popover open={walletMenuOpen} onOpenChange={setWalletMenuOpen}>
+              <PopoverTrigger asChild>
+                <button className="focus-ring flex h-9 items-center gap-1.5 rounded-xl border border-brand/35 bg-brand-dim px-3 text-[12px] font-medium text-ink transition-colors hover:border-brand">
+                  <Wallet className="h-3.5 w-3.5 text-brand-bright" />
+                  <span className="num">{balanceQuery.data?.native ? `${Number(balanceQuery.data.native.uiAmount.toFixed(4))} ${balanceQuery.data.native.symbol ?? activeChainDefinition.native.symbol}` : walletLabel}</span>
+                  <ChevronDown className={cn("h-3 w-3 text-ink-3 transition-transform", walletMenuOpen && "rotate-180")} />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="end" sideOffset={8} className="w-[340px] rounded-2xl border-white/[0.08] bg-[#101018] p-0 shadow-2xl">
+                <div className="border-b border-white/[0.06] px-4 py-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-[11px] text-ink-3">
+                      <ChainIcon chain={activeChain} size={14} />
+                      {activeChainDefinition.name}
+                    </span>
+                    {balanceQuery.data?.totalUsd != null ? (
+                      <span className="num text-[15px] font-semibold text-ink">{formatUsd(balanceQuery.data.totalUsd)}</span>
+                    ) : balanceQuery.isFetching ? (
+                      <span className="h-4 w-16 animate-pulse rounded-md bg-elevated" />
+                    ) : null}
+                  </div>
+                  {activeWalletAddress ? (
+                    <div className="mt-1.5 flex items-center gap-1.5">
+                      <span className="num truncate font-mono text-[10px] text-ink-3">{activeWalletAddress}</span>
+                      <button
+                        className="shrink-0 text-ink-3 transition-colors hover:text-ink"
+                        aria-label="Copy address"
+                        onClick={() => void navigator.clipboard.writeText(activeWalletAddress).then(() => toast.success("Address copied")).catch(() => toast.error("Could not copy"))}
+                      >
+                        <Copy className="h-3 w-3" />
+                      </button>
                     </div>
+                  ) : null}
+                </div>
 
-                    {/* Asset tabs */}
-                    {(() => {
-                      const nativeSymbol = balanceQuery.data?.native?.symbol ?? activeChainDefinition.native.symbol;
-                      const usdc = balanceQuery.data?.tokens.find((t) => t.symbol === "USDC");
-                      const tabs = [
-                        { key: "all", label: "All" },
-                        { key: "native", label: nativeSymbol },
-                        ...(usdc ? [{ key: `token:${usdc.mint}`, label: "USDC" }] : []),
-                      ];
-                      const visibleAssets = (() => {
-                        const all = [
-                          ...(balanceQuery.data?.native ? [balanceQuery.data.native] : []),
-                          ...(balanceQuery.data?.tokens ?? []),
-                        ];
-                        const sorted = [...all].sort((a, b) => (b.valueUsd ?? -1) - (a.valueUsd ?? -1));
-                        if (assetTab === "native") return sorted.filter((a) => a.isNative);
-                        if (assetTab.startsWith("token:")) {
-                          const mint = assetTab.slice(6);
-                          return sorted.filter((a) => a.mint === mint);
-                        }
-                        return sorted.slice(0, 6);
-                      })();
-                      return (
-                        <>
-                          <div className="flex items-center gap-1 border-b border-line px-3.5 py-2">
-                            {tabs.map((tab) => (
-                              <button
-                                key={tab.key}
-                                onClick={() => setAssetTab(tab.key)}
-                                className={cn(
-                                  "h-6 rounded-md px-2 text-[11px] font-medium transition-colors",
-                                  assetTab === tab.key ? "bg-elevated text-ink" : "text-ink-3 hover:text-ink",
-                                )}
-                              >
-                                {tab.label}
-                              </button>
+                {(() => {
+                  const nativeSymbol = balanceQuery.data?.native?.symbol ?? activeChainDefinition.native.symbol;
+                  const usdc = balanceQuery.data?.tokens.find((t) => t.symbol === "USDC");
+                  const tabs = [
+                    { key: "all", label: "All" },
+                    { key: "native", label: nativeSymbol },
+                    ...(usdc ? [{ key: `token:${usdc.mint}`, label: "USDC" }] : []),
+                  ];
+                  const visibleAssets = (() => {
+                    const all = [
+                      ...(balanceQuery.data?.native ? [balanceQuery.data.native] : []),
+                      ...(balanceQuery.data?.tokens ?? []),
+                    ];
+                    const sorted = [...all].sort((a, b) => (b.valueUsd ?? -1) - (a.valueUsd ?? -1));
+                    if (assetTab === "native") return sorted.filter((a) => a.isNative);
+                    if (assetTab.startsWith("token:")) {
+                      const mint = assetTab.slice(6);
+                      return sorted.filter((a) => a.mint === mint);
+                    }
+                    return sorted.slice(0, 6);
+                  })();
+                  return (
+                    <>
+                      <div className="flex items-center gap-1 border-b border-white/[0.06] px-4 py-2">
+                        {tabs.map((tab) => (
+                          <button
+                            key={tab.key}
+                            onClick={() => setAssetTab(tab.key)}
+                            className={cn(
+                              "h-6 rounded-lg px-2.5 text-[11px] font-medium transition-colors",
+                              assetTab === tab.key ? "bg-elevated text-ink" : "text-ink-3 hover:text-ink",
+                            )}
+                          >
+                            {tab.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="max-h-56 overflow-y-auto px-4 py-3">
+                        {balanceQuery.isLoading && !balanceQuery.data ? (
+                          <div className="grid grid-cols-2 gap-2">
+                            {[0, 1].map((i) => <div key={i} className="h-[74px] animate-pulse rounded-xl bg-elevated" />)}
+                          </div>
+                        ) : visibleAssets.length === 0 ? (
+                          <p className="py-4 text-center text-[11px] text-ink-3">
+                            {balanceQuery.isError ? "Balance lookup failed." : "No balances found."}
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-2 gap-2">
+                            {visibleAssets.map((token) => (
+                              <div key={`${token.chain}:${token.mint}`} className="rounded-xl border border-white/[0.06] bg-surface px-3 py-2.5">
+                                <div className="flex items-center gap-1.5">
+                                  <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} chain={token.chain} size={18} />
+                                  <span className="truncate text-[11px] font-medium text-ink">{token.symbol ?? shortAddress(token.mint, 4, 4)}</span>
+                                </div>
+                                <div className="num mt-1.5 truncate text-[14px] font-semibold text-ink">
+                                  {token.uiAmount.toLocaleString(undefined, { maximumFractionDigits: token.uiAmount >= 1000 ? 2 : 6 })}
+                                </div>
+                                <div className="num text-[10px] text-ink-3">{token.valueUsd != null ? formatUsd(token.valueUsd) : "—"}</div>
+                              </div>
                             ))}
                           </div>
+                        )}
+                        {balanceQuery.data?.warning ? (
+                          <div className="mt-2 text-[10px] leading-relaxed text-warn">{balanceQuery.data.warning}</div>
+                        ) : null}
+                      </div>
 
-                          {/* Balance cards */}
-                          <div className="max-h-56 overflow-y-auto px-3.5 py-3">
-                            {balanceQuery.isLoading && !balanceQuery.data ? (
-                              <div className="grid grid-cols-2 gap-2">
-                                {[0, 1].map((i) => <div key={i} className="h-[74px] animate-pulse rounded-lg bg-elevated" />)}
-                              </div>
-                            ) : visibleAssets.length === 0 ? (
-                              <p className="py-4 text-center text-[11px] text-ink-3">
-                                {balanceQuery.isError ? "Balance lookup failed." : "No balances found."}
-                              </p>
-                            ) : (
-                              <div className="grid grid-cols-2 gap-2">
-                                {visibleAssets.map((token) => (
-                                  <div key={`${token.chain}:${token.mint}`} className="rounded-lg border border-line bg-surface px-3 py-2.5">
-                                    <div className="flex items-center gap-1.5">
-                                      <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} chain={token.chain} size={18} />
-                                      <span className="truncate text-[11px] font-medium text-ink">{token.symbol ?? shortAddress(token.mint, 4, 4)}</span>
-                                    </div>
-                                    <div className="num mt-1.5 truncate text-[14px] font-semibold text-ink">
-                                      {token.uiAmount.toLocaleString(undefined, { maximumFractionDigits: token.uiAmount >= 1000 ? 2 : 6 })}
-                                    </div>
-                                    <div className="num text-[10px] text-ink-3">{token.valueUsd != null ? formatUsd(token.valueUsd) : "—"}</div>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                            {balanceQuery.data?.warning ? (
-                              <div className="mt-2 text-[10px] leading-relaxed text-warn">{balanceQuery.data.warning}</div>
-                            ) : null}
-                          </div>
-
-                          {/* Footer actions */}
-                          <div className="grid grid-cols-2 gap-2 border-t border-line px-3.5 py-3">
-                            <button
-                              onClick={() => { setWalletMenuOpen(false); setBridgeOpen(true); }}
-                              className="focus-ring h-9 rounded-lg bg-brand text-[12px] font-semibold text-white transition-colors hover:bg-brand-bright"
-                            >
-                              Deposit
-                            </button>
-                            <button
-                              onClick={() => { setWalletMenuOpen(false); setWithdrawOpen(true); }}
-                              className="focus-ring h-9 rounded-lg border border-line bg-elevated text-[12px] font-semibold text-ink transition-colors hover:border-line-strong hover:bg-hover"
-                            >
-                              Withdraw
-                            </button>
-                          </div>
-                          <div className="flex items-center justify-between border-t border-line px-3.5 py-2">
-                            <button
-                              onClick={() => { setWalletMenuOpen(false); router.push("/wallets"); }}
-                              className="text-[10px] text-ink-3 transition-colors hover:text-ink"
-                            >
-                              All wallets &amp; tokens
-                            </button>
-                            <button
-                              onClick={() => { setWalletMenuOpen(false); void wallet.disconnect(); }}
-                              className="text-[10px] text-ink-3 transition-colors hover:text-down"
-                            >
-                              Disconnect
-                            </button>
-                          </div>
-                        </>
-                      );
-                    })()}
-                  </PopoverContent>
-                </Popover>
-              ) : (
-                <Button
-                  size="sm"
-                onClick={() => config.wallets.privyAppId ? void connectBuiltInWallet() : setBridgeOpen(true)}
-                disabled={wallet.connecting === "embedded"}
-                  className="gap-1.5 bg-brand font-medium text-white hover:bg-brand-bright"
-                >
-                <Wallet className="h-3.5 w-3.5" />
-                <span className="hidden sm:block">{wallet.connecting === "embedded" ? "Connecting…" : config.wallets.privyAppId ? "Clouds wallet" : "Connect"}</span>
-                </Button>
-              )}
-            </div>
-          </header>
-
-          <MarketTicker />
-
-          <main id="main" className="min-w-0 flex-1 px-3 pb-20 pt-3 sm:px-4 sm:pb-8 sm:pt-4">
-            {children}
-          </main>
-
-          <footer className="sticky bottom-0 z-30 hidden h-8 items-center justify-between border-t border-line bg-surface px-3 text-[11px] text-ink-3 sm:flex">
-            <div className="flex items-center gap-3">
-              <Link href="/pulse" className={cn("hover:text-ink", pathname === "/pulse" && "font-medium text-ink")}>
-                Pulse
-              </Link>
-              <Link href="/discover" className={cn("hover:text-ink", pathname.startsWith("/discover") && "font-medium text-ink")}>
-                Discover
-              </Link>
-              <Link href="/wallets" className={cn("hover:text-ink", pathname.startsWith("/wallets") && "font-medium text-ink")}>
-                Wallets
-              </Link>
-              <Link href="/portfolio" className={cn("hover:text-ink", pathname.startsWith("/portfolio") && "font-medium text-ink")}>
-                Portfolio
-              </Link>
-              <Link href="/social" className={cn("hover:text-ink", pathname.startsWith("/social") && "font-medium text-ink")}>
-                Social
-              </Link>
-              <Link href="/smart-money" className={cn("hover:text-ink", pathname.startsWith("/smart-money") && "font-medium text-ink")}>
-                Smart Money
-              </Link>
-              <Link href="/trackers" className={cn("hover:text-ink", pathname.startsWith("/trackers") && "font-medium text-ink")}>
-                Trackers
-              </Link>
-            </div>
-            <div className="flex items-center gap-3">
-              {walletLabel && balanceQuery.data ? (
-                <span className="num hidden items-center gap-2 text-ink-2 md:flex" title={`${activeChainDefinition.name} wallet balances`}>
-                  {balanceQuery.data.native ? (
-                    <span>
-                      {balanceQuery.data.native.uiAmount.toLocaleString("en-US", { maximumFractionDigits: 4 })}{" "}
-                      {balanceQuery.data.native.symbol ?? activeChainDefinition.native.symbol}
-                      {balanceQuery.data.native.valueUsd != null ? ` · ${formatUsd(balanceQuery.data.native.valueUsd)}` : ""}
-                    </span>
-                  ) : null}
-                  {(["USDC", "USDT"] as const).map((sym) => {
-                    const token = balanceQuery.data!.tokens.find((t) => t.symbol?.toUpperCase() === sym && (t.valueUsd ?? 0) > 0);
-                    return token ? (
-                      <span key={sym}>
-                        {token.uiAmount.toLocaleString("en-US", { maximumFractionDigits: 2 })} {sym}
-                      </span>
-                    ) : null;
-                  })}
-                </span>
-              ) : null}
-              <span className="inline-flex items-center gap-1.5 text-up">
-                <span className="h-1.5 w-1.5 rounded-full bg-up" />
-                Live
-              </span>
-              <span className="num text-ink-2">0.75% fee</span>
-              <Link href="/settings" className="hover:text-ink">Settings</Link>
-              <Link href="/referrals" className="hover:text-ink">Referrals</Link>
-            </div>
-          </footer>
+                      <div className="grid grid-cols-2 gap-2 border-t border-white/[0.06] px-4 py-3">
+                        <button
+                          onClick={() => { setWalletMenuOpen(false); setBridgeOpen(true); }}
+                          className="focus-ring h-9 rounded-xl bg-brand text-[12px] font-semibold text-white transition-colors hover:bg-brand-bright"
+                        >
+                          Deposit
+                        </button>
+                        <button
+                          onClick={() => { setWalletMenuOpen(false); setWithdrawOpen(true); }}
+                          className="focus-ring h-9 rounded-xl border border-white/[0.08] bg-elevated text-[12px] font-semibold text-ink transition-colors hover:bg-hover"
+                        >
+                          Withdraw
+                        </button>
+                      </div>
+                      <div className="flex items-center justify-between border-t border-white/[0.06] px-4 py-2.5">
+                        <button
+                          onClick={() => { setWalletMenuOpen(false); router.push("/wallets"); }}
+                          className="text-[11px] text-ink-3 transition-colors hover:text-ink"
+                        >
+                          All wallets &amp; tokens
+                        </button>
+                        <button
+                          onClick={() => { setWalletMenuOpen(false); void wallet.disconnect(); }}
+                          className="text-[11px] text-ink-3 transition-colors hover:text-down"
+                        >
+                          Disconnect
+                        </button>
+                      </div>
+                    </>
+                  );
+                })()}
+              </PopoverContent>
+            </Popover>
+          ) : (
+            <Button
+              size="sm"
+              onClick={() => config.wallets.privyAppId ? void connectBuiltInWallet() : setBridgeOpen(true)}
+              disabled={wallet.connecting === "embedded"}
+              className="h-9 gap-1.5 rounded-xl bg-brand px-3.5 text-[12px] font-medium text-white hover:bg-brand-bright"
+            >
+              <Wallet className="h-3.5 w-3.5" />
+              <span className="hidden sm:block">{wallet.connecting === "embedded" ? "Connecting…" : config.wallets.privyAppId ? "Clouds wallet" : "Connect"}</span>
+            </Button>
+          )}
         </div>
-      </div>
+      </header>
+
+      <main
+        id="main"
+        className={cn(
+          "min-w-0 flex-1",
+          isTradeRoute ? "px-2 pb-16 pt-2 sm:px-3 sm:pb-10" : "px-3 pb-20 pt-3 sm:px-5 sm:pb-12 sm:pt-4",
+        )}
+      >
+        {children}
+      </main>
+
+      {/* Compact fixed bottom market ticker bar */}
+      <footer className="fixed inset-x-0 bottom-0 z-30 hidden h-8 items-center justify-between gap-4 border-t border-white/[0.06] bg-bg/95 px-3 text-[11px] text-ink-3 backdrop-blur-md sm:flex">
+        <MarketTicker />
+        <div className="flex shrink-0 items-center gap-3 border-l border-white/[0.06] pl-3">
+          <span className="inline-flex items-center gap-1.5 text-up">
+            <span className="h-1.5 w-1.5 rounded-full bg-up" />
+            Stable
+          </span>
+          <span className="num text-ink-3">0.75% fee</span>
+          <Link href="/settings" className="hover:text-ink">Settings</Link>
+          <Link href="/referrals" className="hover:text-ink">Referrals</Link>
+          <Link href="/terms" className="hover:text-ink">Terms</Link>
+        </div>
+      </footer>
 
       <nav
-        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-white/[0.06] bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden"
         aria-label="Mobile"
       >
         {MOBILE_NAV.map((item) => {
@@ -861,17 +811,17 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
       {mobileOpen ? (
         <div className="fixed inset-0 z-50 lg:hidden">
           <div
-            className="absolute inset-0 bg-black/60"
+            className="absolute inset-0 bg-black/65 backdrop-blur-xs"
             onClick={() => setMobileOpen(false)}
             aria-hidden
           />
-          <div className="absolute inset-y-0 left-0 flex w-[280px] max-w-[85vw] flex-col border-r border-line bg-surface">
-            <div className="flex h-[52px] items-center justify-between border-b border-line px-3">
+          <div className="absolute inset-y-0 left-0 flex w-[280px] max-w-[85vw] flex-col border-r border-white/[0.08] bg-surface">
+            <div className="flex h-[56px] items-center justify-between border-b border-white/[0.06] px-3">
               <span className="flex items-center gap-2 text-sm font-semibold">
                 <Image src="/clouds-exchange-nobg.png" alt="" width={24} height={24} className="h-6 w-6 object-contain" />
                 <span>Clouds.exchange</span>
               </span>
-              <Button variant="ghost" size="icon-sm" onClick={() => setMobileOpen(false)} aria-label="Close navigation">
+              <Button variant="ghost" size="icon-sm" className="rounded-xl" onClick={() => setMobileOpen(false)} aria-label="Close navigation">
                 <X className="h-4 w-4" />
               </Button>
             </div>
@@ -888,7 +838,7 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
                           <Link
                             href={item.href}
                             className={cn(
-                              "flex h-9 items-center gap-2.5 rounded-md px-2 text-[13px]",
+                              "flex h-9 items-center gap-2.5 rounded-xl px-2.5 text-[13px]",
                               active ? "bg-hover font-medium text-ink" : "text-ink-2",
                             )}
                           >
@@ -902,13 +852,13 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
                 </div>
               ))}
             </nav>
-            <div className="border-t border-line p-3">
+            <div className="border-t border-white/[0.06] p-3">
               {user ? (
-                <Button variant="outline" className="w-full" onClick={() => void signOut()}>
+                <Button variant="outline" className="w-full rounded-xl" onClick={() => void signOut()}>
                   Sign out
                 </Button>
               ) : (
-                <Button className="w-full" onClick={() => router.push("/login")}>
+                <Button className="w-full rounded-xl" onClick={() => router.push("/login")}>
                   Sign in
                 </Button>
               )}
@@ -928,54 +878,72 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
 
       {bridgeOpen ? (
         <div className="fixed inset-0 z-50 grid place-items-center p-4">
-          <div className="absolute inset-0 bg-black/65" onClick={() => setBridgeOpen(false)} aria-hidden />
-          <div className="relative w-full max-w-[380px] overflow-hidden rounded-xl border border-line bg-[#111216] shadow-2xl">
-            <div className="flex h-12 items-center justify-between border-b border-line px-4">
+          <div className="absolute inset-0 bg-black/70 backdrop-blur-xs" onClick={() => setBridgeOpen(false)} aria-hidden />
+          <div className="relative w-full max-w-[390px] overflow-hidden rounded-2xl border border-white/[0.08] bg-[#101018] shadow-2xl">
+            <div className="flex h-12 items-center justify-between border-b border-white/[0.06] px-4">
               <h2 className="text-[13px] font-semibold">Exchange</h2>
-              <Button variant="ghost" size="icon-sm" onClick={() => setBridgeOpen(false)} aria-label="Close"><X className="h-4 w-4" /></Button>
+              <Button variant="ghost" size="icon-sm" className="rounded-xl" onClick={() => setBridgeOpen(false)} aria-label="Close"><X className="h-4 w-4" /></Button>
             </div>
             <div className="px-4 pt-4">
-              <div className="grid grid-cols-3 rounded-lg border border-line bg-surface p-1" role="tablist" aria-label="Exchange action">
-                {(["convert", "deposit", "buy"] as const).map((tab) => <button key={tab} role="tab" aria-selected={bridgeTab === tab} onClick={() => setBridgeTab(tab)} className={cn("h-8 rounded-md text-[12px] capitalize transition-colors", bridgeTab === tab ? "bg-elevated font-semibold text-ink" : "text-ink-3 hover:text-ink")}>{tab}</button>)}
+              <div className="grid grid-cols-3 rounded-xl border border-white/[0.06] bg-surface p-1" role="tablist" aria-label="Exchange action">
+                {(["convert", "deposit", "buy"] as const).map((tab) => <button key={tab} role="tab" aria-selected={bridgeTab === tab} onClick={() => setBridgeTab(tab)} className={cn("h-8 rounded-lg text-[12px] capitalize transition-colors", bridgeTab === tab ? "bg-elevated font-semibold text-ink" : "text-ink-3 hover:text-ink")}>{tab}</button>)}
               </div>
             </div>
 
             {bridgeTab === "deposit" ? <>
               <div className="space-y-4 px-4 py-4">
-                {/* Asset + network pickers — one receiving address per chain
-                    family, so the flow stays asset → network → address. */}
                 <div className="grid grid-cols-2 gap-2">
-                  <label className="space-y-1 text-[11px] text-ink-2">Asset
+                  <label className="space-y-1 text-[11px] text-ink-2">Token
                     <Select value={depositAsset} onValueChange={setDepositAsset}>
-                      <SelectTrigger className="h-9 w-full text-[12px] font-medium" aria-label="Deposit asset">
-                        <SelectValue />
+                      <SelectTrigger className="h-9 w-full rounded-xl text-[12px] font-medium" aria-label="Deposit token">
+                        <SelectValue className="flex items-center gap-2">
+                          {selectedTokenImage ? <img src={selectedTokenImage} alt="" className="h-4 w-4 rounded-full object-cover" /> : null}
+                          <span className="truncate">{depositAsset}</span>
+                        </SelectValue>
                       </SelectTrigger>
-                      <SelectContent>
-                        {depositAssets.map((asset) => <SelectItem key={asset} value={asset}>{asset}</SelectItem>)}
+                      <SelectContent className="rounded-xl border-white/[0.08] bg-[#12121b]">
+                        {depositTokens.map((token) => (
+                          <SelectItem key={token.key} value={token.symbol ?? token.address} className="flex items-center gap-2">
+                            <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} chain={depositChain} size={20} />
+                            <span className="flex-1 truncate">{token.symbol ?? shortAddress(token.address, 4, 4)}</span>
+                            <span className="num text-[10px] text-ink-3">{token.uiAmount.toLocaleString(undefined, { maximumFractionDigits: 4 })}</span>
+                          </SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                   </label>
-                  <label className="space-y-1 text-[11px] text-ink-2">Network
+                  <label className="space-y-1 text-[11px] text-ink-2">Chain
                     <Select value={depositChain} onValueChange={(next) => {
                       const nextDefinition = getChain(next);
                       setDepositChain(next);
-                      setDepositAsset(nextDefinition?.family === "solana" ? "SOL" : nextDefinition?.native.symbol ?? "");
+                      // Reset to the native asset of the newly selected chain.
+                      setDepositAsset(nextDefinition?.native.symbol ?? "");
                     }}>
-                      <SelectTrigger className="h-9 w-full text-[12px] font-medium" aria-label="Deposit network">
-                        <SelectValue />
+                      <SelectTrigger className="h-9 w-full rounded-xl text-[12px] font-medium" aria-label="Deposit chain">
+                        <SelectValue className="flex items-center gap-2">
+                          <ChainIcon chain={depositChain} size={16} />
+                          <span className="truncate">{getChain(depositChain)?.name ?? depositChain}</span>
+                        </SelectValue>
                       </SelectTrigger>
-                      <SelectContent>
-                        {receiveChains.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}
+                      <SelectContent className="rounded-xl border-white/[0.08] bg-[#12121b]">
+                        {receiveChains
+                          .filter((item) => isAssetSupportedOnChain(depositAsset, item.id))
+                          .map((item) => (
+                            <SelectItem key={item.id} value={item.id} className="flex items-center gap-2">
+                              <ChainIcon chain={item.id} size={16} />
+                              <span className="flex-1 truncate">{item.name}</span>
+                            </SelectItem>
+                          ))}
                       </SelectContent>
                     </Select>
                   </label>
                 </div>
 
-                {depositAddress ? <div className="rounded-xl border border-line bg-surface p-4">
-                  <div className="mx-auto grid h-44 w-44 place-items-center overflow-hidden rounded-lg bg-white p-2">
-                    {depositQr ? <img src={depositQr} alt={`${depositChainDefinition.name} deposit QR code`} className="h-full w-full" /> : <div className="h-full w-full animate-pulse rounded bg-gray-200" />}
+                {depositAddress ? <div className="rounded-xl border border-white/[0.06] bg-surface p-4">
+                  <div className="mx-auto grid h-44 w-44 place-items-center overflow-hidden rounded-xl bg-white p-2">
+                    {depositQr ? <img src={depositQr} alt={`${depositChainDefinition.name} deposit QR code`} className="h-full w-full" /> : <div className="h-full w-full animate-pulse rounded-xl bg-gray-200" />}
                   </div>
-                  <div className="mt-3 rounded-lg border border-line bg-panel px-3 py-2.5">
+                  <div className="mt-3 rounded-xl border border-white/[0.06] bg-panel px-3 py-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[10px] uppercase tracking-wide text-ink-3">{depositAsset || depositChainDefinition.native.symbol} · {depositChainDefinition.name} address</span>
                       <span className={cn("flex items-center gap-1 text-[10px]", depositStatus === "confirmed" ? "text-up" : depositStatus === "detected" ? "text-warn" : "text-ink-3")}><span className={cn("h-1.5 w-1.5 rounded-full", depositStatus === "idle" ? "animate-pulse bg-up" : depositStatus === "detected" ? "animate-pulse bg-warn" : "bg-up")} /> {depositStatus === "confirmed" ? "Deposit confirmed" : depositStatus === "detected" ? "Deposit detected — confirming" : "Monitoring"}</span>
@@ -983,56 +951,72 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
                     <div className="mt-1 break-all font-mono text-[11px] leading-relaxed text-ink">{depositAddress}</div>
                   </div>
                   <div className="mt-2 text-[10px] leading-relaxed text-warn">Only send {depositAsset || depositChainDefinition.native.symbol} on {depositChainDefinition.name}. Unsupported deposits may be lost.</div>
-                </div> : <div className="rounded-lg border border-line bg-surface p-4 text-center">
+                  <div className="mt-3">
+                    <Button className="h-9 w-full rounded-xl bg-brand text-[12px] font-semibold text-white hover:bg-brand-bright" disabled={!depositAddress} onClick={() => {
+                      if (!depositAddress) return;
+                      void navigator.clipboard.writeText(depositAddress)
+                        .then(() => {
+                          setDepositCopied(true);
+                          window.setTimeout(() => setDepositCopied(false), 1_600);
+                        })
+                        .catch(() => toast.error("Could not copy the address."));
+                    }}>
+                      {depositCopied ? <Check className="mr-1.5 h-3.5 w-3.5" /> : <Copy className="mr-1.5 h-3.5 w-3.5" />}
+                      {depositCopied ? "Copied" : "Copy address"}
+                    </Button>
+                  </div>
+                </div> : <div className="rounded-xl border border-white/[0.06] bg-surface p-4 text-center">
                   <p className="text-[12px] text-ink-2">{wallet.connecting === "embedded" ? "Creating your embedded wallets…" : "Your embedded wallet is not ready yet."}</p>
-                  <Button size="sm" className="mt-2" onClick={() => void connectBuiltInWallet()} disabled={wallet.connecting !== null}>{wallet.connecting === "embedded" ? "Preparing…" : "Retry setup"}</Button>
+                  <Button size="sm" className="mt-2 rounded-xl" onClick={() => void connectBuiltInWallet()} disabled={wallet.connecting !== null}>{wallet.connecting === "embedded" ? "Preparing…" : "Retry setup"}</Button>
                 </div>}
-              </div>
-              <div className="border-t border-line p-4">
-                <Button className="h-9 w-full rounded-full bg-brand text-[12px] font-semibold text-white hover:bg-brand-bright" disabled={!depositAddress} onClick={() => {
-                  if (!depositAddress) return;
-                  void navigator.clipboard.writeText(depositAddress)
-                    .then(() => {
-                      setDepositCopied(true);
-                      window.setTimeout(() => setDepositCopied(false), 1_600);
-                    })
-                    .catch(() => toast.error("Could not copy the address."));
-                }}>
-                  {depositCopied ? <Check className="mr-1.5 h-3.5 w-3.5" /> : <Copy className="mr-1.5 h-3.5 w-3.5" />}
-                  {depositCopied ? "Copied" : "Copy address"}
-                </Button>
               </div>
             </> : bridgeTab === "convert" ? <div className="space-y-3 px-4 py-8 text-center">
               <p className="text-[13px] font-medium">Convert assets</p>
               <p className="text-[11px] leading-relaxed text-ink-3">Swap between supported tokens in the Trade screen with live quotes and one-click execution.</p>
-              <Button variant="outline" size="sm" onClick={() => { setBridgeOpen(false); router.push("/trade"); }}>Open Trade</Button>
+              <Button variant="outline" size="sm" className="rounded-xl" onClick={() => { setBridgeOpen(false); router.push("/trade"); }}>Open Trade</Button>
             </div> : <div className="px-4 py-4">
               <div className="mb-3 flex items-center justify-between">
                 <p className="text-[12px] font-medium text-ink">Buy crypto</p>
-                <span className="text-[10px] text-ink-3">via MoonPay</span>
+                <span className="text-[10px] text-ink-3">via Privy (Stripe · Meld · MoonPay)</span>
               </div>
-              {config.onramp.moonpayApiKey && activeWalletAddress ? (() => {
-                const currencyCode = ({ solana: "sol", ethereum: "eth", bsc: "bnb", polygon: "matic", avalanche: "avax", optimism: "eth", arbitrum: "eth", base: "eth", linea: "eth", mantle: "eth", scroll: "eth" } as Record<string, string>)[activeChain] ?? activeChainDefinition.native.symbol.toLowerCase();
-                const src = `https://buy.moonpay.com?apiKey=${encodeURIComponent(config.onramp.moonpayApiKey)}&currencyCode=${encodeURIComponent(currencyCode)}&walletAddress=${encodeURIComponent(activeWalletAddress)}&baseCurrencyCode=usd`;
+              {config.wallets.embeddedProvider === "privy" && activeWalletAddress ? (() => {
+                const chain = getChain(activeChain);
+                const caip2 = chain?.family === "solana" ? "solana:mainnet" : `eip155:${chain?.evmChainId ?? ""}`;
+                const assetAddress = selectedToken?.address ?? activeChainDefinition.native.address;
                 return (
-                  <iframe
-                    src={src}
-                    title="Buy crypto with MoonPay"
-                    className="h-[440px] w-full rounded-lg border border-line bg-white"
-                    allow="camera; microphone; payment"
-                  />
+                  <div className="space-y-3">
+                    <p className="text-[11px] leading-relaxed text-ink-3">
+                      Purchase crypto with debit card, credit card, Apple Pay, Google Pay, or bank transfer.
+                      Funds are sent directly to your embedded wallet on {activeChainDefinition.name}.
+                    </p>
+                    <OnRampButton
+                      chain={activeChain}
+                      asset={selectedToken?.symbol ?? activeChainDefinition.native.symbol}
+                      address={activeWalletAddress}
+                      caip2={caip2}
+                      assetAddress={assetAddress}
+                      onComplete={() => {
+                        void balanceQuery.refetch();
+                        toast.success("Purchase complete", { description: "Your wallet balance has been updated." });
+                      }}
+                    />
+                    <p className="text-[10px] leading-relaxed text-ink-3">
+                      Available payment methods depend on your region and Privy provider configuration.
+                      Users pay their own network fees; gas sponsorship is disabled.
+                    </p>
+                  </div>
                 );
               })() : (
-                <div className="space-y-3 rounded-lg border border-line bg-surface p-4 text-center">
+                <div className="space-y-3 rounded-xl border border-white/[0.06] bg-surface p-4 text-center">
                   <p className="text-[12px] text-ink-2">
-                    {activeWalletAddress ? "Card purchases are not configured yet." : "Connect a wallet to buy crypto."}
+                    {!activeWalletAddress ? "Connect a wallet to buy crypto." : "Embedded wallet provider is not configured."}
                   </p>
                   <p className="text-[11px] leading-relaxed text-ink-3">
                     {activeWalletAddress
-                      ? "Set NEXT_PUBLIC_MOONPAY_API_KEY (or MOONPAY_API_KEY) to enable card and bank purchases powered by MoonPay. You can also deposit crypto to your Clouds wallet."
+                      ? "Set PRIVY_APP_ID to enable card and bank purchases via Privy's on-ramp (Stripe, Meld, MoonPay)."
                       : "Your embedded wallet is not ready yet."}
                   </p>
-                  <Button variant="outline" size="sm" onClick={() => setBridgeTab("deposit")}>Back to deposit</Button>
+                  <Button variant="outline" size="sm" className="rounded-xl" onClick={() => setBridgeTab("deposit")}>Back to deposit</Button>
                 </div>
               )}
             </div>}

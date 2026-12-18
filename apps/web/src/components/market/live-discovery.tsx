@@ -9,6 +9,7 @@ import { api } from "@/lib/client";
 import { subscribeLiveBatched } from "@/lib/client/live-stream";
 import { sparklinePoints, useTokenSparklines } from "@/lib/client/sparklines";
 import type { LiveToken } from "@/lib/market/live";
+import type { EnrichItem } from "@/app/api/v1/market/enrich/route";
 import {
   liveChange,
   liveTxns,
@@ -257,6 +258,27 @@ export function LiveDiscovery({ view, limit = 200 }: { view: LiveView; limit?: n
   const [filters, setFilters] = useDiscoveryFilters();
   const watchlistKeys = useWatchlistKeys();
   const [now, setNow] = useState(0);
+  const needsSecurity = filters.minRiskScore.trim() !== "" || filters.maxRiskScore.trim() !== "";
+  const securityItems = useMemo(
+    () =>
+      needsSecurity
+        ? [...tokens.values()]
+            .slice(0, 24)
+            .map((t) => `${t.chain}:${t.tokenAddress}`)
+            .join(",")
+        : "",
+    [needsSecurity, tokens],
+  );
+  const securityQuery = useQuery({
+    queryKey: ["live-security", securityItems],
+    queryFn: () =>
+      api<{ items: Record<string, EnrichItem> }>(
+        `/api/v1/market/enrich?items=${encodeURIComponent(securityItems)}&sec=1`,
+      ),
+    enabled: securityItems.length > 0,
+    staleTime: 180_000,
+    retry: 1,
+  });
   // 1s ticker keeps age labels and "fresh" windows live without refetching.
   // Starts at 0 so the server and hydration renders match exactly.
   useEffect(() => {
@@ -328,13 +350,21 @@ export function LiveDiscovery({ view, limit = 200 }: { view: LiveView; limit?: n
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const securityItemsMap = securityQuery.data?.items;
+    const filterCtx = {
+      interval,
+      watchlisted: watchlistKeys,
+      now: now || undefined,
+      securityScore: (token: LiveToken) =>
+        securityItemsMap?.[`${token.chain}:${token.tokenAddress}`]?.security?.score ?? null,
+    };
     return [...tokens.values()].filter((t) => {
-      if (!livePassesFilters(t, filters, { interval, watchlisted: watchlistKeys, now: now || undefined })) return false;
+      if (!livePassesFilters(t, filters, filterCtx)) return false;
       if (chainFilter !== "all" && t.chain !== chainFilter) return false;
       if (!q) return true;
       return t.symbol.toLowerCase().includes(q) || t.name.toLowerCase().includes(q) || t.tokenAddress.toLowerCase() === q || t.poolAddress?.toLowerCase() === q;
     });
-  }, [tokens, chainFilter, query, filters, interval, watchlistKeys, now]);
+  }, [tokens, chainFilter, query, filters, interval, watchlistKeys, now, securityQuery.data]);
 
   const birdeye = providers.find((p) => p.name === "Birdeye");
 

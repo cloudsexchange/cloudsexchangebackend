@@ -24,7 +24,7 @@ export default async function HomePage() {
   const { waitlist } = getPublicConfig();
   if (waitlist.enabled) {
     const user = await getSessionUser();
-    if (user) redirect("/pulse");
+    if (user) redirect("/trade");
   }
   return <LandingPage />;
 }

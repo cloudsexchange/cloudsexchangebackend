@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { SlidersHorizontal } from "lucide-react";
+import { CHAINS } from "@clouds/core";
 import { api } from "@/lib/client";
 import type { MarketPool } from "@/lib/market/types";
 import type { LiveToken } from "@/lib/market/live";
@@ -28,6 +29,10 @@ export interface DiscoveryFilters {
   minVol: string;
   maxVol: string;
   minTxns: string;
+  minBuys: string;
+  minSells: string;
+  minRiskScore: string;
+  maxRiskScore: string;
   minChange: string;
   maxChange: string;
   age: "all" | "5m" | "1h" | "6h" | "24h" | "older";
@@ -46,6 +51,10 @@ export const EMPTY_FILTERS: DiscoveryFilters = {
   minVol: "",
   maxVol: "",
   minTxns: "",
+  minBuys: "",
+  minSells: "",
+  minRiskScore: "",
+  maxRiskScore: "",
   minChange: "",
   maxChange: "",
   age: "all",
@@ -92,6 +101,8 @@ export function activeFilterCount(f: DiscoveryFilters): number {
   if (f.minLiq || f.maxLiq) count += 1;
   if (f.minVol || f.maxVol) count += 1;
   if (f.minTxns) count += 1;
+  if (f.minBuys || f.minSells) count += 1;
+  if (f.minRiskScore || f.maxRiskScore) count += 1;
   if (f.minChange || f.maxChange) count += 1;
   if (f.age !== "all") count += 1;
   if (f.minHolders) count += 1;
@@ -157,8 +168,37 @@ export interface PoolFilterContext {
   interval: DiscoveryInterval;
   holders?: (pool: MarketPool) => number | null;
   securityLevel?: (pool: MarketPool) => string | null;
+  securityScore?: (pool: MarketPool) => number | null;
+  /** Required when a buys/sells filter is active. */
+  txns?: (pool: MarketPool) => { buys: number; sells: number } | null;
   watchlisted?: Set<string>;
   now?: number;
+}
+
+function buysSellsPasses(
+  txns: { buys: number; sells: number } | null,
+  f: DiscoveryFilters,
+): boolean {
+  const minBuys = num(f.minBuys);
+  const minSells = num(f.minSells);
+  if (minBuys == null && minSells == null) return true;
+  if (txns == null) return false;
+  if (minBuys != null && txns.buys < minBuys) return false;
+  if (minSells != null && txns.sells < minSells) return false;
+  return true;
+}
+
+function riskScorePasses(
+  score: number | null | undefined,
+  f: DiscoveryFilters,
+): boolean {
+  const lo = num(f.minRiskScore);
+  const hi = num(f.maxRiskScore);
+  if (lo == null && hi == null) return true;
+  if (score == null || !Number.isFinite(score)) return false;
+  if (lo != null && score < lo) return false;
+  if (hi != null && score > hi) return false;
+  return true;
 }
 
 export function poolPassesFilters(pool: MarketPool, f: DiscoveryFilters, ctx: PoolFilterContext): boolean {
@@ -171,14 +211,15 @@ export function poolPassesFilters(pool: MarketPool, f: DiscoveryFilters, ctx: Po
   const txns = poolTxns(pool, ctx.interval);
   const minTxns = num(f.minTxns);
   if (minTxns != null && (txns == null || txns.buys + txns.sells < minTxns)) return false;
-  const change = poolChange(pool, ctx.interval);
-  if (!rangePasses(change, f.minChange, f.maxChange)) return false;
+  if (!buysSellsPasses(ctx.txns ? ctx.txns(pool) : txns, f)) return false;
+  if (!rangePasses(poolChange(pool, ctx.interval), f.minChange, f.maxChange)) return false;
   if (!agePasses(pool.createdAt, f.age, ctx.now ?? Date.now())) return false;
   const minHolders = num(f.minHolders);
   if (minHolders != null) {
     const holders = ctx.holders?.(pool) ?? null;
     if (holders == null || holders < minHolders) return false;
   }
+  if (!riskScorePasses(ctx.securityScore?.(pool) ?? null, f)) return false;
   if (f.hideRisky) {
     const level = ctx.securityLevel?.(pool);
     if (level != null && RISKY_LEVELS.has(level.toLowerCase())) return false;
@@ -189,6 +230,7 @@ export function poolPassesFilters(pool: MarketPool, f: DiscoveryFilters, ctx: Po
 export interface LiveFilterContext {
   interval: DiscoveryInterval;
   watchlisted?: Set<string>;
+  securityScore?: (token: LiveToken) => number | null;
   now?: number;
 }
 
@@ -202,10 +244,12 @@ export function livePassesFilters(token: LiveToken, f: DiscoveryFilters, ctx: Li
   const txns = liveTxns(token, ctx.interval);
   const minTxns = num(f.minTxns);
   if (minTxns != null && (txns == null || txns.buys + txns.sells < minTxns)) return false;
+  if (!buysSellsPasses(txns, f)) return false;
   if (!rangePasses(liveChange(token, ctx.interval), f.minChange, f.maxChange)) return false;
   if (!agePasses(token.createdAt ?? token.discoveredAt, f.age, ctx.now ?? Date.now())) return false;
   const minHolders = num(f.minHolders);
   if (minHolders != null && (token.holders == null || token.holders < minHolders)) return false;
+  if (!riskScorePasses(ctx.securityScore?.(token) ?? null, f)) return false;
   // Live tokens carry no security report — hideRisky cannot be evaluated and
   // therefore does not exclude them.
   return true;
@@ -306,6 +350,24 @@ export function FilterPopover({
             <Label className="text-[10px] uppercase tracking-wide text-ink-3">Min txns</Label>
             <Input value={filters.minTxns} onChange={(e) => set("minTxns", e.target.value)} inputMode="numeric" placeholder="any" className="h-7 text-[11px]" />
           </div>
+          <div className="grid grid-cols-2 gap-1">
+            <div className="space-y-1">
+              <Label className="text-[10px] uppercase tracking-wide text-ink-3">Min buys</Label>
+              <Input value={filters.minBuys} onChange={(e) => set("minBuys", e.target.value)} inputMode="numeric" placeholder="any" className="h-7 text-[11px]" />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-[10px] uppercase tracking-wide text-ink-3">Min sells</Label>
+              <Input value={filters.minSells} onChange={(e) => set("minSells", e.target.value)} inputMode="numeric" placeholder="any" className="h-7 text-[11px]" />
+            </div>
+          </div>
+          <div className="space-y-1">
+            <Label className="text-[10px] uppercase tracking-wide text-ink-3">Risk score (0–100)</Label>
+            <div className="flex items-center gap-1">
+              <Input value={filters.minRiskScore} onChange={(e) => set("minRiskScore", e.target.value)} inputMode="numeric" placeholder="min" className="h-7 text-[11px]" />
+              <span className="text-[10px] text-ink-3">–</span>
+              <Input value={filters.maxRiskScore} onChange={(e) => set("maxRiskScore", e.target.value)} inputMode="numeric" placeholder="max" className="h-7 text-[11px]" />
+            </div>
+          </div>
           <div className="space-y-1">
             <Label className="text-[10px] uppercase tracking-wide text-ink-3">Token age</Label>
             <select
@@ -402,5 +464,32 @@ export function FilterPopover({
         </div>
       </PopoverContent>
     </Popover>
+  );
+}
+
+const FILTER_CHAIN_OPTIONS = CHAINS.filter(
+  (chain) => chain.marketNetwork !== null && chain.status !== "coming_soon",
+).map((chain) => ({ id: chain.id, label: chain.shortName }));
+
+/**
+ * Standalone filters trigger used by the Trade sidebar. Shares the same
+ * stored filter state and popover as Discover/Trenches.
+ */
+export function DiscoveryFiltersButton({
+  filters,
+  onChange,
+}: {
+  filters: DiscoveryFilters;
+  onChange: (next: DiscoveryFilters) => void;
+}) {
+  const watchlistKeys = useWatchlistKeys();
+  return (
+    <FilterPopover
+      filters={filters}
+      onChange={onChange}
+      chainOptions={FILTER_CHAIN_OPTIONS}
+      dexOptions={[]}
+      watchlistCount={watchlistKeys.size}
+    />
   );
 }

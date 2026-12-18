@@ -6,16 +6,15 @@ export const dynamic = "force-dynamic";
 
 export default function DiscoverPage() {
   return (
-    <div className="mx-auto max-w-[1680px]">
-      <div className="mb-3 flex items-baseline gap-2">
-        <h1 className="text-[15px] font-semibold text-ink">Discover</h1>
+    <div className="mx-auto max-w-[1680px] space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-[16px] font-semibold tracking-tight text-ink">Discover</h1>
+        <div className="w-full sm:max-w-[420px]">
+          <DiscoverSearch />
+        </div>
       </div>
 
-      <DiscoverSearch />
-
-      <div className="mt-3">
-        <DiscoverBoard />
-      </div>
+      <DiscoverBoard />
     </div>
   );
 }

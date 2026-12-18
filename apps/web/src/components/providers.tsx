@@ -42,8 +42,8 @@ export function Providers({ children, privyAppId }: { children: React.ReactNode;
         // Privy authentication is synchronized with the signed-in Clouds account.
         appearance: { walletChainType: "ethereum-and-solana" },
         embeddedWallets: {
-          ethereum: { createOnLogin: "off" },
-          solana: { createOnLogin: "off" },
+          ethereum: { createOnLogin: "all-users" },
+          solana: { createOnLogin: "all-users" },
         },
       }}
     >

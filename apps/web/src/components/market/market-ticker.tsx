@@ -15,9 +15,8 @@ interface LiveSnapshot {
 const TICKER_SIZE = 14;
 
 /**
- * Global market ticker below the header. Seeds from the shared trending
- * snapshot, then patches prices/changes from the tab's single SSE stream —
- * no extra requests, no per-token polling.
+ * Compact bottom market ticker inspired by FOMO. Seeds from the shared
+ * trending snapshot and patches prices/changes from the tab's SSE stream.
  */
 export function MarketTicker() {
   const [live, setLive] = useState<Map<string, LiveToken>>(new Map());
@@ -57,22 +56,35 @@ export function MarketTicker() {
     return list.slice(0, TICKER_SIZE);
   }, [live]);
 
-  if (items.length === 0) return null;
+  if (items.length === 0) {
+    return (
+      <div className="flex items-center gap-2 text-[11px] text-ink-3">
+        <span>Markets syncing…</span>
+      </div>
+    );
+  }
 
   return (
-    <div className="flex h-9 shrink-0 items-center gap-4 overflow-x-auto border-b border-line bg-surface/60 px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <div className="flex min-w-0 flex-1 items-center gap-4 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       {items.map((token) => {
         const key = `${token.chain}:${token.tokenAddress}`;
         return (
           <Link
             key={key}
             href={`/trade/${token.chain}/${token.tokenAddress}`}
-            className="flex shrink-0 items-center gap-1.5 text-[11px] transition-opacity hover:opacity-80"
+            className="flex shrink-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-[11px] transition-colors hover:bg-hover/70"
           >
-            <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} address={token.tokenAddress} chain={token.chain} size={16} />
+            <TokenAvatar
+              symbol={token.symbol}
+              imageUrl={token.imageUrl}
+              address={token.tokenAddress}
+              size={15}
+            />
             <span className="font-medium text-ink">{token.symbol}</span>
-            <span className="num text-ink-2"><Price value={token.priceUsd} /></span>
-            <Change value={token.change.h24 ?? token.change.h1} digits={1} className="text-[10px]" />
+            <span className="num text-ink-2">
+              <Price value={token.priceUsd} />
+            </span>
+            <Change value={token.change.h24 ?? token.change.h1} digits={2} className="text-[10px]" />
           </Link>
         );
       })}

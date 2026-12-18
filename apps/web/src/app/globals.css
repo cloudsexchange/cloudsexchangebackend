@@ -55,29 +55,30 @@ body {
   --color-warn: var(--warn);
   --color-info: var(--info);
 
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 10px;
-  --radius-2xl: 12px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
 }
 
 :root {
   color-scheme: dark;
 
-  --bg: #050608;
-  --surface: #090b0e;
-  --panel: #0e1014;
-  --elevated: #171b23;
-  --hover: #1d222c;
-  --line: #2a3140;
-  --line-strong: #465064;
-  --ink: #ffffff;
-  --ink-2: #c0c8d6;
-  --ink-3: #6b7280;
+  /* FOMO-inspired obsidian canvas with subtle dark-purple undertones */
+  --bg: #08080c;
+  --surface: #0c0c12;
+  --panel: #101018;
+  --elevated: #171722;
+  --hover: #1d1d2b;
+  --line: rgba(255, 255, 255, 0.07);
+  --line-strong: rgba(255, 255, 255, 0.14);
+  --ink: #f8fafc;
+  --ink-2: #b4bcd0;
+  --ink-3: #6e768a;
   --brand: #1d6ff2;
   --brand-bright: #3b82f6;
-  --brand-dim: rgba(29, 111, 242, 0.14);
+  --brand-dim: rgba(29, 111, 242, 0.15);
   --up: #4ade80;
   --down: #ef4444;
   --warn: #f59e0b;
@@ -122,17 +123,14 @@ body {
     background: var(--bg);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
-    /* Product-wide 125% zoom — the terminal is meant to be read at a glance,
-       so every rem/px dimension renders larger like a browser zoom. */
-    zoom: 1.25;
   }
 
   body {
     background: var(--bg);
     color: var(--ink);
     font-feature-settings: "cv11", "ss01";
-    font-size: 14px;
-    line-height: 1.45;
+    font-size: 13px;
+    line-height: 1.4;
     overflow-x: hidden;
   }
 
@@ -187,7 +185,7 @@ body {
 @utility panel {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 12px;
 }
 
 @utility rail-label {

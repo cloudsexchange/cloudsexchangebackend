@@ -12,6 +12,7 @@ export interface PublicConfig {
     supabaseUrl: string | null;
     supabaseAnonKey: string | null;
     localAuthAllowed: boolean;
+    privyJwtConfigured: boolean;
   };
   wallets: {
     walletConnectProjectId: string | null;
@@ -68,12 +69,13 @@ export function getPublicConfig(): PublicConfig {
   const solanaFeeAccount = Boolean(process.env.SOLANA_FEE_ACCOUNT);
   return {
     appUrl: process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000",
-    auth: {
-      supabaseConfigured: isSupabaseConfigured(),
-      supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL ?? null,
-      supabaseAnonKey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? null,
-      localAuthAllowed: isLocalAuthAllowed(),
-    },
+  auth: {
+    supabaseConfigured: isSupabaseConfigured(),
+    supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL ?? null,
+    supabaseAnonKey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? null,
+    localAuthAllowed: isLocalAuthAllowed(),
+    privyJwtConfigured: Boolean(process.env.PRIVY_JWT_PRIVATE_KEY),
+  },
     wallets: {
       walletConnectProjectId: process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID ?? null,
       embeddedProvider: process.env.PRIVY_APP_ID || process.env.NEXT_PUBLIC_PRIVY_APP_ID

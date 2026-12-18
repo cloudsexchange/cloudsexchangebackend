@@ -48,7 +48,11 @@ export function DiscoverBoard() {
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Discovery categories">
+      <div
+        className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-white/[0.06] bg-[#0e0e15] p-1"
+        role="tablist"
+        aria-label="Discovery categories"
+      >
         {TABS.map((item) => {
           const Icon = item.icon;
           const active = tab === item.id;
@@ -60,10 +64,10 @@ export function DiscoverBoard() {
               title={item.hint}
               onClick={() => setTab(item.id)}
               className={cn(
-                "focus-ring inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-[12px] transition-colors",
+                "focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12px] transition-colors",
                 active
-                  ? "bg-hover font-medium text-ink"
-                  : "text-ink-2 hover:bg-hover/60 hover:text-ink",
+                  ? "bg-white/[0.09] font-medium text-ink"
+                  : "text-ink-3 hover:bg-white/[0.04] hover:text-ink-2",
               )}
             >
               <Icon className="h-3.5 w-3.5" />

@@ -29,6 +29,13 @@ import type {
   TradeRecord,
   WalletRecord,
   WatchRecord,
+  WatchlistListRecord,
+  WatchAlertRecord,
+  WatchAlertEventRecord,
+  PnlCardRecord,
+  TrackerRecord,
+  TrackerEventRecord,
+  PortfolioSnapshotRecord,
 } from "./types";
 
 const DATA_DIR = process.env.LOCAL_DATA_DIR ?? path.join(process.cwd(), ".data");
@@ -46,6 +53,13 @@ function emptyStore(): StoreShape {
     likes: [],
     bookmarks: [],
     watches: [],
+    watchlistLists: [],
+    watchAlerts: [],
+    watchAlertEvents: [],
+    pnlCards: [],
+    trackers: [],
+    trackerEvents: [],
+    portfolioSnapshots: [],
     wallets: [],
     orders: [],
     copyStrategies: [],
@@ -391,8 +405,18 @@ export class LocalStore implements CloudStore {
 
   async listWatches(userId: string) {
     return this.read((d) =>
-      d.watches.filter((w) => w.userId === userId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+      d.watches
+        .filter((w) => w.userId === userId)
+        .sort(
+          (a, b) =>
+            (a.position ?? 0) - (b.position ?? 0) ||
+            b.createdAt.localeCompare(a.createdAt),
+        ),
     );
+  }
+
+  async getWatch(id: string) {
+    return this.read((d) => d.watches.find((w) => w.id === id) ?? null);
   }
 
   async addWatch(input: Omit<WatchRecord, "id" | "createdAt">) {
@@ -403,10 +427,35 @@ export class LocalStore implements CloudStore {
           w.chain === input.chain &&
           w.tokenAddress.toLowerCase() === input.tokenAddress.toLowerCase(),
       );
-      if (existing) return existing;
-      const record: WatchRecord = { ...input, id: randomUUID(), createdAt: now() };
+      if (existing) {
+        if (input.listId !== undefined || input.position !== undefined) {
+          if (input.listId !== undefined) existing.listId = input.listId;
+          if (input.position !== undefined) existing.position = input.position;
+        }
+        return existing;
+      }
+      const record: WatchRecord = {
+        ...input,
+        listId: input.listId ?? null,
+        position: input.position ?? 0,
+        id: randomUUID(),
+        createdAt: now(),
+      };
       d.watches.unshift(record);
       return record;
+    });
+  }
+
+  async updateWatch(
+    userId: string,
+    id: string,
+    patch: Partial<Pick<WatchRecord, "note" | "listId" | "position" | "symbol" | "name">>,
+  ) {
+    return this.mutate((d) => {
+      const w = d.watches.find((x) => x.userId === userId && x.id === id);
+      if (!w) return null;
+      Object.assign(w, patch, { id: w.id, userId: w.userId });
+      return w;
     });
   }
 
@@ -414,7 +463,273 @@ export class LocalStore implements CloudStore {
     await this.mutate((d) => {
       const idx = d.watches.findIndex((w) => w.userId === userId && w.id === id);
       if (idx >= 0) d.watches.splice(idx, 1);
+      d.watchAlerts = d.watchAlerts.filter((a) => a.watchId !== id);
     });
+  }
+
+  async reorderWatches(userId: string, updates: { id: string; listId?: string | null; position: number }[]) {
+    await this.mutate((d) => {
+      for (const update of updates) {
+        const w = d.watches.find((x) => x.userId === userId && x.id === update.id);
+        if (!w) continue;
+        w.position = update.position;
+        if (update.listId !== undefined) w.listId = update.listId;
+      }
+    });
+  }
+
+  async listWatchlistLists(userId: string) {
+    return this.read((d) =>
+      d.watchlistLists
+        .filter((l) => l.userId === userId)
+        .sort((a, b) => a.position - b.position || a.createdAt.localeCompare(b.createdAt)),
+    );
+  }
+
+  async createWatchlistList(input: { userId: string; name: string; position?: number }) {
+    return this.mutate((d) => {
+      const siblings = d.watchlistLists.filter((l) => l.userId === input.userId);
+      const record: WatchlistListRecord = {
+        id: randomUUID(),
+        userId: input.userId,
+        name: input.name,
+        position: input.position ?? siblings.length,
+        createdAt: now(),
+        updatedAt: now(),
+      };
+      d.watchlistLists.push(record);
+      return record;
+    });
+  }
+
+  async updateWatchlistList(
+    userId: string,
+    id: string,
+    patch: Partial<Pick<WatchlistListRecord, "name" | "position">>,
+  ) {
+    return this.mutate((d) => {
+      const list = d.watchlistLists.find((l) => l.userId === userId && l.id === id);
+      if (!list) return null;
+      Object.assign(list, patch, { updatedAt: now() });
+      return list;
+    });
+  }
+
+  async deleteWatchlistList(userId: string, id: string) {
+    await this.mutate((d) => {
+      d.watchlistLists = d.watchlistLists.filter((l) => !(l.userId === userId && l.id === id));
+      for (const w of d.watches) {
+        if (w.userId === userId && w.listId === id) w.listId = null;
+      }
+    });
+  }
+
+  async listWatchAlerts(userId: string) {
+    return this.read((d) =>
+      d.watchAlerts
+        .filter((a) => a.userId === userId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    );
+  }
+
+  async getWatchAlert(id: string) {
+    return this.read((d) => d.watchAlerts.find((a) => a.id === id) ?? null);
+  }
+
+  async createWatchAlert(
+    input: Omit<WatchAlertRecord, "id" | "createdAt" | "updatedAt" | "lastTriggeredAt" | "lastObservedValue">,
+  ) {
+    return this.mutate((d) => {
+      const record: WatchAlertRecord = {
+        ...input,
+        id: randomUUID(),
+        lastTriggeredAt: null,
+        lastObservedValue: null,
+        createdAt: now(),
+        updatedAt: now(),
+      };
+      d.watchAlerts.unshift(record);
+      return record;
+    });
+  }
+
+  async updateWatchAlert(
+    userId: string,
+    id: string,
+    patch: Partial<Pick<WatchAlertRecord, "threshold" | "enabled" | "lastTriggeredAt" | "lastObservedValue" | "kind">>,
+  ) {
+    return this.mutate((d) => {
+      const alert = d.watchAlerts.find((a) => a.userId === userId && a.id === id);
+      if (!alert) return null;
+      Object.assign(alert, patch, { updatedAt: now() });
+      return alert;
+    });
+  }
+
+  async deleteWatchAlert(userId: string, id: string) {
+    await this.mutate((d) => {
+      d.watchAlerts = d.watchAlerts.filter((a) => !(a.userId === userId && a.id === id));
+    });
+  }
+
+  async listActiveWatchAlerts(limit: number) {
+    return this.read((d) => {
+      const out: { alert: WatchAlertRecord; watch: WatchRecord }[] = [];
+      for (const alert of d.watchAlerts) {
+        if (!alert.enabled) continue;
+        const watch = d.watches.find((w) => w.id === alert.watchId);
+        if (!watch) continue;
+        out.push({ alert, watch });
+        if (out.length >= limit) break;
+      }
+      return out;
+    });
+  }
+
+  async listWatchAlertEvents(userId: string, limit: number) {
+    return this.read((d) =>
+      d.watchAlertEvents.filter((e) => e.userId === userId).slice(0, limit),
+    );
+  }
+
+  async createWatchAlertEvent(input: Omit<WatchAlertEventRecord, "id" | "createdAt">) {
+    return this.mutate((d) => {
+      const record: WatchAlertEventRecord = { ...input, id: randomUUID(), createdAt: now() };
+      d.watchAlertEvents.unshift(record);
+      if (d.watchAlertEvents.length > 5000) d.watchAlertEvents.length = 5000;
+      return record;
+    });
+  }
+
+  async listPnlCards(userId: string) {
+    return this.read((d) =>
+      d.pnlCards.filter((c) => c.userId === userId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    );
+  }
+
+  async createPnlCard(input: Omit<PnlCardRecord, "id" | "createdAt" | "updatedAt">) {
+    return this.mutate((d) => {
+      const record: PnlCardRecord = { ...input, id: randomUUID(), createdAt: now(), updatedAt: now() };
+      d.pnlCards.unshift(record);
+      return record;
+    });
+  }
+
+  async getPnlCardBySlug(slug: string) {
+    return this.read((d) => d.pnlCards.find((c) => c.slug === slug) ?? null);
+  }
+
+  async deletePnlCard(userId: string, id: string) {
+    await this.mutate((d) => {
+      d.pnlCards = d.pnlCards.filter((c) => !(c.userId === userId && c.id === id));
+    });
+  }
+
+  async listTrackers(userId: string) {
+    return this.read((d) =>
+      d.trackers.filter((t) => t.userId === userId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    );
+  }
+
+  async createTracker(
+    input: Omit<TrackerRecord, "id" | "createdAt" | "updatedAt" | "lastCheckedAt" | "lastValue">,
+  ) {
+    return this.mutate((d) => {
+      const existing = d.trackers.find(
+        (t) =>
+          t.userId === input.userId &&
+          t.entityType === input.entityType &&
+          t.chain === input.chain &&
+          t.address.toLowerCase() === input.address.toLowerCase(),
+      );
+      if (existing) {
+        Object.assign(existing, {
+          label: input.label ?? existing.label,
+          conditions: input.conditions,
+          enabled: input.enabled,
+          updatedAt: now(),
+        });
+        return existing;
+      }
+      const record: TrackerRecord = {
+        ...input,
+        id: randomUUID(),
+        lastCheckedAt: null,
+        lastValue: {},
+        createdAt: now(),
+        updatedAt: now(),
+      };
+      d.trackers.unshift(record);
+      return record;
+    });
+  }
+
+  async updateTracker(
+    userId: string,
+    id: string,
+    patch: Partial<Pick<TrackerRecord, "label" | "conditions" | "enabled" | "lastCheckedAt" | "lastValue">>,
+  ) {
+    return this.mutate((d) => {
+      const t = d.trackers.find((x) => x.userId === userId && x.id === id);
+      if (!t) return null;
+      Object.assign(t, patch, { updatedAt: now() });
+      return t;
+    });
+  }
+
+  async deleteTracker(userId: string, id: string) {
+    await this.mutate((d) => {
+      d.trackers = d.trackers.filter((t) => !(t.userId === userId && t.id === id));
+      d.trackerEvents = d.trackerEvents.filter((e) => e.trackerId !== id);
+    });
+  }
+
+  async listEnabledTrackers(limit: number) {
+    return this.read((d) =>
+      d.trackers
+        .filter((t) => t.enabled)
+        .sort((a, b) => (a.lastCheckedAt ?? "").localeCompare(b.lastCheckedAt ?? ""))
+        .slice(0, limit),
+    );
+  }
+
+  async listTrackerEvents(userId: string, limit: number) {
+    return this.read((d) => d.trackerEvents.filter((e) => e.userId === userId).slice(0, limit));
+  }
+
+  async createTrackerEvent(input: Omit<TrackerEventRecord, "id" | "createdAt">) {
+    return this.mutate((d) => {
+      const record: TrackerEventRecord = { ...input, id: randomUUID(), createdAt: now() };
+      d.trackerEvents.unshift(record);
+      if (d.trackerEvents.length > 5000) d.trackerEvents.length = 5000;
+      return record;
+    });
+  }
+
+  async createPortfolioSnapshot(input: Omit<PortfolioSnapshotRecord, "id" | "createdAt">) {
+    return this.mutate((d) => {
+      const record: PortfolioSnapshotRecord = { ...input, id: randomUUID(), createdAt: now() };
+      d.portfolioSnapshots.unshift(record);
+      const mine = d.portfolioSnapshots.filter((s) => s.userId === input.userId);
+      if (mine.length > 2000) {
+        const keep = new Set(mine.slice(0, 2000).map((s) => s.id));
+        d.portfolioSnapshots = d.portfolioSnapshots.filter((s) => s.userId !== input.userId || keep.has(s.id));
+      }
+      return record;
+    });
+  }
+
+  async listPortfolioSnapshots(userId: string, sinceIso: string | null, limit: number) {
+    return this.read((d) =>
+      d.portfolioSnapshots
+        .filter((s) => s.userId === userId && (!sinceIso || s.createdAt >= sinceIso))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, limit),
+    );
+  }
+
+  async listWalletUserIds(limit: number) {
+    return this.read((d) => [...new Set(d.wallets.map((w) => w.userId))].slice(0, limit));
   }
 
   async listWallets(userId: string) {

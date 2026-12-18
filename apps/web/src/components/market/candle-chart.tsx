@@ -278,6 +278,7 @@ export function CandleChart({
   storageKey,
   tradeMarkers,
   intervalSeconds,
+  marketCapRatio,
 }: {
   candles: Candle[];
   timeframe: Timeframe;
@@ -290,6 +291,8 @@ export function CandleChart({
   tradeMarkers?: TradeMarkerInput[];
   /** Candle interval in seconds — used to bucket marker timestamps. */
   intervalSeconds?: number | null;
+  /** Market cap / price ratio for toggling between Price and MCap views. */
+  marketCapRatio?: number | null;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
@@ -306,6 +309,7 @@ export function CandleChart({
   const modeRef = useRef<"candles" | "line" | "area">("candles");
 
   const [mode, setMode] = useState<"candles" | "line" | "area">("candles");
+  const [scaleTarget, setScaleTarget] = useState<"price" | "mcap">("price");
   const [volumeVisible, setVolumeVisible] = useState(true);
   const [gridVisible, setGridVisible] = useState(true);
   const [logScale, setLogScale] = useState(false);
@@ -329,6 +333,7 @@ export function CandleChart({
   const dragCreateRef = useRef<{ start: ChartPoint; current: ChartPoint | null; moved: boolean; startClient: { x: number; y: number } } | null>(null);
   const markerMetaRef = useRef<Map<string, TradeMarkerInput>>(new Map());
   const fitSignatureRef = useRef<string | null>(null);
+  const priceFormatSigRef = useRef<number>(0);
   const suppressClickRef = useRef(0);
   const resolveClientPointRef = useRef<((clientX: number, clientY: number) => { point: ChartPoint; px: number; py: number } | null) | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
@@ -412,11 +417,13 @@ export function CandleChart({
       wickUpColor: UP,
       wickDownColor: DOWN,
       priceLineColor: "#3b82f6",
+      priceFormat: { type: "price", precision: 2, minMove: 0.01 },
     });
     const lineSeries = chart.addLineSeries({
       color: "#3b82f6",
       lineWidth: 2,
       priceLineColor: "#3b82f6",
+      priceFormat: { type: "price", precision: 2, minMove: 0.01 },
       visible: false,
     });
     const areaSeries = chart.addAreaSeries({
@@ -425,6 +432,7 @@ export function CandleChart({
       bottomColor: "rgba(59, 130, 246, 0.02)",
       lineWidth: 2,
       priceLineVisible: false,
+      priceFormat: { type: "price", precision: 2, minMove: 0.01 },
       visible: false,
     });
     const volumeSeries = chart.addHistogramSeries({
@@ -434,9 +442,6 @@ export function CandleChart({
       lastValueVisible: false,
     });
     chart.priceScale("volume").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
-    // Sub-panes for oscillator indicators — created once, series attach lazily.
-    chart.priceScale("rsi").applyOptions({ scaleMargins: { top: 0.78, bottom: 0.52 }, visible: false });
-    chart.priceScale("macd").applyOptions({ scaleMargins: { top: 0.5, bottom: 0.26 }, visible: false });
 
     chart.subscribeCrosshairMove((param) => {
       // Live preview for the pending anchor of multi-point drawing tools.
@@ -537,12 +542,25 @@ export function CandleChart({
     }
     // No gap-filling: intervals without trades render as honest whitespace,
     // never as fabricated flat candles.
-    const connected = deduped;
+    const scaleFactor =
+      scaleTarget === "mcap" && marketCapRatio != null && Number.isFinite(marketCapRatio) && marketCapRatio > 0
+        ? marketCapRatio
+        : 1;
+    const connected =
+      scaleFactor === 1
+        ? deduped
+        : deduped.map((c) => ({
+            ...c,
+            open: c.open * scaleFactor,
+            high: c.high * scaleFactor,
+            low: c.low * scaleFactor,
+            close: c.close * scaleFactor,
+          }));
     candlesRef.current = connected;
 
     // Fast path: only the final candle changed (live tick) — update in place
     // instead of rebuilding the whole series.
-    const signature = deduped.length > 0 ? `${deduped.length}:${deduped[deduped.length - 1].time}` : "empty";
+    const signature = connected.length > 0 ? `${connected.length}:${connected[connected.length - 1].time}:${scaleTarget}` : "empty";
     const prev = lastSignature.current;
     lastSignature.current = signature;
 
@@ -561,6 +579,26 @@ export function CandleChart({
       color: c.close >= c.open ? "rgba(65, 211, 154, 0.28)" : "rgba(255, 95, 115, 0.28)",
     });
 
+    // Match the price axis precision to the token's magnitude so sub-cent
+    // prices (e.g. 0.00001234) never collapse to 0.00 on the scale.
+    const closes = connected.map((c) => c.close).filter((v) => Number.isFinite(v) && v > 0);
+    const samplePrice = closes.length > 0 ? Math.min(...closes) : 0;
+    const precision =
+      samplePrice >= 100
+        ? 2
+        : samplePrice >= 1
+          ? 4
+          : samplePrice > 0
+            ? Math.min(10, Math.max(4, Math.ceil(-Math.log10(samplePrice)) + 3))
+            : 2;
+    const priceFormat = { type: "price" as const, precision, minMove: 10 ** -precision };
+    if (priceFormatSigRef.current !== precision) {
+      priceFormatSigRef.current = precision;
+      candleSeries.applyOptions({ priceFormat });
+      lineSeries.applyOptions({ priceFormat });
+      areaSeries.applyOptions({ priceFormat });
+    }
+
     // Current-price line tracks the last close (or live-ticked close).
     const lastClose = connected[connected.length - 1]?.close;
     if (lastClose != null && Number.isFinite(lastClose)) {
@@ -578,11 +616,12 @@ export function CandleChart({
       }
     }
 
-    if (prev && prev !== "empty" && signature !== "empty" && deduped.length >= Number(prev.split(":")[0])) {
-      const last = deduped[deduped.length - 1];
+    if (prev && prev !== "empty" && signature !== "empty" && connected.length >= Number(prev.split(":")[0])) {
+      const last = connected[connected.length - 1];
       const prevCount = Number(prev.split(":")[0]);
       const prevLastTime = Number(prev.split(":")[1]);
-      if (deduped.length === prevCount && last.time === prevLastTime) {
+      const prevTarget = prev.split(":")[2];
+      if (connected.length === prevCount && last.time === prevLastTime && prevTarget === scaleTarget) {
         // Same candle count and same last timestamp: incremental update only.
         candleSeries.update(toCandle(last));
         lineSeries.update(toLine(last));
@@ -601,12 +640,12 @@ export function CandleChart({
     // on every poll rescaled the price axis constantly — the "fragmented"
     // 1s-chart look — and fought the user's own zoom/pan.
     const firstTime = connected[0]?.time ?? 0;
-    const sig = `${timeframe}:${firstTime}`;
+    const sig = `${timeframe}:${firstTime}:${scaleTarget}`;
     if (connected.length > 0 && fitSignatureRef.current !== sig) {
       fitSignatureRef.current = sig;
       chartRef.current?.timeScale().fitContent();
     }
-  }, [candles, timeframe]);
+  }, [candles, timeframe, scaleTarget, marketCapRatio]);
 
   /* ---------------- indicators ---------------- */
 
@@ -669,7 +708,15 @@ export function CandleChart({
     // Show/hide sub-panes based on whether anything uses them.
     const panes = new Set([...wanted.values()].map((w) => w.pane));
     for (const id of ["rsi", "macd"] as const) {
-      chart.priceScale(id).applyOptions({ visible: panes.has(id) });
+      if (!panes.has(id)) continue;
+      try {
+        chart.priceScale(id).applyOptions({
+          scaleMargins: id === "rsi" ? { top: 0.78, bottom: 0.52 } : { top: 0.5, bottom: 0.26 },
+          visible: true,
+        });
+      } catch {
+        // Price scale is created lazily when its series is attached.
+      }
     }
   }, [candles, indicatorConfigs, timeframe]);
 
@@ -738,7 +785,13 @@ export function CandleChart({
     const chart = chartRef.current;
     if (!chart) return;
     for (const id of ["right", "volume", "rsi", "macd"] as const) {
-      chart.priceScale(id).applyOptions({ mode: logScale && id === "right" ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal });
+      try {
+        chart.priceScale(id).applyOptions({
+          mode: logScale && id === "right" ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+        });
+      } catch {
+        // Optional oscillator scales only exist once an indicator series is attached.
+      }
     }
   }, [logScale]);
 
@@ -1973,10 +2026,13 @@ export function CandleChart({
   return (
     <div
       ref={wrapperRef}
-      className={cn("panel flex overflow-hidden", fullscreen && "h-dvh rounded-none border-0 bg-bg")}
+      className={cn(
+        "flex overflow-hidden rounded-xl border border-white/[0.06] bg-[#0b0b11]",
+        fullscreen && "h-dvh rounded-none border-0 bg-bg",
+      )}
     >
       {/* Drawing toolbar */}
-      <div className="flex w-10 shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r border-line bg-surface py-1.5">
+      <div className="flex w-10 shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r border-white/[0.06] bg-[#0d0d14] py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {TOOL_GROUPS.map((group, gi) => (
           <div key={group.label} className="flex flex-col items-center gap-0.5">
             {gi > 0 ? <div className="my-1 h-px w-6 bg-line" /> : null}
@@ -2064,15 +2120,15 @@ export function CandleChart({
       </div>
 
       <div className="relative flex min-w-0 flex-1 flex-col">
-        <div className="flex flex-wrap items-center gap-1 border-b border-line px-2 py-1.5">
-          <div className="flex items-center gap-px overflow-x-auto" role="group" aria-label="Chart timeframe">
+        <div className="flex flex-wrap items-center gap-1 border-b border-white/[0.06] bg-[#0e0e16] px-2.5 py-1.5">
+          <div className="flex items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="group" aria-label="Chart timeframe">
             {TIMEFRAMES.map((item) => (
               <button
                 key={item.id}
                 onClick={() => onTimeframe(item.id)}
                 className={cn(
-                  "focus-ring h-7 shrink-0 rounded px-2.5 text-[12px] transition-colors",
-                  timeframe === item.id ? "bg-hover font-medium text-ink" : "text-ink-3 hover:text-ink-2",
+                  "focus-ring h-7 shrink-0 rounded-lg px-2 text-[11.5px] transition-colors",
+                  timeframe === item.id ? "bg-white/[0.09] font-medium text-ink" : "text-ink-3 hover:bg-white/[0.04] hover:text-ink-2",
                 )}
                 aria-pressed={timeframe === item.id}
               >
@@ -2080,26 +2136,50 @@ export function CandleChart({
               </button>
             ))}
           </div>
-          <div className="ml-2 flex items-center gap-px border-l border-line pl-2">
+          <div className="ml-1.5 flex items-center gap-0.5 border-l border-white/[0.06] pl-2">
             {(["candles", "line", "area"] as const).map((m) => (
               <button
                 key={m}
                 onClick={() => setMode(m)}
-                className={cn("focus-ring h-6 rounded px-2 text-[11px] capitalize", mode === m ? "bg-hover text-ink" : "text-ink-3 hover:text-ink-2")}
+                className={cn("focus-ring h-6 rounded-lg px-2 text-[11px] capitalize transition-colors", mode === m ? "bg-white/[0.09] text-ink" : "text-ink-3 hover:text-ink-2")}
                 aria-pressed={mode === m}
               >
                 {m}
               </button>
             ))}
           </div>
-          <div className="ml-2 flex items-center gap-px border-l border-line pl-2">
+          <div className="ml-1.5 flex items-center gap-0.5 border-l border-white/[0.06] pl-2">
             <button
               onClick={() => setIndicatorsOpen((v) => !v)}
-              className={cn("focus-ring h-6 rounded px-2 text-[11px]", indicatorsOpen || indicatorConfigs.some((c) => c.enabled) ? "bg-hover text-ink" : "text-ink-3 hover:text-ink-2")}
+              className={cn("focus-ring h-6 rounded-lg px-2 text-[11px] transition-colors", indicatorsOpen || indicatorConfigs.some((c) => c.enabled) ? "bg-white/[0.09] text-ink" : "text-ink-3 hover:text-ink-2")}
               aria-pressed={indicatorsOpen}
             >
               Indicators
             </button>
+            {marketCapRatio != null && marketCapRatio > 0 ? (
+              <div className="flex items-center rounded-lg bg-white/[0.04] p-0.5 text-[10.5px]">
+                <button
+                  type="button"
+                  onClick={() => setScaleTarget("price")}
+                  className={cn(
+                    "rounded-md px-1.5 py-0.5 transition-colors",
+                    scaleTarget === "price" ? "bg-white/[0.1] font-medium text-ink" : "text-ink-3 hover:text-ink-2",
+                  )}
+                >
+                  Price
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScaleTarget("mcap")}
+                  className={cn(
+                    "rounded-md px-1.5 py-0.5 transition-colors",
+                    scaleTarget === "mcap" ? "bg-white/[0.1] font-medium text-ink" : "text-ink-3 hover:text-ink-2",
+                  )}
+                >
+                  MCap
+                </button>
+              </div>
+            ) : null}
             {([
               { key: "volume" as const, label: "Vol", active: volumeVisible, toggle: () => setVolumeVisible((v) => !v) },
               { key: "grid" as const, label: "Grid", active: gridVisible, toggle: () => setGridVisible((v) => !v) },
@@ -2108,7 +2188,7 @@ export function CandleChart({
               <button
                 key={ctl.key}
                 onClick={ctl.toggle}
-                className={cn("focus-ring h-6 rounded px-1.5 text-[10px]", ctl.active ? "text-ink" : "text-ink-3/60 hover:text-ink-2")}
+                className={cn("focus-ring h-6 rounded-lg px-1.5 text-[10.5px] transition-colors", ctl.active ? "bg-white/[0.07] text-ink" : "text-ink-3/70 hover:text-ink-2")}
                 aria-pressed={ctl.active}
                 title={`${ctl.label} ${ctl.active ? "on" : "off"}`}
               >

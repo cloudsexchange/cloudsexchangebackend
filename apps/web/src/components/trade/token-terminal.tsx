@@ -325,13 +325,14 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
 
   if (detailQuery.isLoading) {
     return (
-      <div className="space-y-3">
-        <div className="h-16 animate-pulse rounded-lg border border-line bg-panel" />
-        <div className="grid gap-3 xl:grid-cols-[248px_minmax(0,1fr)_340px]">
-          <div className="hidden h-[460px] animate-pulse rounded-lg border border-line bg-panel xl:block" />
-          <div className="h-[460px] animate-pulse rounded-lg border border-line bg-panel" />
-          <div className="h-[460px] animate-pulse rounded-lg border border-line bg-panel" />
+      <div className="grid gap-2.5 lg:grid-cols-[285px_minmax(0,1fr)_305px] xl:grid-cols-[305px_minmax(0,1fr)_316px]">
+        <div className="hidden h-[calc(100dvh-108px)] animate-pulse rounded-xl border border-white/[0.06] bg-[#0e0e15] lg:block" />
+        <div className="space-y-2.5">
+          <div className="h-14 animate-pulse rounded-xl border border-white/[0.06] bg-[#0e0e15]" />
+          <div className="h-[440px] animate-pulse rounded-xl border border-white/[0.06] bg-[#0e0e15]" />
+          <div className="h-[240px] animate-pulse rounded-xl border border-white/[0.06] bg-[#0e0e15]" />
         </div>
+        <div className="h-[calc(100dvh-108px)] animate-pulse rounded-xl border border-white/[0.06] bg-[#0e0e15]" />
       </div>
     );
   }
@@ -347,8 +348,8 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
           {chainDef?.name ?? chain} · {shortAddress(address, 8, 8)}
         </p>
         <div className="mt-4 flex justify-center gap-2">
-          <Button variant="outline" onClick={() => void detailQuery.refetch()}>Retry</Button>
-          <Button asChild><Link href="/discover">Find another token</Link></Button>
+          <Button variant="outline" className="rounded-xl" onClick={() => void detailQuery.refetch()}>Retry</Button>
+          <Button asChild className="rounded-xl"><Link href="/discover">Find another token</Link></Button>
         </div>
       </div>
     );
@@ -361,128 +362,139 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
   const displayPrice = liveTick?.priceUsd ?? token.priceUsd;
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-3">
-        <Link href="/" className="inline-flex items-center gap-1 hover:text-ink-2"><ArrowLeft className="h-3 w-3" /> Pulse</Link>
-        <ChevronRight className="h-3 w-3" />
-        <Link href={`/discover?chain=${chain}`} className="hover:text-ink-2">{detail.chain.name}</Link>
-        <ChevronRight className="h-3 w-3" />
-        <span className="text-ink-2">{token.symbol}</span>
-        <span className="ml-auto flex items-center gap-1.5">
-          {detailQuery.isFetching ? <Loader2 className="h-3 w-3 animate-spin" /> : <span className="h-1.5 w-1.5 rounded-full bg-up" />}
-          Live · {new Date(detail.fetchedAt).toLocaleTimeString("en-US", { hour12: false })}
-          {latency && latency.samples > 0 && latency.p50Ms != null ? (
-            <span
-              className="num text-ink-3"
-              title={`Browser receipt latency over last ${latency.samples} trade frames — p50 ${Math.round(latency.p50Ms)}ms · p95 ${Math.round(latency.p95Ms ?? 0)}ms · p99 ${Math.round(latency.p99Ms ?? 0)}ms`}
-            >
-              · feed p50 {Math.round(latency.p50Ms)}ms
-            </span>
-          ) : null}
-        </span>
-      </div>
+    <div className="grid gap-2.5 lg:grid-cols-[285px_minmax(0,1fr)_305px] xl:grid-cols-[305px_minmax(0,1fr)_316px]">
+      {/* Column 1: Left Token Sidebar */}
+      <DiscoverRail chain={chain} address={address} />
 
-      <div className="panel flex flex-wrap items-start justify-between gap-3 px-3 py-3">
-        <div className="flex min-w-0 items-start gap-3">
-          <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} address={token.address} chain={chain} size={38} />
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="truncate text-[20px] font-semibold leading-tight">{token.name}</h1>
-              <span className="text-[13px] text-ink-3">{token.symbol}</span>
-              <Badge variant="outline" className="text-[10px] uppercase">{detail.chain.shortName}</Badge>
-              <Badge
-                variant="outline"
-                className={cn(
-                  "text-[10px]",
-                  detail.chain.status === "live" ? "border-up/35 text-up" : detail.chain.status === "limited" ? "border-warn/35 text-warn" : "text-ink-3",
-                )}
-              >
-                {detail.chain.status.replace("_", " ")}
-              </Badge>
+      {/* Column 2: Center Token Header + Main Chart + Tabbed Analytics */}
+      <div className="flex min-w-0 flex-col gap-2.5">
+        {/* Compact Horizontal Token Header */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-white/[0.06] bg-[#0e0e15] px-3 py-2">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} address={token.address} size={34} />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h1 className="truncate text-[15px] font-semibold leading-tight text-ink">{token.symbol}</h1>
+                <span className="truncate text-[12px] text-ink-3">{token.name}</span>
+                <span className="rounded-md border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 text-[9.5px] font-medium uppercase text-ink-2">
+                  {detail.chain.shortName}
+                </span>
+                <span
+                  className="inline-flex items-center gap-1 text-[10px] text-ink-3"
+                  title={
+                    latency && latency.samples > 0 && latency.p50Ms != null
+                      ? `Live · feed p50 ${Math.round(latency.p50Ms)}ms`
+                      : "Live market feed"
+                  }
+                >
+                  {detailQuery.isFetching ? (
+                    <Loader2 className="h-2.5 w-2.5 animate-spin text-brand-bright" />
+                  ) : (
+                    <span className="h-1.5 w-1.5 rounded-full bg-up" />
+                  )}
+                </span>
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-ink-3">
+                {primaryPool?.createdAt ? (
+                  <span className="num text-ink-3">{timeAgo(primaryPool.createdAt)}</span>
+                ) : null}
+                <button
+                  onClick={() => void copyContract()}
+                  className="num inline-flex items-center gap-1 rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[10px] text-ink-2 transition-colors hover:bg-white/[0.08]"
+                >
+                  {shortAddress(address, 5, 4)}
+                  {copied ? <Check className="h-2.5 w-2.5 text-up" /> : <Copy className="h-2.5 w-2.5" />}
+                </button>
+                {explorer ? (
+                  <a
+                    href={`${explorer.address}${address}`}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    className="inline-flex items-center gap-0.5 rounded-md p-0.5 text-ink-3 transition-colors hover:text-ink"
+                    title={explorer.name}
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                ) : null}
+                <button
+                  onClick={() => void share()}
+                  className="inline-flex items-center gap-0.5 rounded-md p-0.5 text-ink-3 transition-colors hover:text-ink"
+                  title="Copy link"
+                >
+                  <Share2 className="h-3 w-3" />
+                </button>
+              </div>
             </div>
-            <div className="mt-1 flex flex-wrap items-center gap-2">
-              <button onClick={() => void copyContract()} className="num inline-flex items-center gap-1 rounded border border-line px-1.5 py-0.5 text-[10px] text-ink-2 hover:border-line-strong">
-                {shortAddress(address, 6, 5)} {copied ? <Check className="h-3 w-3 text-up" /> : <Copy className="h-3 w-3" />}
-              </button>
-              {explorer ? (
-                <a href={`${explorer.address}${address}`} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-[10px] text-ink-3 hover:text-ink-2">
-                  {explorer.name} <ExternalLink className="h-3 w-3" />
-                </a>
-              ) : null}
-              <button onClick={() => void share()} className="inline-flex items-center gap-1 text-[10px] text-ink-3 hover:text-ink-2">
-                <Share2 className="h-3 w-3" /> Share
-              </button>
+          </div>
+
+          {/* Compact horizontal stat containers */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="px-2 py-1 text-right">
+              <div className="text-[10px] text-ink-3">Price</div>
+              <div className="num text-[15px] font-semibold leading-tight text-ink">
+                <Price value={displayPrice} />
+              </div>
             </div>
-          </div>
-        </div>
-
-        <div className="flex items-end gap-5">
-          <div>
-            <div className="text-[10px] uppercase tracking-wide text-ink-3">Market cap</div>
-            <div className="text-[22px] font-semibold leading-tight num">{compact(token.marketCapUsd ?? token.fdvUsd)}</div>
-            <div className="mt-0.5 text-[11px] text-ink-3"><Price value={displayPrice} /></div>
-          </div>
-          <div className="flex gap-3 pb-1 text-[11px]">
-            <div><div className="text-ink-3">5m</div><Change value={primaryPool?.change.m5} /></div>
-            <div><div className="text-ink-3">1h</div><Change value={primaryPool?.change.h1} /></div>
-            <div><div className="text-ink-3">24h</div><Change value={primaryPool?.change.h24} /></div>
-          </div>
-        </div>
-      </div>
-
-      <div className="grid gap-3 xl:grid-cols-[248px_minmax(0,1fr)_340px]">
-        <DiscoverRail chain={chain} address={address} />
-        <div className="min-w-0 space-y-3">
-          <CandleChart
-            candles={chartCandles}
-            timeframe={timeframe}
-            onTimeframe={setTimeframe}
-            loading={candlesQuery.isLoading}
-            error={candlesQuery.error ? errorMessage(candlesQuery.error) : null}
-            emptyReason={candlesQuery.data?.reason ?? null}
-            storageKey={`chart:${chain}:${address}`}
-            intervalSeconds={intervalSec}
-            tradeMarkers={trades
-              .filter((t) => t.priceUsd != null)
-              .map((t) => ({
-                time: Math.floor(new Date(t.timestamp).getTime() / 1000),
-                side: t.side,
-                volumeUsd: t.volumeUsd,
-                priceUsd: t.priceUsd,
-                txHash: t.txHash,
-                wallet: t.wallet,
-              }))}
-          />
-
-          <div className="panel grid grid-cols-2 divide-x divide-line border-b-0 sm:grid-cols-4 lg:grid-cols-8">
             {[
-              { label: "Market cap", value: compact(token.marketCapUsd) },
-              { label: "FDV", value: compact(token.fdvUsd) },
-              { label: "Liquidity", value: compact(token.liquidityUsd) },
+              { label: "Market cap", value: compact(token.marketCapUsd ?? token.fdvUsd) },
+              {
+                label: "24h change",
+                value: <Change value={primaryPool?.change.h24} digits={2} />,
+              },
               { label: "24h volume", value: compact(token.volume24hUsd) },
-              { label: "24h txns", value: primaryPool ? num(primaryPool.txns.h24.buys + primaryPool.txns.h24.sells) : "—" },
-              { label: "Buy ratio", value: buyRatio == null ? "—" : `${buyRatio}%` },
+              { label: "Liquidity", value: compact(token.liquidityUsd) },
               { label: "Holders", value: num(detail.security.holderCount) },
-              { label: "Total supply", value: token.totalSupply ?? "—" },
-              { label: "Age", value: primaryPool?.createdAt ? timeAgo(primaryPool.createdAt) : "—" },
-              { label: "DEX", value: primaryPool?.dex ?? "—" },
               {
                 label: "Risk",
-                value: detail.security.risk ? `${detail.security.risk.level} (${detail.security.risk.score})` : detail.security.available ? "Scored" : "—",
+                value: detail.security.risk
+                  ? `${detail.security.risk.score}/100`
+                  : detail.security.lpLockedBps != null
+                    ? `${(detail.security.lpLockedBps / 100).toFixed(0)}% LP`
+                    : "—",
               },
-              {
-                label: "LP locked",
-                value: detail.security.lpLockedBps == null ? "—" : `${(detail.security.lpLockedBps / 100).toFixed(0)}%`,
-              },
-            ].map((item) => (
-              <div key={item.label} className="px-3 py-2">
-                <div className="text-[10px] uppercase tracking-wide text-ink-3">{item.label}</div>
-                <div className="num mt-0.5 text-[13px] text-ink-2">{item.value}</div>
+            ].map((stat) => (
+              <div
+                key={stat.label}
+                className="rounded-lg border border-white/[0.06] bg-[#14141e] px-2.5 py-1"
+              >
+                <div className="text-[9.5px] leading-tight text-ink-3">{stat.label}</div>
+                <div className="num mt-0.5 text-[12px] font-semibold leading-tight text-ink">
+                  {stat.value}
+                </div>
               </div>
             ))}
           </div>
+        </div>
 
-          <div className="panel overflow-hidden">
+        {/* Main Chart */}
+        <CandleChart
+          candles={chartCandles}
+          timeframe={timeframe}
+          onTimeframe={setTimeframe}
+          loading={candlesQuery.isLoading}
+          error={candlesQuery.error ? errorMessage(candlesQuery.error) : null}
+          emptyReason={candlesQuery.data?.reason ?? null}
+          storageKey={`chart:${chain}:${address}`}
+          intervalSeconds={intervalSec}
+          marketCapRatio={
+            token.marketCapUsd != null && displayPrice != null && displayPrice > 0
+              ? token.marketCapUsd / displayPrice
+              : null
+          }
+          tradeMarkers={trades
+            .filter((t) => t.priceUsd != null)
+            .map((t) => ({
+              time: Math.floor(new Date(t.timestamp).getTime() / 1000),
+              side: t.side,
+              volumeUsd: t.volumeUsd,
+              priceUsd: t.priceUsd,
+              txHash: t.txHash,
+              wallet: t.wallet,
+            }))}
+        />
+
+        {/* Chart Lower Section: Compact Tabbed Market Information */}
+        <div className="overflow-hidden rounded-xl border border-white/[0.06] bg-[#0e0e15]">
             <Tabs defaultValue="trades">
               <div className="flex items-center justify-between border-b border-line px-2">
                 <TabsList className="h-9 overflow-x-auto bg-transparent p-0">
@@ -864,14 +876,13 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
           </div>
         </div>
 
-        <aside className="min-w-0 space-y-3">
+        {/* Column 3: Right Trading Panel + Token Info + Positions */}
+        <aside className="min-w-0 space-y-2.5 lg:sticky lg:top-[68px] lg:max-h-[calc(100dvh-108px)] lg:overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <TradePanel detail={detail} />
           <SecurityPanel security={detail.security} />
           <GmgnResearchPanel chain={chain} address={address} />
         </aside>
       </div>
-
-    </div>
   );
 }
 

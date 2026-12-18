@@ -15,7 +15,7 @@ let workerLocalStore: LocalStore | null = null;
  * Without Supabase, the shared local store is used so development remains
  * functional.
  */
-export async function getWorkerStore(): Promise<CloudStore> {
+export async function getServiceStore(): Promise<CloudStore> {
   if (isSupabaseConfigured()) {
     const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -29,6 +29,15 @@ export async function getWorkerStore(): Promise<CloudStore> {
   }
   if (!workerLocalStore) workerLocalStore = new LocalStore();
   return workerLocalStore;
+}
+
+/**
+ * Elevated store for the internal worker endpoint and server-only public
+ * slug lookups (public PNL cards). This key must never be referenced from a
+ * client module or exposed through NEXT_PUBLIC_*.
+ */
+export async function getWorkerStore(): Promise<CloudStore> {
+  return getServiceStore();
 }
 
 export function workerStoreMode(): "local" | "supabase" {

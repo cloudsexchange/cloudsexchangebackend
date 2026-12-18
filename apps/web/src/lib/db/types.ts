@@ -73,6 +73,15 @@ export interface BookmarkRecord {
   createdAt: string;
 }
 
+export interface WatchlistListRecord {
+  id: string;
+  userId: string;
+  name: string;
+  position: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface WatchRecord {
   id: string;
   userId: string;
@@ -83,6 +92,92 @@ export interface WatchRecord {
   note: string | null;
   /** Market price (USD) captured when the token was added; null if unknown. */
   addedPriceUsd: number | null;
+  /** Optional custom watchlist; null means the default list. */
+  listId?: string | null;
+  /** Ordering inside its watchlist (ascending). */
+  position?: number;
+  createdAt: string;
+}
+
+export type WatchAlertKind = "price_above" | "price_below" | "market_cap_above" | "volume_above";
+
+export interface WatchAlertRecord {
+  id: string;
+  userId: string;
+  watchId: string;
+  kind: WatchAlertKind;
+  threshold: number;
+  enabled: boolean;
+  lastTriggeredAt: string | null;
+  lastObservedValue: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WatchAlertEventRecord {
+  id: string;
+  alertId: string;
+  userId: string;
+  watchId: string;
+  kind: WatchAlertKind;
+  threshold: number;
+  observedValue: number;
+  message: string;
+  createdAt: string;
+}
+
+export interface PnlCardRecord {
+  id: string;
+  userId: string;
+  slug: string;
+  tokenChain: string;
+  tokenAddress: string;
+  tokenSymbol: string | null;
+  tokenName: string | null;
+  config: Record<string, unknown>;
+  snapshot: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TrackerEntityType = "wallet" | "token" | "trader";
+
+export interface TrackerRecord {
+  id: string;
+  userId: string;
+  entityType: TrackerEntityType;
+  chain: string;
+  address: string;
+  label: string | null;
+  conditions: Record<string, unknown>;
+  enabled: boolean;
+  lastCheckedAt: string | null;
+  lastValue: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TrackerEventRecord {
+  id: string;
+  trackerId: string;
+  userId: string;
+  entityType: TrackerEntityType;
+  chain: string;
+  address: string;
+  kind: string;
+  message: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface PortfolioSnapshotRecord {
+  id: string;
+  userId: string;
+  totalUsd: number | null;
+  realizedPnlUsd: number | null;
+  unrealizedPnlUsd: number | null;
+  pricedWallets: number;
+  positionCount: number;
   createdAt: string;
 }
 
@@ -326,6 +421,13 @@ export interface StoreShape {
   likes: LikeRecord[];
   bookmarks: BookmarkRecord[];
   watches: WatchRecord[];
+  watchlistLists: WatchlistListRecord[];
+  watchAlerts: WatchAlertRecord[];
+  watchAlertEvents: WatchAlertEventRecord[];
+  pnlCards: PnlCardRecord[];
+  trackers: TrackerRecord[];
+  trackerEvents: TrackerEventRecord[];
+  portfolioSnapshots: PortfolioSnapshotRecord[];
   wallets: WalletRecord[];
   orders: OrderRecord[];
   copyStrategies: CopyStrategyRecord[];
@@ -413,8 +515,42 @@ export interface CloudStore {
   listBookmarks(userId: string): Promise<string[]>;
 
   listWatches(userId: string): Promise<WatchRecord[]>;
+  getWatch(id: string): Promise<WatchRecord | null>;
   addWatch(input: Omit<WatchRecord, "id" | "createdAt">): Promise<WatchRecord>;
+  updateWatch(userId: string, id: string, patch: Partial<Pick<WatchRecord, "note" | "listId" | "position" | "symbol" | "name">>): Promise<WatchRecord | null>;
   removeWatch(userId: string, id: string): Promise<void>;
+  reorderWatches(userId: string, updates: { id: string; listId?: string | null; position: number }[]): Promise<void>;
+
+  listWatchlistLists(userId: string): Promise<WatchlistListRecord[]>;
+  createWatchlistList(input: { userId: string; name: string; position?: number }): Promise<WatchlistListRecord>;
+  updateWatchlistList(userId: string, id: string, patch: Partial<Pick<WatchlistListRecord, "name" | "position">>): Promise<WatchlistListRecord | null>;
+  deleteWatchlistList(userId: string, id: string): Promise<void>;
+
+  listWatchAlerts(userId: string): Promise<WatchAlertRecord[]>;
+  getWatchAlert(id: string): Promise<WatchAlertRecord | null>;
+  createWatchAlert(input: Omit<WatchAlertRecord, "id" | "createdAt" | "updatedAt" | "lastTriggeredAt" | "lastObservedValue">): Promise<WatchAlertRecord>;
+  updateWatchAlert(userId: string, id: string, patch: Partial<Pick<WatchAlertRecord, "threshold" | "enabled" | "lastTriggeredAt" | "lastObservedValue" | "kind">>): Promise<WatchAlertRecord | null>;
+  deleteWatchAlert(userId: string, id: string): Promise<void>;
+  listActiveWatchAlerts(limit: number): Promise<{ alert: WatchAlertRecord; watch: WatchRecord }[]>;
+  listWatchAlertEvents(userId: string, limit: number): Promise<WatchAlertEventRecord[]>;
+  createWatchAlertEvent(input: Omit<WatchAlertEventRecord, "id" | "createdAt">): Promise<WatchAlertEventRecord>;
+
+  listPnlCards(userId: string): Promise<PnlCardRecord[]>;
+  createPnlCard(input: Omit<PnlCardRecord, "id" | "createdAt" | "updatedAt">): Promise<PnlCardRecord>;
+  getPnlCardBySlug(slug: string): Promise<PnlCardRecord | null>;
+  deletePnlCard(userId: string, id: string): Promise<void>;
+
+  listTrackers(userId: string): Promise<TrackerRecord[]>;
+  createTracker(input: Omit<TrackerRecord, "id" | "createdAt" | "updatedAt" | "lastCheckedAt" | "lastValue">): Promise<TrackerRecord>;
+  updateTracker(userId: string, id: string, patch: Partial<Pick<TrackerRecord, "label" | "conditions" | "enabled" | "lastCheckedAt" | "lastValue">>): Promise<TrackerRecord | null>;
+  deleteTracker(userId: string, id: string): Promise<void>;
+  listEnabledTrackers(limit: number): Promise<TrackerRecord[]>;
+  listTrackerEvents(userId: string, limit: number): Promise<TrackerEventRecord[]>;
+  createTrackerEvent(input: Omit<TrackerEventRecord, "id" | "createdAt">): Promise<TrackerEventRecord>;
+
+  createPortfolioSnapshot(input: Omit<PortfolioSnapshotRecord, "id" | "createdAt">): Promise<PortfolioSnapshotRecord>;
+  listPortfolioSnapshots(userId: string, sinceIso: string | null, limit: number): Promise<PortfolioSnapshotRecord[]>;
+  listWalletUserIds(limit: number): Promise<string[]>;
 
   listWallets(userId: string): Promise<WalletRecord[]>;
   upsertWallet(input: Omit<WalletRecord, "id" | "createdAt">): Promise<WalletRecord>;

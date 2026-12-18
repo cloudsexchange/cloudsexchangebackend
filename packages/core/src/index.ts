@@ -1,6 +1,7 @@
 export * from "./chains";
 export * from "./units";
 export * from "./identity";
+export * from "./assets";
 export * from "./format";
 export * from "./risk";
 export * from "./orders";

@@ -9,6 +9,7 @@ import { CHAINS, getChain } from "@clouds/core";
 import type { CalloutView } from "@/lib/view-types";
 import { api, errorMessage } from "@/lib/client";
 import { useSession } from "@/components/session-provider";
+import { useWallet } from "@/components/wallet/wallet-provider";
 import { CalloutCard } from "@/components/social/callout-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -67,6 +68,7 @@ const emptyComposer: ComposerState = {
 
 export function SocialFeed() {
   const { user } = useSession();
+  const wallet = useWallet();
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
@@ -112,12 +114,41 @@ export function SocialFeed() {
 
   const submit = async () => {
     setSubmitError(null);
+    if (!user) {
+      setSubmitError("Sign in to publish a callout.");
+      return;
+    }
     if (composer.thesis.trim().length < 20) {
       setSubmitError("Thesis must be at least 20 characters.");
       return;
     }
+    const chainDef = getChain(composer.chain);
+    if (!chainDef || chainDef.family === "tron") {
+      setSubmitError("Callouts are currently supported on Solana and EVM chains.");
+      return;
+    }
+    const family = chainDef.family;
+    let walletAddress = family === "solana" ? wallet.wallet.solanaAddress : wallet.wallet.evmAddress;
+    if (!walletAddress) {
+      walletAddress = family === "solana" ? await wallet.connectSolana() : await wallet.connectEvm();
+    }
+    if (!walletAddress) {
+      setSubmitError(`Connect a ${family === "solana" ? "Solana" : "EVM"} wallet holding at least $5 of this token.`);
+      return;
+    }
     setSubmitting(true);
     try {
+      const tokenAddr = composer.tokenAddress.trim();
+      const signedMessage = [
+        "Clouds.exchange Callout Verification",
+        `User: ${user.id}`,
+        `Chain: ${composer.chain}`,
+        `Token: ${tokenAddr}`,
+        `Wallet: ${walletAddress}`,
+        `Timestamp: ${Date.now()}`,
+      ].join("\n");
+      const signature = await wallet.signMessage(family, signedMessage);
+
       const tags = composer.tags
         .split(",")
         .map((tag) => tag.trim().replace(/^#/, ""))
@@ -127,7 +158,7 @@ export function SocialFeed() {
         method: "POST",
         body: JSON.stringify({
           chain: composer.chain,
-          tokenAddress: composer.tokenAddress.trim(),
+          tokenAddress: tokenAddr,
           direction: composer.direction,
           entryPrice: composer.entryPrice || undefined,
           targetPrice: composer.targetPrice || undefined,
@@ -136,13 +167,17 @@ export function SocialFeed() {
           thesis: composer.thesis.trim(),
           tags: tags.length > 0 ? tags : undefined,
           txHash: composer.txHash.trim() || undefined,
+          walletAddress,
+          signature,
+          signedMessage,
           visibility: composer.visibility,
         }),
       });
-      toast.success("Callout published", { description: "Performance is tracked from the live pool price." });
+      toast.success("Verified callout published", { description: "Holding verified & performance tracked live." });
       setComposerOpen(false);
       setComposer(emptyComposer);
       queryClient.invalidateQueries({ queryKey: ["callouts"] });
+      queryClient.invalidateQueries({ queryKey: ["token-callouts"] });
       router.push(`/social/${result.callout.id}`);
     } catch (error) {
       setSubmitError(errorMessage(error));

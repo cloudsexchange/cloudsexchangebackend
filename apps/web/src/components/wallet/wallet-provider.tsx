@@ -390,8 +390,11 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
   // authenticated in Privy) to detect Privy users eligible for embedded
   // wallets. Privy cannot create embedded wallets for an unauthenticated user,
   // so `privyUser` must be non-null before any wallet creation is attempted.
+  // Embedded wallets are tied to the Privy identity, not the Clouds/Supabase
+  // account — do not gate them on `appUserId`, or returning Privy users
+  // without an active Clouds session would never see their wallet.
   const isPrivyUser = Boolean(privyUser);
-  const embeddedEligible = Boolean(appUserId) && isPrivyUser;
+  const embeddedEligible = isPrivyUser;
   const lastAppAuthMode = useRef<string | null>(null);
   useEffect(() => {
     if (!appSessionLoading) lastAppAuthMode.current = appUserAuthMode;
@@ -615,8 +618,8 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
   }, [appSessionLoading, embeddedEligible, privyReady, privyUser, walletsResolved, evmReady, solanaReady, linkedEvmAddress, linkedSolanaAddress, embeddedWallet?.evmAddress, embeddedWallet?.solanaAddress, activateEmbeddedWallet]);
 
   const connectEmbedded = useCallback(async () => {
-    if (!appUserId || !(isSupabaseUser || isPrivyUser)) {
-      toast.error("Sign in to Clouds first", { description: "Your embedded wallets are linked to your Clouds account." });
+    if (!isPrivyUser) {
+      toast.error("Sign in to Privy first", { description: "Embedded wallets require a Privy account — log in with Google, X, email, or a wallet to create one." });
       return null;
     }
     try {
@@ -640,7 +643,7 @@ export function PrivyWalletBridge({ children }: { children: React.ReactNode }) {
         });
         return null;
       }
-      embeddedSetupForUser.current = appUserId;
+      embeddedSetupForUser.current = appUserId ?? privyUser?.id ?? null;
       embeddedSetupInFlight.current = true;
       setEmbeddedConnecting(true);
       return await activateEmbeddedWallet();

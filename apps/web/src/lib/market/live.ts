@@ -2,6 +2,7 @@ import { CHAINS, shortAddress } from "@clouds/core";
 import { birdeyeConfigured, birdeyeTokenOverview, birdeyeTrending, connectBirdeyeWs, type BirdeyeWsEvent } from "@/lib/birdeye";
 import { startSolanaIndexer } from "@/lib/indexer/solana";
 import { startRemoteSolanaIndexer } from "@/lib/market/remote-solana";
+import { startPumpPortalFeed } from "@/lib/market/pumpportal";
 import { publishLiveEvents, startLiveBusConsumer } from "@/lib/market/live-bus";
 import { startEvmIndexer } from "@/lib/indexer/evm";
 import { tokenPrices } from "@/lib/market/prices";
@@ -197,6 +198,7 @@ const providers = new Map<string, ProviderStatus>([
   ["dexscreener", { name: "DexScreener", configured: true, status: "polling", lastEventAt: null }],
   ["geckoterminal", { name: "GeckoTerminal", configured: true, status: "polling", lastEventAt: null }],
   ["helius", { name: "Helius", configured: externalSolanaIndexer || Boolean(process.env.HELIUS_API_KEY), status: "off", lastEventAt: null }],
+  ["pumpportal", { name: "PumpPortal", configured: true, status: "off", lastEventAt: null }],
   ["alchemy", { name: "Alchemy", configured: Boolean(process.env.ALCHEMY_API_KEY), status: "off", lastEventAt: null }],
 ]);
 
@@ -1186,6 +1188,39 @@ export function ensureLiveFeed() {
       const prices: Record<string, { usd?: number | null }> = await tokenPrices([SOL]).catch(() => ({}));
       return prices[SOL]?.usd ?? null;
     });
+  }
+
+  // PumpPortal provides instant pump.fun real-time trades and new-mint
+  // discovery. It runs alongside Helius (primary real-time trade source for
+  // pump.fun; Helius is backup for non-pump.fun DEX swaps). GeckoTerminal and
+  // DexScreener remain for PFPs, backup prices, OHLCV, and non-Solana chains.
+  const pumpPortalApiKey = process.env.NEXT_PUBLIC_PUMPPORTAL_API_KEY ?? null;
+  let pumpPortalHandle: { stop: () => void } | null = null;
+  if (!externalSolanaIndexer) {
+    pumpPortalHandle = startPumpPortalFeed({
+      onTrade: (trade) => {
+        noteChainEvent();
+        recordLiveTrade(trade);
+      },
+      onDiscovery: (event) => {
+        recordLiveDiscovery({
+          chain: event.chain,
+          tokenAddress: event.tokenAddress,
+          poolAddress: event.poolAddress,
+          createdAt: event.at != null ? new Date(event.at).toISOString() : null,
+          source: `pumpportal:${event.type.toLowerCase()}`,
+        });
+        void enrichAndStore("solana", event.tokenAddress, "pumpportal");
+      },
+      onStatus: (status, detail) => {
+        if (status === "open") setProvider("pumpportal", "open", detail);
+        else if (status === "connecting") setProvider("pumpportal", "connecting", detail);
+        else if (status === "error") setProvider("pumpportal", "error", detail);
+        else if (status === "notice") setProvider("pumpportal", "polling", detail);
+        else setProvider("pumpportal", "off", detail ?? "disconnected");
+      },
+    }, pumpPortalApiKey);
+    setProvider("pumpportal", "connecting", "pump.fun real-time feed");
   }
 
   // Seed the EVM swap watch-set with pools we already know about, so

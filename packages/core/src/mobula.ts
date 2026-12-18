@@ -78,16 +78,23 @@ export function mobulaMetaKey(chain: string, address: string): string {
 export function mobulaDayKey(now = Date.now()): string {
   const d = new Date(now);
   const ymd = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}`;
-  return `clouds:mobula:day:${ymd}`;
+  // `v2`: the v1 counter was incremented per scheduler tick instead of per HTTP
+  // request, so it inflated to thousands and locked enrichment out for the rest
+  // of the day. The version bump retires those inflated counters.
+  return `clouds:mobula:day:v2:${ymd}`;
 }
 
 /**
- * ZSET score: priority dominates, then oldest-first within a priority.
+ * ZSET score: priority dominates, then newest-first within a priority.
+ *
+ * Newest-first matters because the daily credit budget is tiny next to the
+ * discovery rate: the launches a user can actually see must be enriched before
+ * yesterday's backlog, which would otherwise expire unprocessed anyway.
  * Safe for epoch-ms timestamps (~1.7e12) since doubles stay exact to 2^53.
  */
 export function mobulaScore(priority: number, enqueuedAt: number): number {
   const clampedPriority = Math.max(0, Math.min(9, Math.floor(priority)));
-  return clampedPriority * 1e15 + (1e15 - enqueuedAt);
+  return clampedPriority * 1e15 + enqueuedAt;
 }
 
 /** TTL for a completed-enrichment marker, by outcome. */

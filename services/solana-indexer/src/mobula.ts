@@ -176,7 +176,7 @@ export class MobulaWorker {
       `[mobula] worker started rps=${this.cfg.maxRps} dailyBudget=${this.cfg.maxDailyRequests} base=${this.cfg.baseUrl}`,
     );
     this.idleDelayMs = this.cfg.tickMs;
-    this.schedule(0);
+    void this.pruneBacklog().finally(() => this.schedule(0));
   }
 
   stop(): void {
@@ -262,11 +262,16 @@ export class MobulaWorker {
       this.stats.queueDepth = depth;
       this.lastDepth = depth;
       if (depth === 0) return;
-      if (!(await this.dailyBudgetOk())) return;
+      // Read-only budget gate. The counter is incremented only when a request is
+      // actually issued (see consumeBudget), so denied ticks cost one GET.
+      if ((await this.budgetRemaining()) <= 0) return;
 
       // Acquire the global slot BEFORE popping so a denied worker never holds a job.
       const granted = await this.acquireSlot();
       if (!granted) return; // another worker owns the slot this second
+      // Charge the credit before the request; a lost race for the last credit
+      // aborts without popping, so no job is dropped unprocessed.
+      if (!(await this.consumeBudget())) return;
 
       const popped = await this.redis.zpopmax<QueueEntry | string>(MOBULA_QUEUE_KEY, 1);
       const raw = Array.isArray(popped) ? popped[0] : popped;
@@ -320,13 +325,43 @@ export class MobulaWorker {
     return Number(arr[0]) === 1;
   }
 
-  private async dailyBudgetOk(): Promise<boolean> {
+  /**
+   * Credits left today, read-only. The v1 counter was incremented on every
+   * scheduler tick, so it exhausted the budget without issuing a single
+   * request; the versioned key plus request-time increments fix that.
+   */
+  private async budgetRemaining(): Promise<number> {
+    if (!this.redis) return 0;
+    const used = Number((await this.redis.get(mobulaDayKey())) ?? 0);
+    return this.cfg.maxDailyRequests - (Number.isFinite(used) ? used : 0);
+  }
+
+  /** Charge one credit. Called immediately before an HTTP request. */
+  private async consumeBudget(): Promise<boolean> {
     if (!this.redis) return false;
     const key = mobulaDayKey();
     const count = await this.redis.incr(key);
     if (count === 1) await this.redis.expire(key, 2 * 24 * 3600);
     this.stats.dailyRequests = count;
     return count <= this.cfg.maxDailyRequests;
+  }
+
+  /**
+   * Drop a backlog that predates the current scoring scheme. Members queued
+   * under the old oldest-first score sort above every fresh job, so leaving
+   * them would spend the whole daily budget on launches nobody can see. They
+   * are also past `jobMaxAgeMs`, so nothing of value is lost.
+   */
+  private async pruneBacklog(): Promise<void> {
+    if (!this.redis) return;
+    try {
+      const depth = await this.redis.zcard(MOBULA_QUEUE_KEY);
+      if (depth <= MAX_QUEUE_DEPTH) return;
+      await this.redis.del(MOBULA_QUEUE_KEY);
+      console.log(`[mobula] cleared ${depth} stale queued jobs (cap ${MAX_QUEUE_DEPTH})`);
+    } catch (error) {
+      this.stats.lastError = error instanceof Error ? error.message.slice(0, 160) : "prune failed";
+    }
   }
 
   /** Move retry jobs whose notBefore has passed back to the main queue. */

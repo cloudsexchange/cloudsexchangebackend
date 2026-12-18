@@ -33,10 +33,10 @@ describe("mobulaScore", () => {
     expect(high).toBeGreaterThan(low);
   });
 
-  it("orders older jobs ahead within the same priority", () => {
+  it("orders newer jobs ahead within the same priority", () => {
     const older = mobulaScore(3, 1_000);
     const newer = mobulaScore(3, 2_000);
-    expect(older).toBeGreaterThan(newer);
+    expect(newer).toBeGreaterThan(older);
   });
 
   it("clamps priority into a safe range", () => {

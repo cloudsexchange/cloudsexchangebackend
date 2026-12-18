@@ -11,10 +11,11 @@ import {
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 // Vercel kills functions at the plan maxDuration; without this the SSE stream
-// dies early and clients only see bursts around reconnects. 60s is the Hobby
-// ceiling and valid on every plan — EventSource auto-reconnects and the route
-// resends a full snapshot on each (re)connect.
-export const maxDuration = 60;
+// dies early and clients only see bursts around reconnects. vercel.json pins
+// this route to 300s on Pro; the in-code value is the fallback ceiling —
+// EventSource auto-reconnects and the route resends a full snapshot on each
+// (re)connect either way.
+export const maxDuration = 300;
 
 /**
  * Server-Sent Events stream of normalized market events.

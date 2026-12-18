@@ -3,5 +3,10 @@
   "framework": "nextjs",
   "installCommand": "npm install",
   "buildCommand": "npm run build",
-  "outputDirectory": "apps/web/.next"
+  "outputDirectory": "apps/web/.next",
+  "regions": ["iad1"],
+  "functions": {
+    "apps/web/src/app/api/v1/market/live/stream/route.ts": { "maxDuration": 300 },
+    "apps/web/src/app/api/v1/internal/worker/run/route.ts": { "maxDuration": 60 }
+  }
 }

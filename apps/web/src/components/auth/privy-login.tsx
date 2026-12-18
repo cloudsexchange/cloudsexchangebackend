@@ -60,16 +60,33 @@ export function PrivyLoginButtons({
     // Wait for Privy to report an authenticated session, then fetch the
     // identity token on demand and exchange it for a Clouds session.
     // Guard on `authenticated` so we don't call getIdentityToken() before
-    // Privy has minted a token (that caused 429s on Privy's /users/me).
+    // Privy has minted a token.
+    // Call getIdentityToken() ONCE per effect run — retrying it rapidly
+    // hits Privy's /users/me endpoint and triggers 429 rate limiting.
+    // retryExchange lets the user manually re-trigger after waiting.
     if (!ready || !authenticated || appLoading || appUser || exchanged.current) return;
     exchanged.current = true;
     setExchangeBusy(true);
     void (async () => {
+      let identityToken: string | null;
+      try {
+        identityToken = await getIdentityToken();
+      } catch (error) {
+        exchanged.current = false;
+        setExchangeBusy(false);
+        setError(errorMessage(error));
+        return;
+      }
+      if (!identityToken) {
+        exchanged.current = false;
+        setExchangeBusy(false);
+        setError("Privy did not return an identity token.");
+        return;
+      }
+
       let lastError: unknown = null;
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          const identityToken = await getIdentityToken();
-          if (!identityToken) throw new Error("Privy did not return an identity token.");
           const result = await api<{ user: unknown; needsProfileSetup?: boolean }>(
             "/api/v1/auth/privy",
             { method: "POST", body: JSON.stringify({ accessToken: identityToken }) },
@@ -91,6 +108,7 @@ export function PrivyLoginButtons({
         }
       }
       exchanged.current = false;
+      setExchangeBusy(false);
       setError(errorMessage(lastError));
     })();
   }, [ready, authenticated, retryExchange, appLoading, appUser, refresh, router, next, onComplete]);

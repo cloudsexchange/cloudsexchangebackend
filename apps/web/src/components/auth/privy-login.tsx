@@ -41,6 +41,7 @@ export function PrivyLoginButtons({
   const { identityToken } = useIdentityToken();
   const [socialBusy, setSocialBusy] = useState<LoginMethod | null>(null);
   const [exchangeBusy, setExchangeBusy] = useState(false);
+  const [retryExchange, setRetryExchange] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [otpStep, setOtpStep] = useState<OtpStep>("main");
   const [otpBusy, setOtpBusy] = useState(false);
@@ -95,7 +96,7 @@ export function PrivyLoginButtons({
         setExchangeBusy(false);
       }
     })();
-  }, [ready, authenticated, identityToken, appLoading, appUser, refresh, router, next, onComplete]);
+  }, [ready, authenticated, identityToken, retryExchange, appLoading, appUser, refresh, router, next, onComplete]);
 
   // Reset exchange flag when Privy session is no longer authenticated so the
   // user can retry after a cancelled or failed login attempt.
@@ -147,6 +148,7 @@ export function PrivyLoginButtons({
             // login() — the SDK throws "user is already logged in."
             if (authenticated) {
               setOtpBusy(false);
+              setRetryExchange((r) => r + 1);
               return;
             }
             setOtpBusy(true);
@@ -228,6 +230,7 @@ export function PrivyLoginButtons({
               // login() — the SDK throws "user is already logged in."
               if (authenticated) {
                 setOtpBusy(false);
+                setRetryExchange((r) => r + 1);
                 return;
               }
               setOtpBusy(true);
@@ -261,6 +264,7 @@ export function PrivyLoginButtons({
                 // login() — the SDK throws "user is already logged in."
                 if (authenticated) {
                   setOtpBusy(false);
+                  setRetryExchange((r) => r + 1);
                   return;
                 }
                 setOtpBusy(true);
@@ -300,11 +304,11 @@ export function PrivyLoginButtons({
                 return;
               }
               // If Privy already has an authenticated session, don't call
-              // login() — the SDK throws "user is already logged in. Use a
-              // link helper instead." Let the token-exchange effect handle
-              // the session exchange once identityToken is available.
+              // login() — the SDK throws "user is already logged in."
+              // Trigger a re-exchange of the identity token instead.
               if (authenticated) {
                 setSocialBusy(null);
+                setRetryExchange((r) => r + 1);
                 return;
               }
               setError(null);

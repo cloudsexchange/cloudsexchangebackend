@@ -35,7 +35,9 @@ export function TokenAvatar({
   }, [candidates]);
 
   const current = candidates[attempt] ?? null;
-  const initials = (symbol ?? "?").slice(0, 3).toUpperCase();
+  // Single-letter monogram fallback — three-letter clusters read as noise at
+  // table sizes and collide with ticker text.
+  const initial = (symbol ?? "?").trim().charAt(0).toUpperCase() || "?";
 
   return (
     <span
@@ -58,7 +60,7 @@ export function TokenAvatar({
           onError={() => setAttempt((index) => index + 1)}
         />
       ) : (
-        <span className="select-none">{initials}</span>
+        <span className="select-none">{initial}</span>
       )}
       {chain ? (
         <span className="absolute -bottom-px -right-px h-2 w-2 rounded-full border border-bg bg-brand" />

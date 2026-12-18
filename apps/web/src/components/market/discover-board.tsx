@@ -1,9 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import {
-  Crosshair,
   Droplets,
   Flame,
   Layers,
@@ -25,9 +23,6 @@ interface TabDef {
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   hint: string;
-  /** Navigating tabs leave the board; disabled tabs explain why they can't. */
-  href?: string;
-  disabled?: boolean;
 }
 
 const TABS: TabDef[] = [
@@ -39,7 +34,6 @@ const TABS: TabDef[] = [
   { id: "new-tokens", label: "New Tokens", icon: Rocket, hint: "Latest token launches" },
   { id: "trenches-feed", label: "Trenches", icon: Flame, hint: "Fresh launch stream" },
   { id: "all", label: "All Tokens", icon: Zap, hint: "Every tracked token" },
-  { id: "top", label: "Trackers", icon: Crosshair, hint: "Smart-money wallets and their recent buys", href: "/smart-money" },
 ];
 
 const LIVE_VIEWS = new Set<DiscoverTab>(["trending", "callouts", "new-pairs", "new-pools", "new-tokens", "all"]);
@@ -50,7 +44,6 @@ const LIVE_VIEWS = new Set<DiscoverTab>(["trending", "callouts", "new-pairs", "n
  * through localStorage-backed hooks so they stay in sync across tabs.
  */
 export function DiscoverBoard() {
-  const router = useRouter();
   const [tab, setTab] = useState<DiscoverTab>("top");
 
   return (
@@ -58,28 +51,19 @@ export function DiscoverBoard() {
       <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Discovery categories">
         {TABS.map((item) => {
           const Icon = item.icon;
-          const active = !item.href && !item.disabled && tab === item.id;
+          const active = tab === item.id;
           return (
             <button
-              key={`${item.id}:${item.label}`}
+              key={item.id}
               role="tab"
               aria-selected={active}
-              aria-disabled={item.disabled || undefined}
               title={item.hint}
-              onClick={() => {
-                if (item.disabled) return;
-                if (item.href) {
-                  router.push(item.href);
-                  return;
-                }
-                setTab(item.id);
-              }}
+              onClick={() => setTab(item.id)}
               className={cn(
                 "focus-ring inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-[12px] transition-colors",
                 active
                   ? "bg-hover font-medium text-ink"
                   : "text-ink-2 hover:bg-hover/60 hover:text-ink",
-                item.disabled && "cursor-not-allowed opacity-40 hover:bg-transparent hover:text-ink-2",
               )}
             >
               <Icon className="h-3.5 w-3.5" />

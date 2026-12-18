@@ -7,8 +7,8 @@ import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Activity,
-  ArrowLeftRight,
   Bell,
+  Check,
   ChevronDown,
   Coins,
   Compass,
@@ -66,6 +66,13 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 const NAV = [
   {
@@ -151,9 +158,9 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
   const [bridgeOpen, setBridgeOpen] = useState(false);
   const [bridgeTab, setBridgeTab] = useState<"convert" | "deposit" | "buy">("deposit");
   const [depositChain, setDepositChain] = useState("solana");
-  const [depositFromChain, setDepositFromChain] = useState("solana");
   const [depositAsset, setDepositAsset] = useState("SOL");
   const [depositQr, setDepositQr] = useState<string | null>(null);
+  const [depositCopied, setDepositCopied] = useState(false);
   const [activeChain, setActiveChain] = useState("solana");
   const [navCollapsed, setNavCollapsed] = useState(false);
   const [walletMenuOpen, setWalletMenuOpen] = useState(false);
@@ -935,40 +942,32 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
 
             {bridgeTab === "deposit" ? <>
               <div className="space-y-4 px-4 py-4">
-                {/* Deposit from */}
-                <div className="rounded-lg border border-line bg-surface p-3">
-                  <div className="mb-2 text-[10px] font-medium uppercase tracking-wide text-ink-3">Deposit from</div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="space-y-1 text-[11px] text-ink-2">Network
-                      <select value={depositFromChain} onChange={(event) => setDepositFromChain(event.target.value)} className="h-9 w-full rounded-md border border-line bg-panel px-2.5 text-[12px] font-medium text-ink">
-                        {WALLET_CHAINS.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-                      </select>
-                    </label>
-                    <label className="space-y-1 text-[11px] text-ink-2">Token
-                      <select value={depositAsset} onChange={(event) => setDepositAsset(event.target.value)} className="h-9 w-full rounded-md border border-line bg-panel px-2.5 text-[12px] font-medium text-ink">
-                        {depositAssets.map((asset) => <option key={asset} value={asset}>{asset}</option>)}
-                      </select>
-                    </label>
-                  </div>
-                </div>
-
-                {/* Receive on */}
-                <div className="rounded-lg border border-line bg-surface p-3">
-                  <div className="mb-2 flex items-center justify-between">
-                    <span className="text-[10px] font-medium uppercase tracking-wide text-ink-3">Receive on</span>
-                    <span className="flex items-center gap-1 text-[10px] text-ink-3">
-                      <ArrowLeftRight className="h-3 w-3" /> same network required
-                    </span>
-                  </div>
-                  <label className="block space-y-1 text-[11px] text-ink-2">Network
-                    <select value={depositChain} onChange={(event) => {
-                      const next = event.target.value;
+                {/* Asset + network pickers — one receiving address per chain
+                    family, so the flow stays asset → network → address. */}
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1 text-[11px] text-ink-2">Asset
+                    <Select value={depositAsset} onValueChange={setDepositAsset}>
+                      <SelectTrigger className="h-9 w-full text-[12px] font-medium" aria-label="Deposit asset">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {depositAssets.map((asset) => <SelectItem key={asset} value={asset}>{asset}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </label>
+                  <label className="space-y-1 text-[11px] text-ink-2">Network
+                    <Select value={depositChain} onValueChange={(next) => {
                       const nextDefinition = getChain(next);
                       setDepositChain(next);
                       setDepositAsset(nextDefinition?.family === "solana" ? "SOL" : nextDefinition?.native.symbol ?? "");
-                    }} className="h-9 w-full rounded-md border border-line bg-panel px-2.5 text-[12px] font-medium text-ink">
-                      {receiveChains.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-                    </select>
+                    }}>
+                      <SelectTrigger className="h-9 w-full text-[12px] font-medium" aria-label="Deposit network">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {receiveChains.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
                   </label>
                 </div>
 
@@ -978,28 +977,30 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
                   </div>
                   <div className="mt-3 rounded-lg border border-line bg-panel px-3 py-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10px] uppercase tracking-wide text-ink-3">{depositChainDefinition.name} receiving address</span>
+                      <span className="text-[10px] uppercase tracking-wide text-ink-3">{depositAsset || depositChainDefinition.native.symbol} · {depositChainDefinition.name} address</span>
                       <span className={cn("flex items-center gap-1 text-[10px]", depositStatus === "confirmed" ? "text-up" : depositStatus === "detected" ? "text-warn" : "text-ink-3")}><span className={cn("h-1.5 w-1.5 rounded-full", depositStatus === "idle" ? "animate-pulse bg-up" : depositStatus === "detected" ? "animate-pulse bg-warn" : "bg-up")} /> {depositStatus === "confirmed" ? "Deposit confirmed" : depositStatus === "detected" ? "Deposit detected — confirming" : "Monitoring"}</span>
                     </div>
                     <div className="mt-1 break-all font-mono text-[11px] leading-relaxed text-ink">{depositAddress}</div>
                   </div>
-                  <div className="mt-3 grid grid-cols-2 gap-2 text-[10px]">
-                    <div className="rounded-md border border-line bg-panel px-2.5 py-2"><div className="text-ink-3">Asset</div><div className="mt-0.5 font-medium text-ink">{depositAsset || depositChainDefinition.native.symbol}</div></div>
-                    <div className="rounded-md border border-line bg-panel px-2.5 py-2"><div className="text-ink-3">Network</div><div className="mt-0.5 font-medium text-ink">{depositChainDefinition.name}</div></div>
-                  </div>
-                  <p className="mt-3 text-[10px] leading-relaxed text-ink-3">Send {depositAsset || depositChainDefinition.native.symbol} on {depositChainDefinition.name} to this address. Deposits are detected automatically once the transaction confirms — your balance updates within seconds.</p>
-                  <div className="mt-2 text-[10px] leading-relaxed text-warn">Only send assets on {depositChainDefinition.name}. Unsupported deposits may be lost.</div>
+                  <div className="mt-2 text-[10px] leading-relaxed text-warn">Only send {depositAsset || depositChainDefinition.native.symbol} on {depositChainDefinition.name}. Unsupported deposits may be lost.</div>
                 </div> : <div className="rounded-lg border border-line bg-surface p-4 text-center">
                   <p className="text-[12px] text-ink-2">{wallet.connecting === "embedded" ? "Creating your embedded wallets…" : "Your embedded wallet is not ready yet."}</p>
                   <Button size="sm" className="mt-2" onClick={() => void connectBuiltInWallet()} disabled={wallet.connecting !== null}>{wallet.connecting === "embedded" ? "Preparing…" : "Retry setup"}</Button>
                 </div>}
-                <p className="text-[10px] text-ink-3">{depositChainDefinition.family === "solana" ? "SOL and supported SPL tokens can be deposited directly to this Solana address." : `${depositChainDefinition.name} native coins and supported tokens use the same EVM address.`}</p>
               </div>
               <div className="border-t border-line p-4">
                 <Button className="h-9 w-full rounded-full bg-brand text-[12px] font-semibold text-white hover:bg-brand-bright" disabled={!depositAddress} onClick={() => {
                   if (!depositAddress) return;
-                  void navigator.clipboard.writeText(depositAddress).then(() => toast.success("Deposit address copied")).catch(() => toast.error("Could not copy the address."));
-                }}><Copy className="mr-1.5 h-3.5 w-3.5" />Copy address</Button>
+                  void navigator.clipboard.writeText(depositAddress)
+                    .then(() => {
+                      setDepositCopied(true);
+                      window.setTimeout(() => setDepositCopied(false), 1_600);
+                    })
+                    .catch(() => toast.error("Could not copy the address."));
+                }}>
+                  {depositCopied ? <Check className="mr-1.5 h-3.5 w-3.5" /> : <Copy className="mr-1.5 h-3.5 w-3.5" />}
+                  {depositCopied ? "Copied" : "Copy address"}
+                </Button>
               </div>
             </> : bridgeTab === "convert" ? <div className="space-y-3 px-4 py-8 text-center">
               <p className="text-[13px] font-medium">Convert assets</p>

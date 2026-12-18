@@ -250,25 +250,7 @@ export function DiscoverSearch() {
             </div>
           ) : null}
         </div>
-      ) : (
-        <div className="flex flex-wrap items-center gap-2 px-3 py-3">
-          <p className="mr-1 text-[11px] text-ink-3">Jump to a live view</p>
-          {[
-            { href: "/trenches", label: "Trenches", hint: "Live new-token stream" },
-            { href: "/new-pairs", label: "New pairs", hint: "Fresh pool creations" },
-            { href: "/trending", label: "Trending", hint: "Rising momentum" },
-          ].map((view) => (
-            <button
-              key={view.href}
-              onClick={() => router.push(view.href)}
-              className="focus-ring group inline-flex h-8 items-center gap-2 rounded-md border border-line bg-elevated px-3 text-[12px] text-ink-2 transition-colors hover:border-ink-3 hover:text-ink"
-            >
-              {view.label}
-              <span className="text-[10px] text-ink-3 group-hover:text-ink-2">{view.hint}</span>
-            </button>
-          ))}
-        </div>
-      )}
+      ) : null}
     </div>
   );
 }

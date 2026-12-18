@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Radio, Zap } from "lucide-react";
@@ -90,7 +90,7 @@ function trendDirection(points: number[] | undefined): boolean | null {
   return points[points.length - 1] >= points[0];
 }
 
-function TokenRow({ token, index, now, interval, sparkline }: { token: LiveToken; index: number; now: number; interval: DiscoveryInterval; sparkline: number[] }) {
+function TokenRowInner({ token, index, now, interval, sparkline }: { token: LiveToken; index: number; now: number; interval: DiscoveryInterval; sparkline: number[] }) {
   const chain = getChain(token.chain);
   const { symbol, name } = tokenLabel(token);
   const isNew = now > 0 && token.discoveredAt != null && now - new Date(token.discoveredAt).getTime() < 20_000;
@@ -145,6 +145,29 @@ function TokenRow({ token, index, now, interval, sparkline }: { token: LiveToken
     </tr>
   );
 }
+
+/**
+ * Rows rerender on every 1s clock tick and every SSE batch. Skip the render
+ * when nothing visible changed: the token object is referentially stable
+ * unless the feed updated it, and the age label only needs a repaint when
+ * its displayed bucket ("42s" → "43s", "5m" → "6m") actually changes.
+ */
+const TokenRow = memo(TokenRowInner, (prev, next) => {
+  if (
+    prev.token !== next.token ||
+    prev.index !== next.index ||
+    prev.interval !== next.interval ||
+    prev.sparkline !== next.sparkline
+  ) {
+    return false;
+  }
+  const prevIso = prev.token.discoveredAt || prev.token.createdAt;
+  const nextIso = next.token.discoveredAt || next.token.createdAt;
+  if (age(prevIso, prev.now) !== age(nextIso, next.now)) return false;
+  const prevNew = prev.now > 0 && prev.token.discoveredAt != null && prev.now - new Date(prev.token.discoveredAt).getTime() < 20_000;
+  const nextNew = next.now > 0 && next.token.discoveredAt != null && next.now - new Date(next.token.discoveredAt).getTime() < 20_000;
+  return prevNew === nextNew;
+});
 
 function LiveTable({ tokens, loading, now, interval }: { tokens: LiveToken[]; loading?: boolean; now: number; interval: DiscoveryInterval }) {
   const [sortKey, setSortKey] = useState<SortKey>("newest");

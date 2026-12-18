@@ -1209,18 +1209,19 @@ export function CandleChart({
         }
       }
 
-      // Anchor handles for multi-point drawings.
-      if (p2x != null && p2y != null && (d.tool === "trend" || d.tool === "ray" || d.tool === "xline" || d.tool === "channel" || d.tool === "rect" || d.tool === "circle" || d.tool === "fib" || d.tool === "fibext" || d.tool === "measure" || d.tool === "long" || d.tool === "short")) {
+      // Anchor handles appear only on the selected drawing — permanent dots
+      // on every object read as clutter and hide which drawing is active.
+      if (isSelected && p2x != null && p2y != null && (d.tool === "trend" || d.tool === "ray" || d.tool === "xline" || d.tool === "channel" || d.tool === "rect" || d.tool === "circle" || d.tool === "fib" || d.tool === "fibext" || d.tool === "measure" || d.tool === "long" || d.tool === "short")) {
         ctx.fillStyle = ACCENT;
-        ctx.beginPath(); ctx.arc(p1x, p1y, 3, 0, Math.PI * 2); ctx.fill();
-        ctx.beginPath(); ctx.arc(p2x, p2y, 3, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(p1x, p1y, 4, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(p2x, p2y, 4, 0, Math.PI * 2); ctx.fill();
         if (d.tool === "channel" && p3x != null && p3y != null) {
-          ctx.beginPath(); ctx.arc(p3x, p3y, 3, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(p3x, p3y, 4, 0, Math.PI * 2); ctx.fill();
         }
       }
-      if (d.tool === "hline" || d.tool === "vline" || d.tool === "text") {
+      if (isSelected && (d.tool === "hline" || d.tool === "vline" || d.tool === "text")) {
         ctx.fillStyle = ACCENT;
-        ctx.beginPath(); ctx.arc(p1x, p1y, 3, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(p1x, p1y, 4, 0, Math.PI * 2); ctx.fill();
       }
 
       ctx.restore();

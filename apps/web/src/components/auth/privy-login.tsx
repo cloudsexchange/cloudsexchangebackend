@@ -3,29 +3,33 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { usePrivy } from "@privy-io/react-auth";
-import { Chrome, Loader2, Twitter, Wallet } from "lucide-react";
+import {
+  Chrome,
+  Mail,
+  Loader2,
+  Twitter,
+  Wallet,
+  Apple,
+  ChevronLeft,
+} from "lucide-react";
 import { api, errorMessage } from "@/lib/client";
 import { useSession } from "@/components/session-provider";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 
-type LoginMethod = "google" | "twitter" | "wallet" | "email";
+type LoginMethod = "google" | "twitter" | "apple" | "email" | "wallet";
 
 const METHODS: { id: LoginMethod; label: string; icon: React.ReactNode }[] = [
-  { id: "google", label: "Google", icon: <Chrome className="h-4 w-4" /> },
-  { id: "twitter", label: "X", icon: <Twitter className="h-4 w-4" /> },
-  { id: "email", label: "Email", icon: <Chrome className="h-4 w-4" /> },
-  { id: "wallet", label: "Wallet", icon: <Wallet className="h-4 w-4" /> },
+  { id: "google", label: "Continue with Google", icon: <Chrome className="h-4 w-4" /> },
+  { id: "twitter", label: "Continue with X", icon: <Twitter className="h-4 w-4" /> },
+  { id: "apple", label: "Continue with Apple", icon: <Apple className="h-4 w-4" /> },
+  { id: "email", label: "Continue with Email", icon: <Mail className="h-4 w-4" /> },
+  { id: "wallet", label: "Connect Wallet", icon: <Wallet className="h-4 w-4" /> },
 ];
 
-/**
- * Privy-powered sign-in (Google, X, email magic link, external wallets).
- * The Privy access token is exchanged for a Clouds session at
- * /api/v1/auth/privy, which verifies it against Privy's JWKS and maps the
- * DID to a deterministic profile.
- *
- * New accounts get `needsProfileSetup: true` — the user is redirected to
- * /setup-profile to choose a mandatory username before trading.
- */
+type OtpStep = "email" | "code";
+
 export function PrivyLoginButtons({
   next,
   onComplete,
@@ -36,16 +40,26 @@ export function PrivyLoginButtons({
   const router = useRouter();
   const { refresh, user: appUser, loading: appLoading } = useSession();
   const { ready, authenticated, login, getAccessToken } = usePrivy();
-  const [busy, setBusy] = useState<LoginMethod | "exchange" | null>(null);
+  const [socialBusy, setSocialBusy] = useState<LoginMethod | null>(null);
+  const [exchangeBusy, setExchangeBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [otpStep, setOtpStep] = useState<OtpStep>("email");
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [resendSeconds, setResendSeconds] = useState(0);
   const exchanged = useRef(false);
+
+  const clearError = () => setError(null);
+
+  const isBusy = socialBusy !== null || exchangeBusy || otpBusy;
 
   // Once Privy reports an authenticated session, exchange its access token
   // for a Clouds session exactly once.
   useEffect(() => {
     if (!ready || !authenticated || appLoading || appUser || exchanged.current) return;
     exchanged.current = true;
-    setBusy("exchange");
+    setExchangeBusy(true);
     void (async () => {
       try {
         const accessToken = await getAccessToken();
@@ -69,38 +83,206 @@ export function PrivyLoginButtons({
         exchanged.current = false;
         setError(errorMessage(requestError));
       } finally {
-        setBusy(null);
+        setExchangeBusy(false);
       }
     })();
   }, [ready, authenticated, appLoading, appUser, getAccessToken, refresh, router, next, onComplete]);
+
+  // Email OTP resend countdown
+  useEffect(() => {
+    if (resendSeconds > 0) {
+      const t = setInterval(() => {
+        setResendSeconds((s) => (s > 0 ? s - 1 : 0));
+      }, 1000);
+      return () => clearInterval(t);
+    }
+  }, [resendSeconds]);
 
   if (!ready) {
     return <div className="h-9 animate-pulse rounded-md bg-elevated" />;
   }
 
+  // ── Email OTP: email entry step ──────────────────────────────────
+  if (otpStep === "email") {
+    return (
+      <div className="space-y-3">
+        <Label htmlFor="otp-email">Email address</Label>
+        <Input
+          id="otp-email"
+          type="email"
+          autoComplete="email"
+          value={email}
+          onChange={(event) => {
+            setEmail(event.target.value);
+            clearError();
+          }}
+          placeholder="you@clouds.exchange"
+          required
+        />
+        {error ? (
+          <p className="rounded border border-down/30 bg-down/10 px-2 py-1.5 text-[11px] text-down">
+            {error}
+          </p>
+        ) : null}
+        <Button
+          type="button"
+          onClick={async () => {
+            if (!email) return;
+            setOtpBusy(true);
+            try {
+              // Privy SDK v3: email OTP is initiated by login({ loginMethods: ["email"] }).
+              // Privy's modal handles the email input and OTP delivery.
+              await login({ loginMethods: ["email"] });
+              setOtpStep("code");
+              setResendSeconds(60);
+            } catch (requestError) {
+              setError(errorMessage(requestError));
+            } finally {
+              setOtpBusy(false);
+            }
+          }}
+          disabled={otpBusy || !email}
+          className="w-full"
+        >
+          {otpBusy ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            "Send code"
+          )}
+        </Button>
+        <button
+          type="button"
+          onClick={() => setOtpStep("code")}
+          className="text-[11px] text-ink-3 underline underline-offset-2 hover:text-ink"
+          disabled={otpBusy}
+        >
+          Back
+        </button>
+      </div>
+    );
+  }
+
+  // ── Email OTP: code entry step ───────────────────────────────────
+  if (otpStep === "code") {
+    return (
+      <div className="space-y-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setOtpStep("email")}
+            className="flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink"
+            disabled={otpBusy}
+          >
+            <ChevronLeft className="h-3 w-3" /> Back
+          </button>
+        </div>
+        <Label htmlFor="otp-code">Verification code</Label>
+        <p className="text-[11px] text-ink-3">
+          Check your email at <span className="font-medium text-ink">{email}</span> for the verification code.
+        </p>
+        <Input
+          id="otp-code"
+          type="text"
+          autoComplete="one-time-code"
+          value={code}
+          onChange={(event) => {
+            setCode(event.target.value.replace(/\D/g, "").slice(0, 6));
+            clearError();
+          }}
+          maxLength={6}
+          placeholder="123456"
+          required
+        />
+        {error ? (
+          <p className="rounded border border-down/30 bg-down/10 px-2 py-1.5 text-[11px] text-down">
+            {error}
+          </p>
+        ) : null}
+        <div className="space-y-2">
+          <Button
+            type="button"
+            onClick={async () => {
+              if (!code) return;
+              setOtpBusy(true);
+              try {
+                // After the user receives the code via Privy's email delivery,
+                // completing the login with email method triggers the OTP verification
+                // within Privy's embedded modal.
+                await login({ loginMethods: ["email"] });
+              } catch (requestError) {
+                setError(errorMessage(requestError));
+              } finally {
+                setOtpBusy(false);
+              }
+            }}
+            disabled={otpBusy || code.length !== 6}
+            className="w-full"
+          >
+            {otpBusy ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              "Verify code"
+            )}
+          </Button>
+          {resendSeconds > 0 ? (
+            <p className="text-center text-[11px] text-ink-3">Resend code in {resendSeconds}s</p>
+          ) : (
+            <button
+              type="button"
+              onClick={async () => {
+                setOtpBusy(true);
+                try {
+                  await login({ loginMethods: ["email"] });
+                  setResendSeconds(60);
+                } catch (requestError) {
+                  setError(errorMessage(requestError));
+                } finally {
+                  setOtpBusy(false);
+                }
+              }}
+              disabled={otpBusy}
+              className="text-[11px] text-brand-bright underline underline-offset-2 hover:text-brand-bright"
+            >
+              Resend code
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ── Standard Privy social/wallet buttons ─────────────────────────
   return (
-    <div className="space-y-2">
-      <div className="grid grid-cols-3 gap-2">
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 gap-2">
         {METHODS.map((method) => (
           <Button
             key={method.id}
             type="button"
             variant="outline"
-            disabled={busy != null}
+            disabled={isBusy}
             onClick={() => {
+              if (method.id === "email") {
+                setOtpStep("email");
+                return;
+              }
               setError(null);
-              setBusy(method.id);
+              setSocialBusy(method.id);
               login({ loginMethods: [method.id] });
-              setTimeout(() => setBusy((current) => (current === method.id ? null : current)), 60_000);
+              setTimeout(() => setSocialBusy(null), 60_000);
             }}
-            className="h-9 gap-1.5 text-[12px]"
+            className="h-11 gap-2 text-[13px] font-medium"
           >
-            {busy === method.id || busy === "exchange" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : method.icon}
+            {socialBusy === method.id || exchangeBusy ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              method.icon
+            )}
             {method.label}
           </Button>
         ))}
       </div>
-      {busy === "exchange" ? (
+      {exchangeBusy ? (
         <p className="flex items-center justify-center gap-1.5 text-[11px] text-ink-3">
           <Loader2 className="h-3 w-3 animate-spin" /> Finishing sign-in…
         </p>

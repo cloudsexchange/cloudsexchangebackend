@@ -427,16 +427,14 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
             </div>
           </div>
 
-          {/* Compact horizontal stat containers */}
+          {/* Compact horizontal stat containers — Market Cap first (primary), then Price */}
           <div className="flex flex-wrap items-center gap-1.5">
-            <div className="px-2 py-1 text-right">
-              <div className="text-[10px] text-ink-3">Price</div>
-              <div className="num text-[15px] font-semibold leading-tight text-ink">
-                <Price value={displayPrice} />
-              </div>
-            </div>
             {[
               { label: "Market cap", value: compact(token.marketCapUsd ?? token.fdvUsd) },
+              {
+                label: "Price",
+                value: <Price value={displayPrice} />,
+              },
               {
                 label: "24h change",
                 value: <Change value={primaryPool?.change.h24} digits={2} />,

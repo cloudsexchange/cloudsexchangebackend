@@ -1190,16 +1190,39 @@ export function ensureLiveFeed() {
     });
   }
 
-  // PumpPortal provides instant pump.fun real-time trades and new-mint
-  // discovery. It runs alongside Helius (primary real-time trade source for
-  // pump.fun; Helius is backup for non-pump.fun DEX swaps). GeckoTerminal and
-  // DexScreener remain for PFPs, backup prices, OHLCV, and non-Solana chains.
-  //
-  // The Pump Portal API key is a server-side secret (PUMPPORTAL_API_KEY).
-  // Vercel serverless cannot maintain a long-lived WebSocket, so the Pump
-  // Portal WS lives in the Railway solana indexer (which has the secret key)
-  // and trades reach clients via SSE (/api/v1/market/live/stream).
+  // Pump Portal provides instant pump.fun real-time trades and new-mint
+  // discovery. Runs server-side with the secret PUMPPORTAL_API_KEY; Vercel
+  // serverless cannot hold a long-lived WS so this runs in the same process
+  // as Helius (Railway worker owns the Pump Portal socket in external mode).
   const pumpPortalApiKey = process.env.PUMPPORTAL_API_KEY ?? null;
+  if (pumpPortalApiKey && !externalSolanaIndexer) {
+    startPumpPortalFeed({
+      onTrade: (trade) => {
+        noteChainEvent();
+        recordLiveTrade(trade);
+      },
+      onDiscovery: (event) => {
+        recordLiveDiscovery({
+          chain: event.chain,
+          tokenAddress: event.tokenAddress,
+          poolAddress: event.poolAddress,
+          createdAt: event.at != null ? new Date(event.at).toISOString() : null,
+          source: `pumpportal:${event.type.toLowerCase()}`,
+        });
+        void enrichAndStore("solana", event.tokenAddress, "pumpportal");
+      },
+      onStatus: (status, detail) => {
+        if (status === "open") setProvider("pumpportal", "open", detail);
+        else if (status === "connecting") setProvider("pumpportal", "connecting", detail);
+        else if (status === "error") setProvider("pumpportal", "error", detail);
+        else if (status === "notice") setProvider("pumpportal", "polling", detail);
+        else setProvider("pumpportal", "off", detail ?? "disconnected");
+      },
+    }, pumpPortalApiKey);
+    setProvider("pumpportal", "connecting", "pump.fun real-time feed");
+  } else if (!pumpPortalApiKey) {
+    setProvider("pumpportal", "off", "PUMPPORTAL_API_KEY not configured");
+  }
 
   // Seed the EVM swap watch-set with pools we already know about, so
   // established pairs stream trades immediately instead of waiting for the

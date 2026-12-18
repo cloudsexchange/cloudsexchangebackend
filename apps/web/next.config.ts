@@ -18,8 +18,9 @@ const securityHeaders = [
       "img-src 'self' data: blob: https:",
       "font-src 'self' data:",
       "connect-src 'self' https: wss:",
-      // frame-ancestors must list the embedding origin exactly (no wildcards).
-      // Add every origin the app is served from: prod, dev, and preview URLs.
+      // Privy renders its auth flow in a cross-origin iframe (frame-src =
+      // where we can embed Privy; frame-ancestors = who can embed us).
+      "frame-src 'self' https://auth.privy.io https://*.privy.io",
       "frame-ancestors 'self' http://localhost:* http://127.0.0.1:* https://*.vercel.app https://auth.privy.io https://*.privy.io https://clouds.exchange",
       "base-uri 'self'",
       "form-action 'self'",

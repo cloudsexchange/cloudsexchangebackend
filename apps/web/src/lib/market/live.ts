@@ -1190,38 +1190,10 @@ export function ensureLiveFeed() {
     });
   }
 
-  // PumpPortal provides instant pump.fun real-time trades and new-mint
-  // discovery. It runs alongside Helius (primary real-time trade source for
-  // pump.fun; Helius is backup for non-pump.fun DEX swaps). GeckoTerminal and
-  // DexScreener remain for PFPs, backup prices, OHLCV, and non-Solana chains.
-  const pumpPortalApiKey = process.env.NEXT_PUBLIC_PUMPPORTAL_API_KEY ?? null;
-  let pumpPortalHandle: { stop: () => void } | null = null;
-  if (!externalSolanaIndexer) {
-    pumpPortalHandle = startPumpPortalFeed({
-      onTrade: (trade) => {
-        noteChainEvent();
-        recordLiveTrade(trade);
-      },
-      onDiscovery: (event) => {
-        recordLiveDiscovery({
-          chain: event.chain,
-          tokenAddress: event.tokenAddress,
-          poolAddress: event.poolAddress,
-          createdAt: event.at != null ? new Date(event.at).toISOString() : null,
-          source: `pumpportal:${event.type.toLowerCase()}`,
-        });
-        void enrichAndStore("solana", event.tokenAddress, "pumpportal");
-      },
-      onStatus: (status, detail) => {
-        if (status === "open") setProvider("pumpportal", "open", detail);
-        else if (status === "connecting") setProvider("pumpportal", "connecting", detail);
-        else if (status === "error") setProvider("pumpportal", "error", detail);
-        else if (status === "notice") setProvider("pumpportal", "polling", detail);
-        else setProvider("pumpportal", "off", detail ?? "disconnected");
-      },
-    }, pumpPortalApiKey);
-    setProvider("pumpportal", "connecting", "pump.fun real-time feed");
-  }
+  // PumpPortal runs client-side (browser WebSocket) — Vercel serverless
+  // cannot maintain a long-lived WS connection. The client-side hook
+  // (usePumpPortal) posts trades to /api/v1/market/pumpportal/trade which
+  // records them server-side for SSE broadcast to all clients.
 
   // Seed the EVM swap watch-set with pools we already know about, so
   // established pairs stream trades immediately instead of waiting for the

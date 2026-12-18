@@ -54,7 +54,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { CHAINS, getChain, shortAddress, ASSETS, getTokenOnChain, isAssetSupportedOnChain } from "@clouds/core";
+import { CHAINS, getChain, shortAddress, ASSETS, getTokenOnChain, isAssetSupportedOnChain, type AssetSymbol, getAsset } from "@clouds/core";
 import { api } from "@/lib/client";
 import type { WalletBalances } from "@/lib/balances";
 import { toast } from "sonner";
@@ -290,33 +290,44 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
   // always has options even before balances finish loading.
   // Supported assets for the selected chain, from the exact Privy asset registry.
   // Always includes the native token so there is always something to deposit.
-  const depositTokens = useMemo<{ key: string; symbol: string | null; imageUrl: string | null; address: string; uiAmount: number; isNative: boolean }[]>(() => {
+  // Deposit tokens in the exact requested order: native SOL first, then
+  // OUSD, USDC, USDT, ETH, USDC.e, SOL, TRX, USDB, POL, USDT0, EURC, PathUSD.
+  // Each entry lists the chains it's available on, with a "More chains"
+  // indicator when it's supported on more than the listed chains.
+  const DEPOSIT_TOKEN_ORDER: AssetSymbol[] = [
+    "OUSD", "USDC", "USDT", "ETH", "USDC.e", "SOL", "TRX", "USDB", "POL", "USDT0", "EURC", "PathUSD",
+  ];
+  const depositTokens = useMemo<{ key: string; symbol: string | null; imageUrl: string | null; address: string; chains: string[]; uiAmount: number; isNative: boolean }[]>(() => {
     const definition = depositChainDefinition;
-    const tokens: { key: string; symbol: string | null; imageUrl: string | null; address: string; uiAmount: number; isNative: boolean }[] = [
-      { key: "native", symbol: definition.native.symbol, imageUrl: null, address: definition.native.address, uiAmount: 0, isNative: true },
-    ];
-    // Add all registry assets supported on this chain.
-    for (const asset of ASSETS) {
-      const tokenEntry = getTokenOnChain(asset.symbol, definition.id);
+    const tokens: { key: string; symbol: string | null; imageUrl: string | null; address: string; chains: string[]; uiAmount: number; isNative: boolean }[] = [];
+    // Native token of the selected chain always comes first.
+    tokens.push({
+      key: "native",
+      symbol: definition.native.symbol,
+      imageUrl: null,
+      address: definition.native.address,
+      chains: [definition.id],
+      uiAmount: 0,
+      isNative: true,
+    });
+    // Requested token order (native SOL is handled above when chain is solana).
+    for (const symbol of DEPOSIT_TOKEN_ORDER) {
+      const asset = getAsset(symbol);
+      if (!asset) continue;
+      const tokenEntry = getTokenOnChain(symbol, definition.id);
       if (!tokenEntry) continue;
-      const isNative = tokenEntry.isNative;
-      const tokenAddress = tokenEntry.address ?? definition.native.address;
-      const existing = tokens.find((t) => t.address === tokenAddress);
-      if (existing) {
-        // Update native token with balance data if available.
-        if (isNative && depositWatchQuery.data?.native) {
-          existing.imageUrl = depositWatchQuery.data.native.imageUrl ?? null;
-          existing.uiAmount = depositWatchQuery.data.native.uiAmount;
-        }
-        continue;
-      }
+      // Skip native assets already added (SOL on solana, ETH on ethereum, etc.)
+      if (tokenEntry.isNative && tokenEntry.chain === definition.id) continue;
+      // All chains this asset is supported on.
+      const allChains = asset.chains.map((t) => t.chain);
       tokens.push({
-        key: `${asset.symbol}:${definition.id}`,
+        key: `${symbol}:${definition.id}`,
         symbol: asset.symbol,
-        imageUrl: tokenEntry.imageUrl ?? null,
-        address: tokenAddress,
+        imageUrl: tokenEntry.imageUrl ?? asset.imageUrl ?? null,
+        address: tokenEntry.address ?? definition.native.address,
+        chains: allChains,
         uiAmount: 0,
-        isNative,
+        isNative: tokenEntry.isNative,
       });
     }
     // Overlay on-chain balance data for tokens the user already holds.
@@ -327,7 +338,7 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
         existing.uiAmount = token.uiAmount;
         if (!existing.imageUrl) existing.imageUrl = token.imageUrl ?? null;
       } else {
-        tokens.push({ key: `chain:${token.mint}`, symbol: token.symbol, imageUrl: token.imageUrl ?? null, address: token.mint, uiAmount: token.uiAmount, isNative: false });
+        tokens.push({ key: `chain:${token.mint}`, symbol: token.symbol, imageUrl: token.imageUrl ?? null, address: token.mint, chains: [depositChain], uiAmount: token.uiAmount, isNative: false });
       }
     }
     return tokens;
@@ -902,13 +913,19 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
                         </SelectValue>
                       </SelectTrigger>
                       <SelectContent className="rounded-xl border-white/[0.08] bg-[#12121b]">
-                        {depositTokens.map((token) => (
-                          <SelectItem key={token.key} value={token.symbol ?? token.address} className="flex items-center gap-2">
-                            <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} chain={depositChain} size={20} />
-                            <span className="flex-1 truncate">{token.symbol ?? shortAddress(token.address, 4, 4)}</span>
-                            <span className="num text-[10px] text-ink-3">{token.uiAmount.toLocaleString(undefined, { maximumFractionDigits: 4 })}</span>
-                          </SelectItem>
-                        ))}
+                        {depositTokens.map((token) => {
+                          const moreChains = token.chains.length > 1 ? ` +${token.chains.length - 1} chains` : "";
+                          return (
+                            <SelectItem key={token.key} value={token.symbol ?? token.address} className="flex items-center gap-2">
+                              <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} chain={depositChain} size={20} />
+                              <div className="flex-1 min-w-0">
+                                <span className="block truncate text-[12px] font-medium">{token.symbol ?? shortAddress(token.address, 4, 4)}</span>
+                                <span className="block truncate text-[9px] text-ink-3">{token.chains.join(", ").toUpperCase()}{moreChains}</span>
+                              </div>
+                              <span className="num text-[10px] text-ink-3">{token.uiAmount.toLocaleString(undefined, { maximumFractionDigits: 4 })}</span>
+                            </SelectItem>
+                          );
+                        })}
                       </SelectContent>
                     </Select>
                   </label>

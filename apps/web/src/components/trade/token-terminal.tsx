@@ -26,6 +26,7 @@ import { GmgnResearchPanel } from "@/components/trade/gmgn-research-panel";
 import { formatBps, timeAgo } from "@/components/social/callout-card";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
+import { usePumpPortal } from "@/lib/client/use-pumpportal";
 
 const compact = (value: number | null | undefined) => {
   if (value == null || !Number.isFinite(value)) return "—";
@@ -66,6 +67,7 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
   const knownTradesRef = useRef<Set<string> | null>(null);
   const [liveTrades, setLiveTrades] = useState<LiveTrade[]>([]);
   const [latency, setLatency] = useState<LiveLatencyStats | null>(null);
+  const pumpPortal = usePumpPortal();
 
   const detailQuery = useQuery({
     queryKey: ["token", chain, address],

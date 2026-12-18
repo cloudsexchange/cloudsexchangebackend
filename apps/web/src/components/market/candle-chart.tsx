@@ -309,7 +309,7 @@ export function CandleChart({
   const modeRef = useRef<"candles" | "line" | "area">("candles");
 
   const [mode, setMode] = useState<"candles" | "line" | "area">("candles");
-  const [scaleTarget, setScaleTarget] = useState<"price" | "mcap">("price");
+  const [scaleTarget, setScaleTarget] = useState<"price" | "mcap">(() => (marketCapRatio != null && marketCapRatio > 0 ? "mcap" : "price"));
   const [volumeVisible, setVolumeVisible] = useState(true);
   const [gridVisible, setGridVisible] = useState(true);
   const [logScale, setLogScale] = useState(false);
@@ -639,10 +639,12 @@ export function CandleChart({
     // first load, or the leading candle sliding out of the buffer). Refitting
     // on every poll rescaled the price axis constantly — the "fragmented"
     // 1s-chart look — and fought the user's own zoom/pan.
-    const firstTime = connected[0]?.time ?? 0;
-    const sig = `${timeframe}:${firstTime}:${scaleTarget}`;
-    if (connected.length > 0 && fitSignatureRef.current !== sig) {
-      fitSignatureRef.current = sig;
+    // Fit only when the visible window actually changes (timeframe switch,
+    // first load, or scale target switch). Do NOT refit on every poll — that
+    // constantly rescales the price axis and fights the user's own zoom/pan.
+    const fitSig = `${timeframe}:${scaleTarget}`;
+    if (connected.length > 0 && fitSignatureRef.current !== fitSig) {
+      fitSignatureRef.current = fitSig;
       chartRef.current?.timeScale().fitContent();
     }
   }, [candles, timeframe, scaleTarget, marketCapRatio]);
@@ -932,6 +934,15 @@ export function CandleChart({
     const draft = draftRef.current;
     const hover = hoverRef.current;
 
+    // Clamp all drawing x-coordinates to the chart pane (exclude the right
+    // price scale so tools never draw over the MC / price numbers on the right).
+    const tsApi = chart.timeScale();
+    const paneH = Math.max(1, rect.height - (tsApi.height?.() ?? 0));
+    let scaleW = 0;
+    try { scaleW = series()?.priceScale()?.width?.() ?? 0; } catch { scaleW = 0; }
+    const paneW = Math.max(1, rect.width - scaleW);
+    const clampX = (x: number) => Math.min(Math.max(x, 0), paneW);
+
     const drawOne = (d: Drawing, isDraft = false, isSelected = false) => {
       const p1x = toX(d.p1.time);
       const p1y = toY(d.p1.price);
@@ -940,7 +951,7 @@ export function CandleChart({
       const width = isSelected ? 2 : 1.25;
 
       const p2 = d.p2 ?? (draft && d.id === draft.drawing.id ? draft.point : undefined);
-      const p2x = p2 ? toX(p2.time) : null;
+      const p2x = p2 ? clampX(toX(p2.time) ?? p1x) : null;
       const p2y = p2 ? toY(p2.price) : null;
       // Third anchor (channel offset) — draft.point previews the pending click.
       const p3 = d.p3 ?? (draft && d.id === draft.drawing.id && d.p2 ? draft.point : undefined);
@@ -960,7 +971,7 @@ export function CandleChart({
           stroke(ACCENT);
           ctx.beginPath();
           ctx.moveTo(0, p1y);
-          ctx.lineTo(rect.width, p1y);
+          ctx.lineTo(paneW, p1y);
           ctx.stroke();
           break;
         }
@@ -1002,7 +1013,7 @@ export function CandleChart({
           if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) break;
           // Extend the line through both anchors to the canvas edges.
           const ts: number[] = [];
-          if (Math.abs(dx) > 0.001) ts.push((0 - p1x) / dx, (rect.width - p1x) / dx);
+          if (Math.abs(dx) > 0.001) ts.push((0 - p1x) / dx, (paneW - p1x) / dx);
           if (Math.abs(dy) > 0.001) ts.push((0 - p1y) / dy, (rect.height - p1y) / dy);
           const tMin = Math.min(...ts);
           const tMax = Math.max(...ts);
@@ -1086,7 +1097,7 @@ export function CandleChart({
             ctx.setLineDash(beyond ? [6, 4] : [2, 3]);
             ctx.beginPath();
             ctx.moveTo(Math.min(p1x, p2x), y);
-            ctx.lineTo(rect.width, y);
+            ctx.lineTo(paneW, y);
             ctx.stroke();
             ctx.setLineDash([]);
             ctx.fillStyle = FIB_COLOR;
@@ -1141,7 +1152,7 @@ export function CandleChart({
             ctx.setLineDash(ext ? [4, 4] : [2, 3]);
             ctx.beginPath();
             ctx.moveTo(Math.min(p1x, p2x), y);
-            ctx.lineTo(rect.width, y);
+            ctx.lineTo(paneW, y);
             ctx.stroke();
             ctx.setLineDash([]);
             ctx.fillStyle = FIB_COLOR;
@@ -1212,7 +1223,7 @@ export function CandleChart({
           const yStop = toY(stop);
           const yTp = toY(tp);
           const x0 = Math.min(p1x, p2x);
-          const x1 = rect.width;
+          const x1 = paneW;
           if (yEntry == null || yStop == null || yTp == null) break;
           const riskTop = Math.min(yEntry, yStop);
           const riskBottom = Math.max(yEntry, yStop);
@@ -2275,7 +2286,10 @@ export function CandleChart({
                 <span>O <span className="text-ink-2">{legend.open.toPrecision(5)}</span></span>
                 <span>H <span className="text-up">{legend.high.toPrecision(5)}</span></span>
                 <span>L <span className="text-down">{legend.low.toPrecision(5)}</span></span>
-                <span>C <span className="text-ink-2">{legend.close.toPrecision(5)}</span></span>
+                <span>
+                  {scaleTarget === "mcap" ? "MC" : "C"}
+                  <span className="text-ink-2">{legend.close.toPrecision(5)}</span>
+                </span>
                 <span className="hidden lg:inline">{timeLabel}</span>
               </div>
             ) : (

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, MessageSquarePlus, RefreshCw } from "lucide-react";
-import { CHAINS, getChain } from "@clouds/core";
+import { CHAINS, getChain, getAsset, getTokenOnChain, shortAddress } from "@clouds/core";
 import type { CalloutView } from "@/lib/view-types";
 import { api, errorMessage } from "@/lib/client";
 import { useSession } from "@/components/session-provider";
@@ -19,6 +19,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
+import type { TokenBalance } from "@/lib/balances";
 
 type Tab = "latest" | "following" | "trending" | "tokens";
 
@@ -81,6 +82,9 @@ export function SocialFeed() {
   const [composer, setComposer] = useState<ComposerState>(emptyComposer);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  /** Tokens the connected wallet holds on the selected chain, for callout token picker. */
+  const [heldTokens, setHeldTokens] = useState<TokenBalance[]>([]);
+  const [heldTokensLoading, setHeldTokensLoading] = useState(false);
 
   useEffect(() => {
     if (!tokenParam) return;
@@ -90,6 +94,27 @@ export function SocialFeed() {
       setComposerOpen(true);
     }
   }, [tokenParam]);
+
+  // Fetch held tokens for the selected chain when the composer opens, so the
+  // user can pick from tokens they actually own instead of pasting addresses.
+  useEffect(() => {
+    if (!composerOpen) {
+      setHeldTokens([]);
+      return;
+    }
+    const chainDef = getChain(composer.chain);
+    if (!chainDef) return;
+    const address = chainDef.family === "solana" ? wallet.wallet.solanaAddress : wallet.wallet.evmAddress;
+    if (!address) return;
+    setHeldTokensLoading(true);
+    api<{ native: { symbol: string; uiAmount: number } | null; tokens: TokenBalance[] }>(`/api/v1/balances?chain=${composer.chain}&address=${address}`)
+      .then((data) => {
+        const all = [...(data.tokens ?? []).filter((t) => t.uiAmount > 0)];
+        setHeldTokens(all);
+      })
+      .catch(() => setHeldTokens([]))
+      .finally(() => setHeldTokensLoading(false));
+  }, [composerOpen, composer.chain, wallet.wallet.solanaAddress, wallet.wallet.evmAddress]);
 
   const query = useQuery({
     queryKey: ["callouts", tab, chain, direction],
@@ -361,18 +386,79 @@ export function SocialFeed() {
             </div>
 
             <div className="grid gap-1.5">
-              <Label htmlFor="callout-token">Token contract address</Label>
-              <Input
-                id="callout-token"
-                value={composer.tokenAddress}
-                onChange={(event) => setComposer((c) => ({ ...c, tokenAddress: event.target.value }))}
-                placeholder={composer.chain === "solana" ? "So11111111111111111111111111111111111111112" : "0x…"}
-                className="num"
-              />
-              <p className="text-[10px] text-ink-3">
-                The address is validated for {getChain(composer.chain)?.name ?? composer.chain} and must resolve to a live
-                pool.
-              </p>
+              <Label htmlFor="callout-token">Token</Label>
+              {heldTokens.length > 0 ? (
+                <div className="grid gap-1">
+                  <p className="text-[10px] text-ink-3">Select a token you hold</p>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {heldTokens.map((t) => {
+                      const asset = getAsset(t.symbol ?? "");
+                      const chainDef = getChain(t.chain);
+                      const imageUrl = asset?.imageUrl ?? t.imageUrl ?? null;
+                      return (
+                        <button
+                          key={`${t.chain}:${t.mint}`}
+                          type="button"
+                          onClick={() => {
+                            setComposer((c) => ({
+                              ...c,
+                              chain: t.chain,
+                              tokenAddress: t.mint,
+                            }));
+                            if (chainDef?.family === "evm") setChain(t.chain);
+                          }}
+                          className={cn(
+                            "flex flex-col items-center gap-1 px-2 py-2 rounded-lg border transition-colors",
+                            composer.tokenAddress === t.mint && composer.chain === t.chain
+                              ? "border-brand bg-brand/10"
+                              : "border-line hover:border-white/[0.1]",
+                          )}
+                        >
+                          {imageUrl ? (
+                            <img src={imageUrl} alt="" className="h-8 w-8 rounded-full object-cover" />
+                          ) : (
+                            <div className="h-8 w-8 rounded-full bg-elevated flex items-center justify-center">
+                              <span className="text-[10px] font-medium text-ink-2">{t.symbol?.slice(0, 2) ?? "?"}</span>
+                            </div>
+                          )}
+                          <span className="text-[10px] font-medium text-ink">{t.symbol ?? shortAddress(t.mint, 4, 4)}</span>
+                          <span className="text-[9px] text-ink-3">{t.uiAmount.toLocaleString(undefined, { maximumFractionDigits: 4 })}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="border-t border-white/[0.05] pt-1.5">
+                    <Label htmlFor="callout-token-manual">Or enter contract address</Label>
+                    <Input
+                      id="callout-token-manual"
+                      value={composer.tokenAddress}
+                      onChange={(event) => setComposer((c) => ({ ...c, tokenAddress: event.target.value }))}
+                      placeholder={composer.chain === "solana" ? "So11111111111111111111111111111111111111112" : "0x…"}
+                      className="num"
+                    />
+                    <p className="text-[10px] text-ink-3">
+                      The address is validated for {getChain(composer.chain)?.name ?? composer.chain} and must resolve to a live pool.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {heldTokensLoading ? (
+                    <div className="flex items-center gap-2 text-[11px] text-ink-3">Loading your tokens…</div>
+                  ) : (
+                    <Input
+                      id="callout-token"
+                      value={composer.tokenAddress}
+                      onChange={(event) => setComposer((c) => ({ ...c, tokenAddress: event.target.value }))}
+                      placeholder={composer.chain === "solana" ? "So11111111111111111111111111111111111111112" : "0x…"}
+                      className="num"
+                    />
+                  )}
+                  <p className="text-[10px] text-ink-3">
+                    The address is validated for {getChain(composer.chain)?.name ?? composer.chain} and must resolve to a live pool.
+                  </p>
+                </>
+              )}
             </div>
 
             <div className="grid gap-1.5">

@@ -52,7 +52,13 @@ export async function listPools(options: ListPoolsOptions): Promise<ListPoolsRes
 
   // Instant stale-while-revalidate reads; never block the page on the queue.
   const geckoRows = chains.flatMap((chain) => geckoPoolsMemo(chain, geckoFeed, 1));
-  const discovery = await dexDiscoveryPools().catch(() => [] as MarketPool[]);
+  // DexScreener's discovery feed is global, so it must be narrowed to the
+  // requested chains here — otherwise a Solana-only request returns BSC/ETH
+  // rows alongside the Solana ones.
+  const chainSet = new Set(chains);
+  const discovery = (await dexDiscoveryPools().catch(() => [] as MarketPool[])).filter((row) =>
+    chainSet.has(row.chain),
+  );
 
   const failures: string[] = [];
   // Gecko is authoritative for the broad market and carries correct market

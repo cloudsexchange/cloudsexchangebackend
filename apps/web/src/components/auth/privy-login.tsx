@@ -143,6 +143,12 @@ export function PrivyLoginButtons({
           type="button"
           onClick={async () => {
             if (!email) return;
+            // If Privy already has an authenticated session, don't call
+            // login() — the SDK throws "user is already logged in."
+            if (authenticated) {
+              setOtpBusy(false);
+              return;
+            }
             setOtpBusy(true);
             try {
               // Privy SDK v3: email OTP is initiated by login({ loginMethods: ["email"] }).
@@ -218,6 +224,12 @@ export function PrivyLoginButtons({
             type="button"
             onClick={async () => {
               if (!code) return;
+              // If Privy already has an authenticated session, don't call
+              // login() — the SDK throws "user is already logged in."
+              if (authenticated) {
+                setOtpBusy(false);
+                return;
+              }
               setOtpBusy(true);
               try {
                 // After the user receives the code via Privy's email delivery,
@@ -245,6 +257,12 @@ export function PrivyLoginButtons({
             <button
               type="button"
               onClick={async () => {
+                // If Privy already has an authenticated session, don't call
+                // login() — the SDK throws "user is already logged in."
+                if (authenticated) {
+                  setOtpBusy(false);
+                  return;
+                }
                 setOtpBusy(true);
                 try {
                   await login({ loginMethods: ["email"] });
@@ -279,6 +297,14 @@ export function PrivyLoginButtons({
             onClick={async () => {
               if (method.id === "email") {
                 setOtpStep("email");
+                return;
+              }
+              // If Privy already has an authenticated session, don't call
+              // login() — the SDK throws "user is already logged in. Use a
+              // link helper instead." Let the token-exchange effect handle
+              // the session exchange once identityToken is available.
+              if (authenticated) {
+                setSocialBusy(null);
                 return;
               }
               setError(null);

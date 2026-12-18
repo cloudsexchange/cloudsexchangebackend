@@ -104,9 +104,6 @@ export class PumpPortalFeed {
     }
     this.socket = null;
     this.subscribed.clear();
-    if (!this.watchTimer) {
-      this.watchTimer = setInterval(() => this.reconcileWatches(), WATCH_RECONCILE_MS);
-    }
   }
 
   private endpoint(): string {

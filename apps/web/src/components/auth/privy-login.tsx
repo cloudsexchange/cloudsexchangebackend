@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { usePrivy, useIdentityToken } from "@privy-io/react-auth";
+import { usePrivy, getIdentityToken } from "@privy-io/react-auth";
 import {
   Chrome,
   Mail,
@@ -38,7 +38,6 @@ export function PrivyLoginButtons({
   const router = useRouter();
   const { refresh, user: appUser, loading: appLoading } = useSession();
   const { ready, authenticated, login } = usePrivy();
-  const { identityToken } = useIdentityToken();
   const [socialBusy, setSocialBusy] = useState<LoginMethod | null>(null);
   const [exchangeBusy, setExchangeBusy] = useState(false);
   const [retryExchange, setRetryExchange] = useState(0);
@@ -58,45 +57,43 @@ export function PrivyLoginButtons({
   // for a Clouds session exactly once. Retries on transient failures so new
   // accounts are not left stuck after a brief network hiccup.
   useEffect(() => {
-    // Wait for Privy's identity token to actually be minted. `authenticated`
-    // can flip true before `identityToken` is populated — calling
-    // `getIdentityToken()` too early returns null and triggers a 429 on
-    // Privy's /users/me endpoint.
-    if (!ready || !authenticated || !identityToken || appLoading || appUser || exchanged.current) return;
+    // Wait for Privy to report an authenticated session, then fetch the
+    // identity token on demand and exchange it for a Clouds session.
+    // Guard on `authenticated` so we don't call getIdentityToken() before
+    // Privy has minted a token (that caused 429s on Privy's /users/me).
+    if (!ready || !authenticated || appLoading || appUser || exchanged.current) return;
     exchanged.current = true;
     setExchangeBusy(true);
     void (async () => {
       let lastError: unknown = null;
-      try {
-        for (let attempt = 0; attempt < 3; attempt++) {
-          try {
-            const result = await api<{ user: unknown; needsProfileSetup?: boolean }>(
-              "/api/v1/auth/privy",
-              { method: "POST", body: JSON.stringify({ accessToken: identityToken }) },
-            );
-            await refresh();
-            if (result.needsProfileSetup) {
-              router.push("/setup-profile");
-            } else {
-              router.push(next);
-            }
-            router.refresh();
-            onComplete();
-            return;
-          } catch (error) {
-            lastError = error;
-            if (attempt < 2) {
-              await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
-            }
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const identityToken = await getIdentityToken();
+          if (!identityToken) throw new Error("Privy did not return an identity token.");
+          const result = await api<{ user: unknown; needsProfileSetup?: boolean }>(
+            "/api/v1/auth/privy",
+            { method: "POST", body: JSON.stringify({ accessToken: identityToken }) },
+          );
+          await refresh();
+          if (result.needsProfileSetup) {
+            router.push("/setup-profile");
+          } else {
+            router.push(next);
+          }
+          router.refresh();
+          onComplete();
+          return;
+        } catch (error) {
+          lastError = error;
+          if (attempt < 2) {
+            await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
           }
         }
-        exchanged.current = false;
-        setError(errorMessage(lastError));
-      } finally {
-        setExchangeBusy(false);
       }
+      exchanged.current = false;
+      setError(errorMessage(lastError));
     })();
-  }, [ready, authenticated, identityToken, retryExchange, appLoading, appUser, refresh, router, next, onComplete]);
+  }, [ready, authenticated, retryExchange, appLoading, appUser, refresh, router, next, onComplete]);
 
   // Reset exchange flag when Privy session is no longer authenticated so the
   // user can retry after a cancelled or failed login attempt.

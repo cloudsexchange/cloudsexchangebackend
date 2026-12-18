@@ -9,7 +9,6 @@ import {
   Loader2,
   Twitter,
   Wallet,
-  Apple,
   ChevronLeft,
 } from "lucide-react";
 import { api, errorMessage } from "@/lib/client";
@@ -18,12 +17,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-type LoginMethod = "google" | "twitter" | "apple" | "email" | "wallet";
+type LoginMethod = "google" | "twitter" | "email" | "wallet";
 
 const METHODS: { id: LoginMethod; label: string; icon: React.ReactNode }[] = [
   { id: "google", label: "Continue with Google", icon: <Chrome className="h-4 w-4" /> },
   { id: "twitter", label: "Continue with X", icon: <Twitter className="h-4 w-4" /> },
-  { id: "apple", label: "Continue with Apple", icon: <Apple className="h-4 w-4" /> },
   { id: "wallet", label: "Connect Wallet", icon: <Wallet className="h-4 w-4" /> },
   { id: "email", label: "Continue with Email", icon: <Mail className="h-4 w-4" /> },
 ];
@@ -87,6 +85,12 @@ export function PrivyLoginButtons({
       }
     })();
   }, [ready, authenticated, appLoading, appUser, getAccessToken, refresh, router, next, onComplete]);
+
+  // Reset exchange flag when Privy session is no longer authenticated so the
+  // user can retry after a cancelled or failed login attempt.
+  useEffect(() => {
+    if (!authenticated) exchanged.current = false;
+  }, [authenticated]);
 
   // Email OTP resend countdown
   useEffect(() => {
@@ -261,15 +265,21 @@ export function PrivyLoginButtons({
             type="button"
             variant="outline"
             disabled={isBusy}
-            onClick={() => {
+            onClick={async () => {
               if (method.id === "email") {
                 setOtpStep("email");
                 return;
               }
               setError(null);
               setSocialBusy(method.id);
-              login({ loginMethods: [method.id] });
-              setTimeout(() => setSocialBusy(null), 60_000);
+              try {
+                await login({ loginMethods: [method.id] });
+              } catch (requestError) {
+                setError(errorMessage(requestError));
+                exchanged.current = false;
+              } finally {
+                setSocialBusy(null);
+              }
             }}
             className="h-11 gap-2 text-[13px] font-medium"
           >

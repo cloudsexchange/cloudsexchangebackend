@@ -37,7 +37,13 @@ export function PrivyLoginButtons({
 }) {
   const router = useRouter();
   const { refresh, user: appUser, loading: appLoading } = useSession();
-  const { ready, authenticated, login, getAccessToken } = usePrivy();
+  const privy = usePrivy();
+  const { ready, authenticated, login, getAccessToken } = privy;
+  // getPrivyAccessToken() is typed as private on the Privy client but exists at
+  // runtime. It returns the Privy Access Token (PAT) — a JWT verifiable against
+  // the app's Privy verification key (JWKS). getAccessToken() returns the
+  // Customer Access Token (CAT) which is NOT verifiable against the JWKS.
+  const getPrivyAccessToken = (privy as { getPrivyAccessToken?: () => Promise<string | null> }).getPrivyAccessToken;
   const [socialBusy, setSocialBusy] = useState<LoginMethod | null>(null);
   const [exchangeBusy, setExchangeBusy] = useState(false);
   const [retryExchange, setRetryExchange] = useState(0);
@@ -69,16 +75,27 @@ export function PrivyLoginButtons({
     exchanged.current = true;
     setExchangeBusy(true);
     void (async () => {
+      // Try getPrivyAccessToken() first (PAT — JWT verifiable against app JWKS),
+      // fall back to getAccessToken() (CAT — not JWKS-verifiable).
       let accessToken: string | null = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
+      if (getPrivyAccessToken) {
         try {
-          accessToken = await getAccessToken();
+          accessToken = await getPrivyAccessToken();
         } catch {
-          // token fetch failed; retry
+          // fall through to getAccessToken retries
         }
-        if (accessToken) break;
-        if (attempt < 2) {
-          await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+      }
+      if (!accessToken) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            accessToken = await getAccessToken();
+          } catch {
+            // token fetch failed; retry
+          }
+          if (accessToken) break;
+          if (attempt < 2) {
+            await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+          }
         }
       }
       if (!accessToken) {
@@ -115,7 +132,7 @@ export function PrivyLoginButtons({
       setExchangeBusy(false);
       setError(errorMessage(lastError));
     })();
-  }, [ready, authenticated, getAccessToken, retryExchange, appLoading, appUser, refresh, router, next, onComplete]);
+  }, [ready, authenticated, getAccessToken, getPrivyAccessToken, retryExchange, appLoading, appUser, refresh, router, next, onComplete]);
 
   // Reset exchange flag when Privy session is no longer authenticated so the
   // user can retry after a cancelled or failed login attempt.

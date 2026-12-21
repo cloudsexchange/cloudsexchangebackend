@@ -5,10 +5,10 @@ import { useRouter } from "next/navigation";
 import { ArrowUpRight, Loader2, Search, Zap } from "lucide-react";
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { api } from "@/lib/client";
-import { formatCompactUsd, formatPct, getChain, isEvmAddress, isSolanaAddress, shortAddress } from "@clouds/core";
+import { getChain, isEvmAddress, isSolanaAddress, shortAddress } from "@clouds/core";
 import type { MarketPool } from "@/lib/market/types";
 import type { LiveToken } from "@/lib/market/live";
-import { TokenAvatar } from "@/components/common/format";
+import { Change, MarketCapValue, TokenAvatar } from "@/components/common/format";
 
 interface SearchResponse {
   pools: MarketPool[];
@@ -170,10 +170,8 @@ export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                         </div>
                       </div>
                       <div className="text-right">
-                        <div className="num text-[12px]">{formatCompactUsd(token.marketCapUsd ?? token.fdvUsd)}</div>
-                        <div className={`num text-[10px] ${token.change.h24 != null && token.change.h24 > 0 ? "text-up" : token.change.h24 != null && token.change.h24 < 0 ? "text-down" : "text-ink-3"}`}>
-                          {formatPct(token.change.h24, 1, true)}
-                        </div>
+                        <div className="text-[12px]"><MarketCapValue marketCapUsd={token.marketCapUsd} fdvUsd={token.fdvUsd} /></div>
+                        <Change value={token.change.h24} digits={1} className="text-[10px]" />
                       </div>
                       <ArrowUpRight className="h-3.5 w-3.5 text-ink-3" />
                     </CommandItem>
@@ -205,18 +203,8 @@ export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                         </div>
                       </div>
                       <div className="text-right">
-                        <div className="num text-[12px]">{formatCompactUsd(pool.marketCapUsd ?? pool.fdvUsd)}</div>
-                        <div
-                          className={
-                            pool.change.h24 == null
-                              ? "num text-[10px] text-ink-3"
-                              : pool.change.h24 > 0
-                                ? "num text-[10px] text-up"
-                                : "num text-[10px] text-down"
-                          }
-                        >
-                          {formatPct(pool.change.h24, 2, true)}
-                        </div>
+                        <div className="text-[12px]"><MarketCapValue marketCapUsd={pool.marketCapUsd} fdvUsd={pool.fdvUsd} /></div>
+                        <Change value={pool.change.h24} digits={2} className="text-[10px]" />
                       </div>
                       <ArrowUpRight className="h-3.5 w-3.5 text-ink-3" />
                     </CommandItem>

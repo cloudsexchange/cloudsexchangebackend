@@ -101,7 +101,9 @@ export async function getMarketMetrics(
       m.imageUrl = pool.imageUrl ?? null;
       m.poolAddress = pool.poolAddress ?? null;
       m.priceUsd = pool.priceUsd ?? null;
-      m.marketCapUsd = pool.marketCapUsd ?? pool.fdvUsd ?? null;
+      // Never relabel FDV as circulating market cap: only a reported market
+      // cap populates this field; FDV stays a separate basis.
+      m.marketCapUsd = pool.marketCapUsd ?? null;
       m.liquidityUsd = pool.liquidityUsd ?? null;
       m.volume24hUsd = pool.volume?.h24 ?? null;
       m.change24h = pool.change?.h24 ?? null;

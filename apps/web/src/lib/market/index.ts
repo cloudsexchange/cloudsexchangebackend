@@ -2,7 +2,8 @@ import { CHAINS, requireChain } from "@clouds/core";
 import { birdeyeOhlcv, birdeyeTokenOverview, birdeyeTrades } from "@/lib/birdeye";
 import { dexDiscoveryPools, dexPairsForToken, dexSearch, dexTokenImages } from "./dexscreener";
 import { buildTokenDetail, geckoCandles, geckoPoolsMemo, geckoTrades } from "./gecko";
-import { displayMarketCap } from "./plausible";
+import { displayMarketCap, MAX_PLAUSIBLE_USD, plausibleUsd } from "./plausible";
+import { MAX_PLAUSIBLE_PRICE_USD, sanitizePool } from "./sanitize";
 import type { Candle, MarketPool, MarketTrade, PoolFeed, Timeframe, TokenDetail } from "./types";
 
 export * from "./types";
@@ -69,10 +70,20 @@ export async function listPools(options: ListPoolsOptions): Promise<ListPoolsRes
   const discoveryExtra = discovery.filter(
     (row) => !geckoKeys.has(`${row.chain}:${row.baseToken.symbol.toUpperCase()}`),
   );
-  let pools: MarketPool[] = [...geckoRows, ...discoveryExtra];
+  let pools: MarketPool[] = [...geckoRows, ...discoveryExtra].map(sanitizePool);
   // Placeholder identities ("ERC20", "TOKEN", "?") are not real market rows.
   const PLACEHOLDER_SYMBOL = /^(erc20|token|unknown|tba|\?+)$/i;
   pools = pools.filter((row) => !PLACEHOLDER_SYMBOL.test(row.baseToken.symbol.trim()));
+  // Ranking feeds only show rows with a validated price and valuation basis;
+  // a corrupt provider row is quarantined instead of ranked with a fake %.
+  if (options.feed === "trending" || options.feed === "gainers" || options.feed === "losers") {
+    pools = pools.filter(
+      (row) =>
+        row.priceUsd != null &&
+        displayMarketCap(row.marketCapUsd, row.fdvUsd) != null &&
+        (row.liquidityUsd ?? 0) >= 1_000,
+    );
+  }
 
   if (options.query) {
     const q = options.query.toLowerCase();
@@ -113,18 +124,21 @@ export async function listPools(options: ListPoolsOptions): Promise<ListPoolsRes
       pools.sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
       break;
     case "trending":
-      pools.sort(
-        (a, b) =>
-          (b.volume.h1 ?? 0) / Math.max(1, b.liquidityUsd ?? 1) -
-          (a.volume.h1 ?? 0) / Math.max(1, a.liquidityUsd ?? 1),
-      );
+      // Log-scaled flow + liquidity on validated rows only: a dust pool can
+      // no longer top the list through a huge flow/liquidity ratio.
+      pools.sort((a, b) => {
+        const score = (p: MarketPool) =>
+          Math.log1p(p.volume.h1 ?? 0) + Math.log1p(p.volume.h24 ?? 0) * 0.1 + Math.log1p(p.liquidityUsd ?? 0) * 0.2;
+        return score(b) - score(a);
+      });
       break;
     default:
       pools.sort((a, b) => (b.volume.h24 ?? 0) - (a.volume.h24 ?? 0));
   }
 
   const sliced = dedupePools(pools).slice(0, options.limit ?? 100);
-  return { pools: await enrichImages(sliced), failures, partial: failures.length > 0 };
+  const enriched = await enrichImages(sliced);
+  return { pools: enriched, failures, partial: failures.length > 0 };
 }
 
 /**
@@ -189,20 +203,33 @@ export async function getTokenDetail(chain: string, address: string): Promise<To
   const birdeyeSocials = (birdeye?.socials ?? []).map((s) => ({ type: s.type, url: s.url }));
   const birdeyeWebsites = (birdeye?.websites ?? []).map((url) => ({ url }));
 
+  // Provider pairs and headline figures pass the same canonical validation as
+  // the live feeds: corrupt caps/FDVs/prices are dropped, never displayed.
+  const cleanPairs = pairs.map(sanitizePool);
+  let marketCapUsd = plausibleUsd(token.marketCapUsd ?? birdeye?.marketCapUsd ?? bestDex?.marketCapUsd ?? null);
+  const fdvUsd = plausibleUsd(token.fdvUsd ?? birdeye?.fdvUsd ?? bestDex?.fdvUsd ?? null);
+  if (marketCapUsd != null && fdvUsd != null && marketCapUsd > fdvUsd * 10) marketCapUsd = null;
+  const priceRaw = token.priceUsd ?? birdeye?.priceUsd ?? bestDex?.priceUsd ?? null;
+  const priceUsd =
+    priceRaw != null && Number.isFinite(priceRaw) && priceRaw > 0 && priceRaw <= MAX_PLAUSIBLE_PRICE_USD ? priceRaw : null;
+  const volumeRaw = token.volume24hUsd ?? birdeye?.volume24hUsd ?? bestDex?.volume.h24 ?? null;
+  const volume24hUsd =
+    volumeRaw != null && Number.isFinite(volumeRaw) && volumeRaw >= 0 && volumeRaw <= MAX_PLAUSIBLE_USD ? volumeRaw : null;
+
   return {
     token: {
       ...token,
       imageUrl: token.imageUrl ?? birdeye?.logo ?? bestDex?.imageUrl ?? null,
-      priceUsd: token.priceUsd ?? birdeye?.priceUsd ?? bestDex?.priceUsd ?? null,
-      liquidityUsd: token.liquidityUsd ?? birdeye?.liquidityUsd ?? bestDex?.liquidityUsd ?? null,
-      volume24hUsd: token.volume24hUsd ?? birdeye?.volume24hUsd ?? bestDex?.volume.h24 ?? null,
-      marketCapUsd: token.marketCapUsd ?? birdeye?.marketCapUsd ?? bestDex?.marketCapUsd ?? null,
-      fdvUsd: token.fdvUsd ?? birdeye?.fdvUsd ?? bestDex?.fdvUsd ?? null,
+      priceUsd,
+      liquidityUsd: plausibleUsd(token.liquidityUsd ?? birdeye?.liquidityUsd ?? bestDex?.liquidityUsd ?? null),
+      volume24hUsd,
+      marketCapUsd,
+      fdvUsd,
       totalSupply: token.totalSupply ?? (birdeye?.supply.total != null ? String(birdeye.supply.total) : null),
     },
-    pools: pairs,
-    primaryPool: pairs[0] ?? null,
-    pairs,
+    pools: cleanPairs,
+    primaryPool: cleanPairs[0] ?? null,
+    pairs: cleanPairs,
     socials: bestDex?.socials?.length ? bestDex.socials : birdeyeSocials,
     websites: bestDex?.websites?.length ? bestDex.websites : birdeyeWebsites,
     description: bestDex?.description ?? null,
@@ -211,7 +238,7 @@ export async function getTokenDetail(chain: string, address: string): Promise<To
 }
 
 export async function searchMarket(query: string): Promise<MarketPool[]> {
-  return dexSearch(query, 40);
+  return (await dexSearch(query, 40)).map(sanitizePool);
 }
 
 export async function getCandles(chain: string, pool: string, timeframe: Timeframe): Promise<Candle[]> {

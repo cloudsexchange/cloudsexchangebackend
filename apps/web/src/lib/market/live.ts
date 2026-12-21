@@ -11,9 +11,17 @@ import { feedLeadership } from "@/lib/redis-leader";
 import { dexDiscoveryPools, dexPairsForToken, dexTokenImages } from "@/lib/market/dexscreener";
 import { enqueueMobulaMeta, MOBULA_PRIORITY, readMobulaStatsMeta } from "@/lib/market/mobula";
 import { geckoPools } from "@/lib/market/gecko";
-import { displayMarketCap } from "@/lib/market/plausible";
 import type { IntervalStats, DiscoveryInterval } from "@/lib/market/intervals";
 import type { MarketPool, MarketToken, TokenDetail } from "@/lib/market/types";
+import { displayMarketCap } from "@/lib/market/plausible";
+import {
+  hasValidMarketSignal,
+  isMarketListEligible,
+  isTrendingEligible,
+  MAX_TRENDING_AGE_MS,
+  sanitizeToken,
+  trendingScore,
+} from "@/lib/market/sanitize";
 
 /**
  * Live market ingestion engine.
@@ -55,6 +63,10 @@ export interface LiveToken {
   priceHistory?: number[];
   /** Trade-buffer-derived stats for provider-missing intervals (attached at emit time). */
   intervals?: IntervalStats;
+  /** Sanitizer verdict: verified = price+valuation+flow; partial = some data; unverified = none. */
+  dataQuality?: "verified" | "partial" | "unverified";
+  /** Names of provider fields rejected during sanitization (never raw values). */
+  qualityFlags?: string[];
 }
 
 /** A single observed swap, decoded from a chain-level indexer event. */
@@ -85,6 +97,7 @@ export interface LiveEvent {
 export interface LiveCounters {
   chainEvents: number;
   tradesEmitted: number;
+  duplicateTrades: number;
   indexerErrors: number;
   lastChainEventAt: string | null;
   avgIngestMs: number | null;
@@ -169,10 +182,13 @@ const MAX_TRADE_BUFFER_KEYS = 800;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let started = false;
 let statsTimer: ReturnType<typeof setInterval> | null = null;
+/** In-flight warm-snapshot read; lets cold API requests wait briefly for it. */
+let seedPromise: Promise<void> | null = null;
 
 const counters: LiveCounters = {
   chainEvents: 0,
   tradesEmitted: 0,
+  duplicateTrades: 0,
   indexerErrors: 0,
   lastChainEventAt: null,
   avgIngestMs: null,
@@ -221,7 +237,8 @@ function emptyTxns() {
 }
 
 function poolToLive(pool: MarketPool, source: string): LiveToken {
-  return {
+  // Sanitize at the provider boundary: pool payloads enter the store from here.
+  return sanitizeToken({
     chain: pool.chain,
     tokenAddress: pool.baseToken.address,
     poolAddress: pool.poolAddress,
@@ -243,7 +260,16 @@ function poolToLive(pool: MarketPool, source: string): LiveToken {
     boosted: false,
     holders: null,
     launchpad: null,
-  };
+  });
+}
+
+function definedEntries(source: object | null | undefined): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!source) return out;
+  for (const [key, value] of Object.entries(source)) {
+    if (value != null) out[key] = value as number;
+  }
+  return out;
 }
 
 function merge(existing: LiveToken | undefined, incoming: Partial<LiveToken> & { chain: string; tokenAddress: string }): LiveToken {
@@ -278,37 +304,81 @@ function merge(existing: LiveToken | undefined, incoming: Partial<LiveToken> & {
   // learned from another provider — that is how unrelated tickers used to win.
   const meta = (v: string | null | undefined): string | null =>
     v == null || v.trim() === "" || v.trim() === "?" ? null : v;
-  // Append price ticks to a capped history for live sparklines.
+  // Validate incoming market fields BEFORE they can displace verified values.
+  // The candidate overlays incoming values on the base so cross-field checks
+  // (market cap vs FDV) still work; a rejected incoming value falls back to
+  // the last verified base value instead of nulling both.
+  const candidate = sanitizeToken({
+    ...base,
+    priceUsd: incoming.priceUsd ?? base.priceUsd,
+    marketCapUsd: incoming.marketCapUsd ?? base.marketCapUsd,
+    fdvUsd: incoming.fdvUsd ?? base.fdvUsd,
+    liquidityUsd: incoming.liquidityUsd ?? base.liquidityUsd,
+    volume: { ...base.volume, ...definedEntries(incoming.volume) } as LiveToken["volume"],
+    change: { ...base.change, ...definedEntries(incoming.change) } as LiveToken["change"],
+    txns: incoming.txns ?? base.txns,
+  });
+  const priceUsd = incoming.priceUsd != null ? candidate.priceUsd ?? base.priceUsd : base.priceUsd;
+  const marketCapUsd = incoming.marketCapUsd != null ? candidate.marketCapUsd ?? base.marketCapUsd : base.marketCapUsd;
+  const fdvUsd = incoming.fdvUsd != null ? candidate.fdvUsd ?? base.fdvUsd : base.fdvUsd;
+  const liquidityUsd = incoming.liquidityUsd != null ? candidate.liquidityUsd ?? base.liquidityUsd : base.liquidityUsd;
+
+  const volume = { ...base.volume };
+  for (const key of Object.keys(volume) as (keyof LiveToken["volume"])[]) {
+    if (incoming.volume?.[key] != null) volume[key] = candidate.volume[key] ?? base.volume[key];
+  }
+  const change = { ...base.change };
+  for (const key of Object.keys(change) as (keyof LiveToken["change"])[]) {
+    if (incoming.change?.[key] != null) change[key] = candidate.change[key] ?? base.change[key];
+  }
+
+  // Append validated price ticks to a capped history for live sparklines.
   let priceHistory = base.priceHistory;
-  if (incoming.priceUsd != null && Number.isFinite(incoming.priceUsd) && incoming.priceUsd > 0) {
+  const nextPrice = incoming.priceUsd != null ? candidate.priceUsd : null;
+  if (nextPrice != null) {
     const last = priceHistory?.[priceHistory.length - 1];
-    if (last == null || Math.abs(incoming.priceUsd - last) / last > 0.0005) {
-      priceHistory = [...(priceHistory ?? []), incoming.priceUsd].slice(-40);
+    if (last == null || Math.abs(nextPrice - last) / last > 0.0005) {
+      priceHistory = [...(priceHistory ?? []), nextPrice].slice(-40);
     }
   }
-  return {
+
+  // Freshness tracks verified market data, not merely any provider touch:
+  // a corrupt payload that gets rejected must not make a stale row look fresh.
+  const marketRefreshed =
+    (incoming.priceUsd != null && candidate.priceUsd != null) ||
+    (incoming.marketCapUsd != null && candidate.marketCapUsd != null) ||
+    (incoming.fdvUsd != null && candidate.fdvUsd != null);
+
+  const merged = sanitizeToken({
     ...base,
     poolAddress: pick(incoming.poolAddress, base.poolAddress),
     dex: pick(incoming.dex, base.dex),
     name: meta(pick(incoming.name, base.name)) ?? base.name,
     symbol: meta(pick(incoming.symbol, base.symbol)) ?? base.symbol,
     imageUrl: pick(incoming.imageUrl, base.imageUrl),
-    priceUsd: pick(incoming.priceUsd, base.priceUsd),
-    marketCapUsd: pick(incoming.marketCapUsd, base.marketCapUsd),
-    fdvUsd: pick(incoming.fdvUsd, base.fdvUsd),
-    liquidityUsd: pick(incoming.liquidityUsd, base.liquidityUsd),
-    volume: { ...base.volume, ...Object.fromEntries(Object.entries(incoming.volume ?? {}).filter(([, v]) => v != null)) } as LiveToken["volume"],
-    change: { ...base.change, ...Object.fromEntries(Object.entries(incoming.change ?? {}).filter(([, v]) => v != null)) } as LiveToken["change"],
-    txns: incoming.txns ?? base.txns,
+    priceUsd,
+    marketCapUsd,
+    fdvUsd,
+    liquidityUsd,
+    volume,
+    change,
+    txns: incoming.txns != null ? candidate.txns : base.txns,
     createdAt: pick(incoming.createdAt, base.createdAt),
     discoveredAt: base.discoveredAt,
-    updatedAt: now,
+    updatedAt: existing == null || marketRefreshed ? now : base.updatedAt,
     source: incoming.source ?? base.source,
     boosted: base.boosted || incoming.boosted === true,
     holders: pick(incoming.holders, base.holders),
     launchpad: pick(incoming.launchpad, base.launchpad),
     priceHistory,
-  };
+  });
+  // The final record holds only validated fields, so re-deriving flags from it
+  // would always be empty. Carry the flags raised while validating this touch
+  // (with the sanitized final verdict) so diagnostics and snapshots can tell
+  // which rows had provider fields rejected.
+  return candidate.qualityFlags?.length
+    ? { ...merged, qualityFlags: [...new Set([...candidate.qualityFlags, ...merged.qualityFlags])] }
+    : merged;
 }
 
 function enqueue(token: LiveToken) {
@@ -362,6 +432,7 @@ export function recordLiveTrade(trade: LiveTrade): LiveTrade | null {
   noteTokenActivity(key);
   const list = tradeBuffer.get(key) ?? [];
   if (list.some((t) => t.txHash === trade.txHash && t.side === trade.side && t.timestamp === trade.timestamp)) {
+    counters.duplicateTrades += 1;
     return null;
   }
   list.unshift(trade);
@@ -534,8 +605,9 @@ export function liveIntervalStats(chain: string, tokenAddress: string): Interval
  * caller keeps its normal 404 behavior.
  */
 export function liveTokenDetail(chain: string, address: string): TokenDetail | null {
-  const token = store.get(keyOf(chain, address));
-  if (!token) return null;
+  const stored = store.get(keyOf(chain, address));
+  if (!stored) return null;
+  const token = sanitizeToken(stored);
   const symbol = token.symbol && token.symbol !== "?" ? token.symbol : shortAddress(token.tokenAddress, 4, 4);
   const name = token.name && token.name !== "?" && token.name !== token.tokenAddress.slice(0, token.name.length)
     ? token.name
@@ -644,7 +716,9 @@ export function searchLive(query: string, limit = 20): LiveToken[] {
   }
   // Most recently updated first.
   out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  return out.slice(0, limit);
+  // Never hand an out-of-band record (pre-fix snapshot or bus payload) to a
+  // caller without the same validation the live snapshot applies.
+  return out.slice(0, limit).map((t) => sanitizeToken(t));
 }
 
 export function liveStats() {
@@ -660,6 +734,30 @@ export function liveStats() {
 
 export function providerStatuses(): ProviderStatus[] {
   return [...providers.values()];
+}
+
+/**
+ * Operationally useful quality counters computed from the live store, so
+ * health checks can distinguish "rows exist" from "rows are trustworthy and
+ * fresh" without exposing any provider secrets. Computed on demand; the store
+ * is capped at MAX_TOKENS and sanitizeToken is cheap.
+ */
+export function liveQualitySummary(now = Date.now()) {
+  let verified = 0;
+  let partial = 0;
+  let unverified = 0;
+  let stale = 0;
+  let quarantined = 0;
+  for (const raw of store.values()) {
+    const token = sanitizeToken(raw, { preserveFlags: true });
+    if (token.dataQuality === "verified") verified += 1;
+    else if (token.dataQuality === "partial") partial += 1;
+    else unverified += 1;
+    if ((token.qualityFlags?.length ?? 0) > 0) quarantined += 1;
+    const updated = new Date(token.updatedAt).getTime();
+    if (!Number.isFinite(updated) || now - updated > MAX_TRENDING_AGE_MS) stale += 1;
+  }
+  return { total: store.size, verified, partial, unverified, stale, quarantined };
 }
 
 /**
@@ -687,47 +785,65 @@ function isEstablishedMajor(t: {
 
 /** Snapshot for initial page load. */
 export function liveSnapshot(view: "new-pairs" | "new-pools" | "new-tokens" | "trenches" | "trending" | "callouts" | "all", limit = 200): LiveToken[] {
-  const all = [...store.values()].filter((t) => !isEstablishedMajor(t));
   const now = Date.now();
+  // Final guard: even an old snapshot or an out-of-band write is cleaned
+  // before it can reach an API response. Sanitization is idempotent.
+  const all = [...store.values()]
+    .map((t) => sanitizeToken(t, { preserveFlags: true }))
+    .filter((t) => !isEstablishedMajor(t));
   // "New" views only cover pairs actually created recently. Established
   // blue chips stay in All/Trending instead of polluting launch feeds.
-  const newCutoff = now - 7 * 24 * 3600_000;
+  const newCutoff = now - LAUNCH_WINDOW_MS;
   const createdAtMs = (token: LiveToken) => {
     const raw = token.createdAt ?? token.discoveredAt;
     const ms = raw ? new Date(raw).getTime() : NaN;
     return Number.isFinite(ms) ? ms : 0;
   };
+  const verifiedLaunch = (token: LiveToken) =>
+    token.poolAddress != null &&
+    token.createdAt != null &&
+    createdAtMs(token) >= newCutoff &&
+    token.priceUsd != null &&
+    token.dataQuality !== "unverified";
+  const byNewest = (a: LiveToken, b: LiveToken) => createdAtMs(b) - createdAtMs(a);
   switch (view) {
     case "new-pairs":
-      // A pair exists only when a poolAddress and an on-chain creation time
-      // were resolved. Unknown-age rows stay out of launch feeds rather than
-      // pretending they just appeared.
-      return all
-        .filter((t) => t.poolAddress != null && t.createdAt != null && createdAtMs(t) >= newCutoff)
-        .sort((a, b) => createdAtMs(b) - createdAtMs(a))
-        .slice(0, limit);
+      // A pair exists only when a poolAddress, an on-chain creation time and
+      // a validated price were resolved. Unverified/ghost rows stay out.
+      return all.filter(verifiedLaunch).sort(byNewest).slice(0, limit);
     case "new-pools":
       // Strictly the last 24 hours, so this stays a "just opened" view even
       // while the wider New Pairs feed covers a week.
       return all
-        .filter((t) => t.poolAddress != null && t.createdAt != null && createdAtMs(t) >= now - 24 * 3600_000)
-        .sort((a, b) => createdAtMs(b) - createdAtMs(a))
+        .filter((t) => verifiedLaunch(t) && createdAtMs(t) >= now - 24 * 3600_000)
+        .sort(byNewest)
         .slice(0, limit);
     case "new-tokens":
       // Token launches — ranked by on-chain creation time. Announcements
-      // without a verifiable creation time stay out of the launch feed.
+      // without a verifiable creation time or validated price stay out.
       return all
-        .filter((t) => t.createdAt != null && createdAtMs(t) >= newCutoff)
-        .sort((a, b) => createdAtMs(b) - createdAtMs(a))
+        .filter((t) => t.createdAt != null && createdAtMs(t) >= newCutoff && t.priceUsd != null && t.dataQuality !== "unverified")
+        .sort(byNewest)
         .slice(0, limit);
     case "all":
+      // A general market list still requires a real, tradable pool. Rows
+      // whose valuation arrived without any liquidity (e.g. a Gecko FDV-only
+      // attachment with a null pool) stay out of rankings instead of topping
+      // them; partial FDV rows with a live pool remain, labelled as FDV.
       return all
+        .filter(isMarketListEligible)
         .sort((a, b) => (displayMarketCap(b.marketCapUsd, b.fdvUsd)?.value ?? 0) - (displayMarketCap(a.marketCapUsd, a.fdvUsd)?.value ?? 0))
         .slice(0, limit);
     case "trenches": {
-      const fresh = all.filter((t) => now - new Date(t.discoveredAt).getTime() < 2 * 3600_000);
-      const hot = [...all].sort((a, b) => (b.volume.h1 ?? 0) - (a.volume.h1 ?? 0)).slice(0, Math.floor(limit / 3));
-      const gainers = [...all].filter((t) => (t.change.h1 ?? 0) > 0).sort((a, b) => (b.change.h1 ?? 0) - (a.change.h1 ?? 0)).slice(0, Math.floor(limit / 3));
+      const fresh = all
+        .filter((t) => t.priceUsd != null && t.dataQuality !== "unverified" && now - new Date(t.discoveredAt).getTime() < 2 * 3600_000)
+        .sort(byNewest);
+      const tradable = all.filter((t) => isTrendingEligible(t, now));
+      const hot = [...tradable].sort((a, b) => (b.volume.h1 ?? 0) - (a.volume.h1 ?? 0)).slice(0, Math.floor(limit / 3));
+      const gainers = [...tradable]
+        .filter((t) => (t.change.h1 ?? 0) > 0)
+        .sort((a, b) => (b.change.h1 ?? 0) - (a.change.h1 ?? 0))
+        .slice(0, Math.floor(limit / 3));
       const seen = new Set<string>();
       return [...fresh, ...hot, ...gainers].filter((t) => {
         const k = keyOf(t.chain, t.tokenAddress);
@@ -737,15 +853,36 @@ export function liveSnapshot(view: "new-pairs" | "new-pools" | "new-tokens" | "t
       }).slice(0, limit);
     }
     case "callouts":
-      return all.filter((t) => t.boosted).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit);
+      return all
+        .filter((t) => t.boosted && hasValidMarketSignal(t))
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .slice(0, limit);
     case "trending":
     default:
       return all
-        .map((t) => ({ t, score: (t.volume.h1 ?? 0) / Math.max(1, t.liquidityUsd ?? 1) + Math.max(0, t.change.h1 ?? 0) / 100 }))
+        .filter((t) => isTrendingEligible(t, now))
+        .map((t) => ({ t, score: trendingScore(t) }))
         .sort((a, b) => b.score - a.score)
         .slice(0, limit)
         .map((x) => x.t);
   }
+}
+
+/**
+ * Ensure the live store has had a chance to hydrate from the shared snapshot
+ * before serving a first response. Serverless instances are created cold and
+ * the snapshot read is asynchronous; without this await a cold request can
+ * return an empty list even while a warm snapshot exists, which renders as an
+ * intermittent blank market page. Bounded so a slow Redis never stalls an API
+ * request, and a no-op once this instance has any rows.
+ */
+export async function ensureLiveFeedReady(maxWaitMs = 1_500): Promise<void> {
+  ensureLiveFeed();
+  if (store.size > 0 || !seedPromise) return;
+  await Promise.race([
+    seedPromise,
+    new Promise<void>((resolve) => setTimeout(resolve, maxWaitMs)),
+  ]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -784,7 +921,11 @@ function snapshotTokens(): LiveToken[] {
 
 function hydrateFromSnapshot(tokens: LiveToken[]) {
   let added = 0;
-  for (const token of tokens) {
+  for (const raw of tokens) {
+    // Snapshots persist for 120s across deploys: sanitize on the way in so a
+    // pre-fix snapshot can never reintroduce corrupt values after release.
+    // Already-recorded rejection flags are preserved for diagnostics.
+    const token = sanitizeToken(raw, { preserveFlags: true });
     const k = keyOf(token.chain, token.tokenAddress);
     const existing = store.get(k);
     // Never let a stale snapshot overwrite fresher local state.
@@ -1027,7 +1168,10 @@ async function pollBirdeyeTrending() {
         liquidityUsd: t.liquidityUsd,
         volume: { ...emptyVolume(), h24: t.volume24hUsd },
         change: { ...emptyChange(), h24: t.priceChange24h },
-        txns: { ...emptyTxns(), h24: { buys: t.tradeCount24h ?? 0, sells: 0 } },
+        txns: {
+          ...emptyTxns(),
+          h24: { buys: t.buys24h ?? 0, sells: t.sells24h ?? 0 },
+        },
       }));
     }
     setProvider("birdeye", "polling");
@@ -1104,8 +1248,10 @@ export function ensureLiveFeed() {
   // Warm start: seed this instance's store from the shared Redis snapshot
   // published by warmer instances, then keep publishing our own view union
   // so the next cold start is never empty either.
-  void cacheGet<LiveToken[]>(SNAPSHOT_KEY)
-    .then((seed) => { if (seed?.length) hydrateFromSnapshot(seed); })
+  seedPromise = cacheGet<LiveToken[]>(SNAPSHOT_KEY)
+    .then((seed) => {
+      if (seed?.length) hydrateFromSnapshot(seed);
+    })
     .catch(() => undefined);
 
   // Recurring work every instance performs: publish the warm snapshot and,
@@ -1157,6 +1303,37 @@ export function ensureLiveFeed() {
         else if (status === "connecting") setProvider("helius", "connecting", detail);
         else if (status === "error") setProvider("helius", "error", detail);
         else setProvider("helius", "polling", detail ?? "external worker");
+      },
+      onWorkerHealth: (health, fresh) => {
+        // The worker owns the PumpPortal socket in external mode, so this
+        // process must surface the worker's feed state instead of reporting
+        // "off" just because no local key is configured.
+        if (!fresh || !health) {
+          setProvider("pumpportal", "error", "external worker heartbeat unavailable");
+          return;
+        }
+        const note = health.pumpportal ?? "";
+        const configured =
+          typeof health.pumpportalKeyConfigured === "boolean"
+            ? health.pumpportalKeyConfigured
+            : note.length > 0;
+        const blocked =
+          typeof health.pumppointerTradeBlocked === "boolean"
+            ? health.pumppointerTradeBlocked
+            : /blocked|funded|>= ?0\.02/i.test(note);
+        if (health.feeds?.pumpportal === true) {
+          setProvider(
+            "pumpportal",
+            "open",
+            !configured
+              ? "external worker feed — discovery live; PUMPPORTAL_API_KEY not set on the worker (trade stream off)"
+              : blocked
+                ? "external worker feed — discovery live; trade-watch blocked (linked wallet unfunded or key invalid)"
+                : "external worker feed — live",
+          );
+        } else if (health.feeds?.pumpportal === false) {
+          setProvider("pumpportal", "error", note ? `external worker: ${note.slice(0, 100)}` : "external worker feed down");
+        }
       },
     });
   } else {
@@ -1221,7 +1398,12 @@ export function ensureLiveFeed() {
     }, pumpPortalApiKey);
     setProvider("pumpportal", "connecting", "pump.fun real-time feed");
   } else if (!pumpPortalApiKey) {
-    setProvider("pumpportal", "off", "PUMPPORTAL_API_KEY not configured");
+    if (externalSolanaIndexer) {
+      // The Railway worker owns the socket; status arrives via worker health.
+      setProvider("pumpportal", "connecting", "external worker feed");
+    } else {
+      setProvider("pumpportal", "off", "PUMPPORTAL_API_KEY not configured");
+    }
   }
 
   // Seed the EVM swap watch-set with pools we already know about, so

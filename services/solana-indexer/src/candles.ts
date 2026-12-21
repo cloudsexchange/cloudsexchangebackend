@@ -96,7 +96,23 @@ export class CandleStore {
         existing.n += 1;
       }
       this.dirty.add(`${mint}:${iv}`);
+      this.pruneInterval(perInterval);
     }
+  }
+
+  /**
+   * Bound in-memory buckets to what flush() would write anyway. Without this,
+   * a hot mint accumulates one 1-second bucket per second forever — tens of
+   * thousands of CandlePoints per mint — and the worker's RSS grows for days.
+   * Pruning is rare (only past cap + slack) so it costs nothing on the hot path.
+   */
+  private pruneInterval(perInterval: Map<number, CandlePoint>): void {
+    if (perInterval.size <= MAX_CANDLES_PER_KEY + 120) return;
+    const keep = [...perInterval.entries()]
+      .sort((a, b) => b[0] - a[0])
+      .slice(0, MAX_CANDLES_PER_KEY);
+    perInterval.clear();
+    for (const [t, candle] of keep) perInterval.set(t, candle);
   }
 
   private evictOldest(): void {

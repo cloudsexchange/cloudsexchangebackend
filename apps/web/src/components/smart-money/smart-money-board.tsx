@@ -245,7 +245,7 @@ export function SmartMoneyBoard() {
                     <td className="num pl-3 text-[11px] text-ink-3">{index + 1}</td>
                     <td>
                       <Link href={`/trade/${row.chain}/${row.address}`} className="flex items-center gap-2">
-                        <TokenAvatar symbol={row.symbol} chain={row.chain} size={22} />
+                        <TokenAvatar symbol={row.symbol} address={row.address} chain={row.chain} size={22} />
                         <span className="min-w-0">
                           <span className="block truncate text-[12px] font-medium text-ink hover:text-brand-bright">{row.symbol}</span>
                           <span className="block max-w-[180px] truncate text-[10px] text-ink-3">{row.name}</span>

@@ -16,7 +16,9 @@ import {
   useDiscoveryFilters,
   useWatchlistKeys,
 } from "@/components/market/discovery-filters";
-import { Change, Price, TokenAvatar } from "@/components/common/format";
+import { Change, MarketCapValue, TokenAvatar } from "@/components/common/format";
+import { MAX_ABS_CHANGE_PCT } from "@/lib/market/sanitize";
+import { plausibleUsd } from "@/lib/market/plausible";
 import { cn } from "@/lib/utils";
 
 interface PoolsResponse {
@@ -44,12 +46,9 @@ const CATEGORIES: { id: TokenCategory; label: string }[] = [
   { id: "watchlist", label: "Watchlist" },
 ];
 
-function compactMc(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value) || value <= 0) return "—";
-  if (value >= 1_000_000_000) return `$${(value / 1_000_000_000).toFixed(2)}B MC`;
-  if (value >= 1_000_000) return `$${(value / 1_000_000).toFixed(2)}M MC`;
-  if (value >= 1_000) return `$${(value / 1_000).toFixed(1)}K MC`;
-  return `$${value.toFixed(0)} MC`;
+/** Pool payloads from legacy cache entries still pass through the same bounds. */
+function safePct(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) && Math.abs(value) <= MAX_ABS_CHANGE_PCT ? value : null;
 }
 
 /**
@@ -149,6 +148,7 @@ export function DiscoverRail({
       imageUrl: string | null;
       priceUsd: number | null;
       marketCapUsd: number | null;
+      fdvUsd: number | null;
       changeH24: number | null;
       isNew: boolean;
     }[] = [];
@@ -191,8 +191,11 @@ export function DiscoverRail({
         symbol: sym,
         imageUrl: fresh?.imageUrl ?? token.imageUrl ?? null,
         priceUsd: fresh?.priceUsd ?? token.priceUsd ?? null,
-        marketCapUsd: fresh?.marketCapUsd ?? fresh?.fdvUsd ?? token.marketCapUsd ?? token.fdvUsd ?? null,
-        changeH24: fresh?.change.h24 ?? token.change.h24 ?? fresh?.change.h1 ?? token.change.h1 ?? null,
+        // Never silently substitute FDV for market cap: carry both and let
+        // <MarketCapValue> label an FDV-only estimate explicitly.
+        marketCapUsd: fresh?.marketCapUsd ?? token.marketCapUsd ?? null,
+        fdvUsd: fresh?.fdvUsd ?? token.fdvUsd ?? null,
+        changeH24: safePct(fresh?.change.h24 ?? token.change.h24 ?? fresh?.change.h1 ?? token.change.h1),
         isNew: createdMs > 0 && now - createdMs < 24 * 3_600_000,
       });
     }
@@ -216,8 +219,9 @@ export function DiscoverRail({
         symbol: sym,
         imageUrl: fresh?.imageUrl ?? pool.imageUrl ?? null,
         priceUsd: fresh?.priceUsd ?? pool.priceUsd ?? null,
-        marketCapUsd: fresh?.marketCapUsd ?? fresh?.fdvUsd ?? pool.marketCapUsd ?? pool.fdvUsd ?? null,
-        changeH24: fresh?.change.h24 ?? pool.change.h24 ?? null,
+        marketCapUsd: fresh?.marketCapUsd ?? plausibleUsd(pool.marketCapUsd) ?? null,
+        fdvUsd: fresh?.fdvUsd ?? plausibleUsd(pool.fdvUsd) ?? null,
+        changeH24: safePct(fresh?.change.h24 ?? pool.change.h24),
         isNew: createdMs > 0 && now - createdMs < 24 * 3_600_000,
       });
     }
@@ -257,20 +261,23 @@ export function DiscoverRail({
       className={cn("hidden min-w-0 shrink-0 lg:block lg:w-[290px] xl:w-[310px]", className)}
       aria-label="Token discovery sidebar"
     >
-      <div className="sticky top-[68px] flex h-[calc(100dvh-108px)] flex-col overflow-hidden rounded-xl border border-white/[0.06] bg-[#0e0e15]">
-        {/* Header: Title + Unified Filter Button + Collapse */}
-        <div className="flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-white/[0.06] px-2.5">
-          <div className="flex items-center gap-1.5">
-            {category === "trenches" ? <Flame className="h-3.5 w-3.5 text-warn" /> : null}
-            <span className="text-[12.5px] font-semibold text-ink">
+      <div className="sticky top-[68px] flex h-[calc(100dvh-108px)] flex-col overflow-hidden rounded-xl border border-line bg-panel">
+        {/* Header: Title + live count + Unified Filter Button + Collapse */}
+        <div className="flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-line px-2.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {category === "trenches" ? <Flame className="h-3.5 w-3.5 shrink-0 text-warn" /> : null}
+            <span className="truncate text-[12.5px] font-semibold text-ink">
               {category === "trenches" ? "Trenches" : "Markets"}
             </span>
+            <span className="num shrink-0 rounded bg-white/[0.06] px-1 py-px text-[9.5px] font-medium text-ink-3">
+              {rows.length}
+            </span>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5">
             <DiscoveryFiltersButton filters={filters} onChange={setFilters} />
             <button
               onClick={() => setCollapsed(true)}
-              className="focus-ring grid h-7 w-7 place-items-center rounded-lg text-ink-3 transition-colors hover:bg-white/[0.06] hover:text-ink"
+              className="focus-ring grid h-7 w-7 place-items-center rounded-md text-ink-3 transition-colors hover:bg-white/[0.06] hover:text-ink"
               aria-label="Collapse token sidebar"
               title="Collapse sidebar"
             >
@@ -279,17 +286,17 @@ export function DiscoverRail({
           </div>
         </div>
 
-        {/* Categories: Trending | Trenches | New pairs | Graduated | All | Watchlist */}
-        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-white/[0.06] px-2.5 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {/* Categories: segmented pill strip */}
+        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {CATEGORIES.map((tab) => (
             <button
               key={tab.id}
               onClick={() => setCategory(tab.id)}
               className={cn(
-                "shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors",
+                "focus-ring shrink-0 rounded-md px-2 py-1 text-[11px] font-medium transition-colors",
                 category === tab.id
                   ? "bg-white/[0.1] text-ink"
-                  : "text-ink-3 hover:text-ink-2",
+                  : "text-ink-3 hover:bg-white/[0.04] hover:text-ink-2",
               )}
             >
               {tab.label}
@@ -311,11 +318,11 @@ export function DiscoverRail({
           </div>
         </div>
 
-        {/* Continuous scrollable token list */}
+        {/* Continuous scrollable token list — dense FOMO-style rows */}
         {liveQuery.isLoading && poolsQuery.isLoading && rows.length === 0 ? (
-          <div className="space-y-1.5 p-2.5" aria-hidden="true">
-            {Array.from({ length: 10 }).map((_, index) => (
-              <div key={index} className="h-11 animate-pulse rounded-lg bg-white/[0.04]" />
+          <div className="space-y-1 p-2" aria-hidden="true">
+            {Array.from({ length: 12 }).map((_, index) => (
+              <div key={index} className="h-9 animate-pulse rounded-md bg-white/[0.04]" />
             ))}
           </div>
         ) : rows.length === 0 ? (
@@ -338,10 +345,10 @@ export function DiscoverRail({
                   <Link
                     href={`/trade/${row.chain}/${row.address}`}
                     className={cn(
-                      "focus-ring mx-1 flex items-center gap-2.5 rounded-lg px-2 py-2 transition-colors",
+                      "group focus-ring mx-1 flex items-center gap-2.5 rounded-md px-2 py-1.5 transition-colors",
                       isSelected
-                        ? "bg-white/[0.08] ring-1 ring-white/[0.08]"
-                        : "hover:bg-white/[0.04]",
+                        ? "bg-brand-dim ring-1 ring-brand/40"
+                        : "hover:bg-white/[0.045]",
                     )}
                     aria-label={`${row.symbol} — open token page`}
                   >
@@ -349,26 +356,29 @@ export function DiscoverRail({
                       symbol={row.symbol}
                       imageUrl={row.imageUrl}
                       address={row.address}
-                      size={30}
+                      chain={row.chain}
+                      size={28}
                     />
                     <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-1">
+                      <span className="flex items-center gap-1.5">
                         <span className="truncate text-[12.5px] font-semibold leading-tight text-ink">
                           {row.symbol}
                         </span>
                         {row.isNew ? (
-                          <span className="rounded bg-up/15 px-1 py-px text-[9px] font-medium text-up">NEW</span>
+                          <span className="shrink-0 rounded-sm bg-up/15 px-1 py-px text-[8.5px] font-semibold leading-none text-up">
+                            NEW
+                          </span>
                         ) : null}
                       </span>
-                      <span className="num mt-0.5 block text-[10.5px] leading-tight text-ink-3">
-                        <Price value={row.priceUsd} />
+                      <span className="num mt-0.5 block truncate text-[10.5px] leading-tight text-ink-3">
+                        {row.name}
                       </span>
                     </span>
                     <span className="shrink-0 text-right">
-                      <span className="num block text-[12px] font-medium leading-tight text-ink">
-                        {compactMc(row.marketCapUsd)}
+                      <span className="block text-[12px] font-medium leading-tight text-ink">
+                        <MarketCapValue marketCapUsd={row.marketCapUsd} fdvUsd={row.fdvUsd} />
                       </span>
-                      <span className="mt-0.5 block text-[10.5px] leading-tight">
+                      <span className="num mt-0.5 block text-[10.5px] leading-tight">
                         <Change value={row.changeH24} digits={2} />
                       </span>
                     </span>

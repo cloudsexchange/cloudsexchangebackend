@@ -119,10 +119,12 @@ const compactUsd = (value: number | null) => {
   if (value == null || !Number.isFinite(value)) return "—";
   const abs = Math.abs(value);
   const sign = value < 0 ? "-" : "";
-  if (abs >= 1_000_000_000) return `${sign}$${(abs / 1_000_000_000).toFixed(2)}B`;
-  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
-  if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(1)}K`;
-  return `${sign}$${abs.toFixed(2)}`;
+  const trim = (formatted: string, suffix: "K" | "M" | "B") =>
+    formatted.replace(/\.0(K|M|B)$/, suffix);
+  if (abs >= 1_000_000_000) return `${sign}${trim(`$${(abs / 1_000_000_000).toFixed(1)}B`, "B")}`;
+  if (abs >= 1_000_000) return `${sign}${trim(`$${(abs / 1_000_000).toFixed(1)}M`, "M")}`;
+  if (abs >= 1_000) return `${sign}${trim(`$${(abs / 1_000).toFixed(1)}K`, "K")}`;
+  return `${sign}$${abs.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 };
 
 const compactCount = (value: number | null) => {

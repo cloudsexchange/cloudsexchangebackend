@@ -5,26 +5,13 @@
 
 const bool = (v: string | undefined) => v === "true" || v === "1";
 
+import { resolvePrivyAppId } from "./auth/privy-app-id";
+
 /**
- * Resolve the Privy app ID from environment. PRIVY_APP_ID may be set to a
- * base64-encoded JSON config object instead of a plain app ID string. In that
- * case, extract the `appId` / `privyAppId` field from the decoded object.
+ * Resolve the Privy app ID from environment. PRIVY_APP_ID may be a plain app
+ * ID or a base64/base64url-encoded JSON config object; the shared resolver
+ * handles all variants and returns candidates (decoded first, then raw).
  */
-function resolvePrivyAppId(): string | null {
-  const raw = process.env.PRIVY_APP_ID ?? process.env.NEXT_PUBLIC_PRIVY_APP_ID;
-  if (!raw) return null;
-  if (raw.startsWith("eyJ") || raw.startsWith("{")) {
-    try {
-      const decoded = raw.startsWith("eyJ")
-        ? JSON.parse(Buffer.from(raw, "base64url").toString("utf8"))
-        : JSON.parse(raw);
-      return (decoded.appId ?? decoded.privyAppId ?? null) as string | null;
-    } catch {
-      return raw;
-    }
-  }
-  return raw;
-}
 
 export interface PublicConfig {
   appUrl: string;
@@ -99,8 +86,18 @@ export function getPublicConfig(): PublicConfig {
   },
     wallets: {
       walletConnectProjectId: process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID ?? null,
-      embeddedProvider: resolvePrivyAppId() ? "privy" : process.env.TURNKEY_ORGANIZATION_ID ? "turnkey" : null,
-      privyAppId: resolvePrivyAppId(),
+      embeddedProvider: resolvePrivyAppId([
+        process.env.PRIVY_APP_ID,
+        process.env.NEXT_PUBLIC_PRIVY_APP_ID,
+      ])
+        ? "privy"
+        : process.env.TURNKEY_ORGANIZATION_ID
+          ? "turnkey"
+          : null,
+      privyAppId: resolvePrivyAppId([
+        process.env.PRIVY_APP_ID,
+        process.env.NEXT_PUBLIC_PRIVY_APP_ID,
+      ]),
     },
     trading: {
       feeBps: 75,

@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { withApi, json, readJson, ApiError, enforceRateLimit, clientIp } from "@/lib/api";
 import {
   fetchPrivyProfileHints,
+  getLastVerifyDiagnostic,
   privyProfileId,
   verifyPrivyAccessToken,
 } from "@/lib/auth/privy-verify";
@@ -25,21 +26,25 @@ function sanitizeHandle(value: string): string {
 
 async function ensurePrivyProfile(sub: string) {
   const store = await getStore();
-  const id = privyProfileId(sub);
-  const existing = await store.getProfileById(id);
-  if (existing) return { profile: existing, needsProfileSetup: false };
+
+  // Look up by Privy DID mapping (authoritative for repeat logins), then fall
+  // back to the legacy hash-based id for backward compatibility.
+  let profile = await store.getProfileByPrivyDid(sub);
+  if (!profile) {
+    profile = await store.getProfileById(privyProfileId(sub));
+  }
+  if (profile) {
+    return { profile, needsProfileSetup: Boolean(profile.settings?.privySetupPending) };
+  }
 
   const hints = await fetchPrivyProfileHints(sub);
   const displayName = hints.displayName ?? hints.username ?? hints.email?.split("@")[0] ?? "Trader";
-
-  // Create a minimal pending profile. The real username is chosen by the user
-  // in the profile-setup flow; this placeholder is never shown publicly.
-  const placeholderUsername = `privy_${id.slice(0, 8)}`;
+  const placeholderUsername = `privy_${sub.slice(0, 8)}`;
   const settings = { privyDid: sub, privySetupPending: true };
 
   if (store.mode === "local") {
-    const profile = await store.createProfile({
-      id,
+    const created = await store.createProfile({
+      id: privyProfileId(sub),
       username: placeholderUsername,
       displayName,
       email: hints.email,
@@ -48,18 +53,32 @@ async function ensurePrivyProfile(sub: string) {
       role: hints.email && adminEmails().includes(hints.email.toLowerCase()) ? "admin" : "user",
       settings,
     });
-    return { profile, needsProfileSetup: true };
+    return { profile: created, needsProfileSetup: true };
   }
 
-  // Supabase-backed store: profiles.id is a uuid and createProfile() is bound
-  // to a Supabase auth session, so insert through the service-role client.
+  // Supabase: profiles.id FK-references auth.users.id, so we must create a
+  // Supabase auth user first and use its real UUID as the profile id.
   const admin = createSupabaseAdminClient();
   if (!admin || !isSupabaseConfigured()) {
     throw new ApiError(503, "profile_store_unavailable", "Profile storage is not configured.");
   }
+
+  const safeSub = sub.replace(/[^a-zA-Z0-9]/g, "_");
+  const email = hints.email ?? `privy_${safeSub}@users.clouds.exchange`;
+  const { data: authUser, error: createError } = await admin.auth.admin.createUser({
+    email,
+    email_confirm: true,
+    user_metadata: { privyDid: sub },
+  });
+  if (createError) throw new ApiError(500, "profile_create_failed", createError.message);
+  const authUserId = authUser.user?.id;
+  if (!authUserId) {
+    throw new ApiError(500, "profile_create_failed", "Supabase auth user was not created.");
+  }
+
   const { error } = await admin.from("profiles").upsert(
     {
-      id,
+      id: authUserId,
       username: placeholderUsername,
       display_name: displayName,
       avatar_url: hints.avatarUrl,
@@ -72,9 +91,11 @@ async function ensurePrivyProfile(sub: string) {
     { onConflict: "id" },
   );
   if (error) throw new ApiError(500, "profile_create_failed", error.message);
-  const profile = await store.getProfileById(id);
-  if (!profile) throw new ApiError(500, "profile_create_failed", "Profile could not be loaded after creation.");
-  return { profile, needsProfileSetup: true };
+  const created = await store.getProfileById(authUserId);
+  if (!created) {
+    throw new ApiError(500, "profile_create_failed", "Profile could not be loaded after creation.");
+  }
+  return { profile: created, needsProfileSetup: true };
 }
 
 /**
@@ -91,6 +112,7 @@ export const POST = withApi(async (req, meta) => {
   const identity = await verifyPrivyAccessToken(input.accessToken);
   if (!identity) {
     const appId = process.env.PRIVY_APP_ID ?? process.env.NEXT_PUBLIC_PRIVY_APP_ID;
+    const diagnostic = getLastVerifyDiagnostic();
     if (!appId) {
       throw new ApiError(
         503,
@@ -98,7 +120,10 @@ export const POST = withApi(async (req, meta) => {
         "Authentication is not configured on the server. Please contact support.",
       );
     }
-    throw new ApiError(401, "invalid_privy_token", "The Privy session could not be verified. Sign in again.");
+    throw new ApiError(401, "invalid_privy_token", "The Privy session could not be verified. Sign in again.", {
+      stage: diagnostic.stage,
+      detail: diagnostic.detail,
+    });
   }
 
   const { profile, needsProfileSetup } = await ensurePrivyProfile(identity.sub);

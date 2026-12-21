@@ -197,6 +197,40 @@ Leave `PUMPPORTAL_API_KEY` empty to run discovery-only. `PUMPPORTAL_ENABLED=fals
 disables the feed entirely. The worker status appears as `pumpportal` in
 `/api/v1/indexer/solana/health` and in the admin diagnostics page.
 
+### Diagnosing "trade-watch blocked"
+
+Metered subscriptions (`subscribeTokenTrade` / `subscribeAccountTrade`) are
+rejected when the connection is not recognized as using an API key whose linked
+wallet holds ≥ 0.02 SOL. The same rejection covers three different causes:
+
+1. `PUMPPORTAL_API_KEY` is not set on the worker (the indexer no longer sends
+   metered subscribes without a key, so this reports cleanly instead of a
+   misleading "blocked").
+2. The key is invalid/stale.
+3. The key is valid but its linked wallet is unfunded — or is a different,
+   unfunded wallet. **An API key and its wallet are created together and cannot
+   be repointed**: funding `BXt57i…` only helps if that is the wallet the
+   deployed key is linked to. Regenerating a key mints a NEW wallet + key; the
+   old key cannot be recovered.
+
+The health payload now reports `pumpportalKeyConfigured`,
+`pumppointerTradeBlocked`, `pumpportalKeyFingerprint` (SHA-256 prefix) and
+`pumpportalLastReject` so the cause is distinguishable. Compare the fingerprint
+to the key generated for the funded wallet. To reproduce the worker's exact
+request and get the raw frames:
+
+```bash
+# locally / on the Railway service, with the exact deployed key:
+PUMPPORTAL_API_KEY=<key> npm run probe
+# exit 0 = live, 3 = blocked/funding (raw rejection printed), 2 = key missing
+```
+
+If the probe says `BLOCKED_FUNDING` and the key is the one paired with
+`BXt57i…`, verify that address is the wallet shown at key setup (not a newer
+regenerated key's wallet) and that it still holds ≥ 0.02 SOL. If the key is a
+different/regenerated key, redeploy with the key paired to the funded wallet
+(or fund that key's wallet).
+
 On Vercel, set:
 
 ```

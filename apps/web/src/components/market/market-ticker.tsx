@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/client";
 import { subscribeLiveBatched } from "@/lib/client/live-stream";
 import type { LiveToken } from "@/lib/market/live";
+import { displayMarketCap } from "@/lib/market/plausible";
 import { TokenAvatar, Price, Change } from "@/components/common/format";
 
 interface LiveSnapshot {
@@ -52,14 +53,24 @@ export function MarketTicker() {
 
   const items = useMemo(() => {
     const list = [...live.values()];
-    list.sort((a, b) => (b.marketCapUsd ?? b.fdvUsd ?? 0) - (a.marketCapUsd ?? a.fdvUsd ?? 0));
+    // Rank by display valuation (market cap first, labelled FDV fallback).
+    list.sort(
+      (a, b) =>
+        (displayMarketCap(b.marketCapUsd, b.fdvUsd)?.value ?? 0) -
+        (displayMarketCap(a.marketCapUsd, a.fdvUsd)?.value ?? 0),
+    );
     return list.slice(0, TICKER_SIZE);
   }, [live]);
 
   if (items.length === 0) {
+    const label = snapshot.isError && !snapshot.isFetching
+      ? "Markets unavailable"
+      : snapshot.isSuccess
+        ? "No live markets"
+        : "Markets syncing…";
     return (
-      <div className="flex items-center gap-2 text-[11px] text-ink-3">
-        <span>Markets syncing…</span>
+      <div className="flex items-center gap-2 text-[11px] text-ink-3" role="status">
+        <span>{label}</span>
       </div>
     );
   }

@@ -1,6 +1,6 @@
 import { withApi, enforceRateLimit, clientIp } from "@/lib/api";
 import {
-  ensureLiveFeed,
+  ensureLiveFeedReady,
   liveIntervalStats,
   liveSnapshot,
   liveStats,
@@ -24,7 +24,7 @@ export const maxDuration = 300;
  */
 export const GET = withApi(async (req, meta) => {
   await enforceRateLimit(`market:stream:${clientIp(req)}`, 30, 60, meta);
-  ensureLiveFeed();
+  await ensureLiveFeedReady();
 
   const encoder = new TextEncoder();
   let unsubscribe: (() => void) | null = null;

@@ -362,6 +362,14 @@ export class SupabaseStore implements CloudStore {
     throw new Error("Email lookup is handled by Supabase Auth.");
   }
 
+  async getProfileByPrivyDid(privyDid: string): Promise<ProfileRecord | null> {
+    const client = this.admin ?? this.db;
+    const row = await this.one(
+      client.from("profiles").select("*").filter("settings->>privyDid", "eq", privyDid).maybeSingle(),
+    );
+    return row ? profileFromRow(row as Row) : null;
+  }
+
   async createProfile(input: {
     id?: string;
     username: string;

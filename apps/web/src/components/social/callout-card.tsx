@@ -189,7 +189,7 @@ export function CalloutCard({ callout, onChanged }: { callout: CalloutView; onCh
               href={`/trade/${callout.chain}/${callout.tokenAddress}`}
               className="flex items-center gap-1.5 rounded-md border border-line bg-surface px-1.5 py-1 hover:border-line-strong"
             >
-              <TokenAvatar symbol={callout.tokenSymbol} imageUrl={callout.imageUrl} size={18} />
+              <TokenAvatar symbol={callout.tokenSymbol} imageUrl={callout.imageUrl} address={callout.tokenAddress} chain={callout.chain} size={18} />
               <span className="text-[12px] font-medium text-ink">{callout.tokenSymbol ?? shortAddress(callout.tokenAddress)}</span>
               <span className="text-[10px] uppercase text-ink-3">{chain?.shortName ?? callout.chain}</span>
             </Link>

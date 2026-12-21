@@ -49,6 +49,41 @@ describe("readConfig", () => {
     ).toBe("https://api.devnet.solana.com");
   });
 
+  it("refuses the public Solana RPC without an explicit opt-in", () => {
+    expect(() =>
+      readConfig({
+        UPSTASH_REDIS_REST_URL: base.UPSTASH_REDIS_REST_URL,
+        UPSTASH_REDIS_REST_TOKEN: base.UPSTASH_REDIS_REST_TOKEN,
+        HELIUS_RPC_URL: "https://api.mainnet.solana.com",
+        HELIUS_WS_URL: "wss://api.mainnet.solana.com",
+      }),
+    ).toThrow(ConfigError);
+  });
+
+  it("allows the public Solana RPC only with SOLANA_INDEXER_ALLOW_PUBLIC_RPC", () => {
+    const config = readConfig({
+      UPSTASH_REDIS_REST_URL: base.UPSTASH_REDIS_REST_URL,
+      UPSTASH_REDIS_REST_TOKEN: base.UPSTASH_REDIS_REST_TOKEN,
+      HELIUS_RPC_URL: "https://api.mainnet.solana.com",
+      HELIUS_WS_URL: "wss://api.mainnet.solana.com",
+      SOLANA_INDEXER_ALLOW_PUBLIC_RPC: "true",
+    });
+    expect(config.heliusRpcUrl).toBe("https://api.mainnet.solana.com");
+  });
+
+  it("does not append public RPC fallbacks when a Helius key is configured", () => {
+    const config = readConfig(base);
+    expect(config.rpcEndpoints.some((url) => url.includes("api.mainnet.solana.com"))).toBe(false);
+    expect(config.wsEndpoints.some((url) => url.includes("api.mainnet.solana.com"))).toBe(false);
+    expect(config.rpcEndpoints.some((url) => url.includes("helius-rpc.com"))).toBe(true);
+  });
+
+  it("appends public RPC fallbacks only when explicitly allowed", () => {
+    const config = readConfig({ ...base, SOLANA_INDEXER_ALLOW_PUBLIC_RPC: "true" });
+    expect(config.rpcEndpoints).toContain("https://api.mainnet.solana.com");
+    expect(config.wsEndpoints).toContain("wss://api.mainnet.solana.com");
+  });
+
   it("lists every missing required variable at once", () => {
     expect(missingOf(() => readConfig({}))).toEqual([
       "HELIUS_API_KEY",

@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowDownUp, Check, Loader2, Star, Wallet } from "lucide-react";
+import { AlertTriangle, ArrowDownUp, Check, Loader2, Star, TrendingDown, TrendingUp, Wallet } from "lucide-react";
 import { formatUnits, parseUnits } from "@clouds/core";
 import { formatUnits as formatViemUnits } from "viem";
 import type { QuoteView, PreparedSwap, TokenDetailView } from "@/lib/view-types";
@@ -241,6 +241,28 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
     }
   };
 
+  const openLimitOrder = () => {
+    if (!user) {
+      router.push(`/login?next=${encodeURIComponent(`/trade/${detail.chain.id}/${detail.token.address}`)}`);
+      return;
+    }
+    setTriggerPrice(String(detail.token.priceUsd ?? ""));
+    setOrderAmount(amount);
+    setLimitType(side === "buy" ? "limit_buy" : "limit_sell");
+    setLimitOpen(true);
+  };
+
+  const openTpSl = (kind: "take_profit" | "stop_loss") => {
+    if (!user) {
+      router.push(`/login?next=${encodeURIComponent(`/trade/${detail.chain.id}/${detail.token.address}`)}`);
+      return;
+    }
+    setTriggerPrice(String(detail.token.priceUsd ?? ""));
+    setOrderAmount(amount);
+    setLimitType(kind);
+    setLimitOpen(true);
+  };
+
   const needsAuth = !user;
   const needsWallet = !walletAddress;
   const canQuote = !needsAuth && amount.trim().length > 0;
@@ -332,10 +354,10 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
   return (
     <div className="space-y-2.5">
       {/* 1. Buy / Sell Card */}
-      <div className="rounded-xl border border-white/[0.06] bg-[#0e0e15] p-3">
+      <div className="rounded-xl border border-line bg-panel p-3">
         {/* Segmented Buy | Sell + Slippage gear */}
         <div className="flex items-center gap-2">
-          <div className="grid flex-1 grid-cols-2 rounded-xl bg-[#161622] p-1">
+          <div className="grid flex-1 grid-cols-2 rounded-xl bg-elevated p-1">
             {(["buy", "sell"] as const).map((item) => (
               <button
                 key={item}
@@ -362,7 +384,7 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
             type="button"
             onClick={() => setSlippageOpen((v) => !v)}
             className={cn(
-              "focus-ring grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-white/[0.06] bg-[#161622] text-ink-3 transition-colors hover:text-ink",
+              "focus-ring grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-white/[0.06] bg-elevated text-ink-3 transition-colors hover:text-ink",
               slippageOpen && "border-brand/50 text-brand-bright",
             )}
             title={`Slippage: ${slippageBps / 100}%`}
@@ -373,7 +395,7 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
         </div>
 
         {/* Large rounded amount input */}
-        <div className="mt-2.5 rounded-xl border border-white/[0.06] bg-[#14141f] px-3.5 py-2.5 focus-within:border-brand/50">
+        <div className="mt-2.5 rounded-xl border border-line bg-elevated px-3.5 py-2.5 focus-within:border-brand/50">
           <div className="flex items-center justify-between gap-2">
             <input
               id="trade-amount"
@@ -410,7 +432,7 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
                   setAmount(String((sellBalance * pct) / 100));
                   setQuote(null);
                 }}
-                className="num h-8 rounded-lg bg-[#161622] text-[11.5px] font-medium text-ink-2 transition-colors hover:bg-[#1e1e2d] hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+                className="num h-8 rounded-lg bg-elevated text-[11.5px] font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {pct}%
               </button>
@@ -425,7 +447,7 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
                   setAmount(String(value));
                   setQuote(null);
                 }}
-                className="num h-8 rounded-lg bg-[#161622] text-[11.5px] font-medium text-ink-2 transition-colors hover:bg-[#1e1e2d] hover:text-ink"
+                className="num h-8 rounded-lg bg-elevated text-[11.5px] font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink"
               >
                 {value}
               </button>
@@ -437,7 +459,7 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
                 setAmount(String(Math.max(0, sellBalance - 0.01)));
                 setQuote(null);
               }}
-              className="h-8 rounded-lg bg-[#161622] text-[11.5px] font-medium text-ink-2 transition-colors hover:bg-[#1e1e2d] hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+              className="h-8 rounded-lg bg-elevated text-[11.5px] font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
             >
               MAX
             </button>
@@ -446,7 +468,7 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
 
         {/* Collapsible slippage settings */}
         {slippageOpen ? (
-          <div className="mt-2 flex items-center gap-1.5 rounded-xl bg-[#14141f] p-2">
+          <div className="mt-2 flex items-center gap-1.5 rounded-xl bg-elevated p-2">
             <span className="text-[11px] text-ink-3">Slippage</span>
             <div className="ml-auto flex items-center gap-1">
               {SLIPPAGE_PRESETS.map((bps) => (
@@ -483,7 +505,7 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
 
         {/* Auth / Wallet prompts */}
         {needsAuth ? (
-          <div className="mt-2.5 rounded-xl border border-white/[0.06] bg-[#14141f] p-2.5 text-[11px] text-ink-2">
+          <div className="mt-2.5 rounded-xl border border-white/[0.06] bg-elevated p-2.5 text-[11px] text-ink-2">
             Sign in to request executable quotes.
             <Button asChild size="sm" className="mt-2 h-8 w-full rounded-xl text-[11.5px]">
               <Link href={`/login?next=${encodeURIComponent(`/trade/${detail.chain.id}/${detail.token.address}`)}`}>
@@ -492,7 +514,7 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
             </Button>
           </div>
         ) : needsWallet ? (
-          <div className="mt-2.5 rounded-xl border border-white/[0.06] bg-[#14141f] p-2.5 text-[11px] text-ink-2">
+          <div className="mt-2.5 rounded-xl border border-white/[0.06] bg-elevated p-2.5 text-[11px] text-ink-2">
             <div className="flex items-center gap-1.5 font-medium text-ink">
               <Wallet className="h-3.5 w-3.5" /> Connect a {isSolana ? "Solana" : "EVM"} wallet
             </div>
@@ -507,11 +529,16 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
           </div>
         ) : null}
 
-        {/* Primary Action Button */}
+        {/* Primary Action Button — Clouds blue for Buy, red for Sell */}
         <div className="mt-2.5">
           {!quote ? (
             <Button
-              className="h-10 w-full rounded-xl bg-brand text-[13px] font-semibold text-white hover:bg-brand-bright"
+              className={cn(
+                "h-11 w-full rounded-xl text-[13.5px] font-semibold transition-colors",
+                side === "buy"
+                  ? "bg-brand text-white hover:bg-brand-bright"
+                  : "bg-down text-white hover:bg-down/90",
+              )}
               disabled={!canQuote || quoteMutation.isPending}
               onClick={() => quoteMutation.mutate()}
             >
@@ -521,8 +548,10 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
           ) : (
             <Button
               className={cn(
-                "h-10 w-full rounded-xl text-[13px] font-semibold",
-                side === "buy" ? "bg-up text-[#031208] hover:bg-up/90" : "bg-down text-white hover:bg-down/90",
+                "h-11 w-full rounded-xl text-[13.5px] font-semibold transition-colors",
+                side === "buy"
+                  ? "bg-brand text-white hover:bg-brand-bright"
+                  : "bg-down text-white hover:bg-down/90",
               )}
               disabled={executeMutation.isPending || executionBlocked}
               onClick={() => executeMutation.mutate()}
@@ -532,7 +561,7 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
                 ? "Awaiting wallet…"
                 : executionBlocked
                   ? "Execution unavailable"
-                  : `Sign & ${side} ${detail.token.symbol}`}
+                  : `Sign & ${side === "buy" ? "Buy" : "Sell"} ${detail.token.symbol}`}
             </Button>
           )}
         </div>
@@ -566,6 +595,22 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
               className="inline-flex items-center gap-1 rounded-lg bg-white/[0.04] px-2 py-1 text-[10.5px] text-ink-2 transition-colors hover:bg-white/[0.08]"
             >
               <ArrowDownUp className="h-3 w-3" /> Limit
+            </button>
+            <button
+              type="button"
+              onClick={() => openTpSl("take_profit")}
+              className="inline-flex items-center gap-1 rounded-lg bg-white/[0.04] px-2 py-1 text-[10.5px] text-ink-2 transition-colors hover:bg-white/[0.08]"
+              title="Take profit order"
+            >
+              <TrendingUp className="h-3 w-3" /> TP
+            </button>
+            <button
+              type="button"
+              onClick={() => openTpSl("stop_loss")}
+              className="inline-flex items-center gap-1 rounded-lg bg-white/[0.04] px-2 py-1 text-[10.5px] text-ink-2 transition-colors hover:bg-white/[0.08]"
+              title="Stop loss order"
+            >
+              <TrendingDown className="h-3 w-3" /> SL
             </button>
           </div>
         </div>
@@ -636,7 +681,7 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
         ) : null}
 
         {lastSignature ? (
-          <div className="mt-2 rounded-xl border border-white/[0.06] bg-[#14141f] px-2.5 py-2 text-[11px]">
+          <div className="mt-2 rounded-xl border border-white/[0.06] bg-elevated px-2.5 py-2 text-[11px]">
             <div className="flex items-center gap-1.5 text-up">
               <Check className="h-3.5 w-3.5" /> Transaction submitted
             </div>
@@ -646,7 +691,7 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
       </div>
 
       {/* 2. About Token Section */}
-      <div className="rounded-xl border border-white/[0.06] bg-[#0e0e15] p-3">
+      <div className="rounded-xl border border-line bg-panel p-3">
         <div className="flex items-center justify-between">
           <h3 className="text-[12.5px] font-semibold text-ink">About {detail.token.symbol}</h3>
           <span className="text-[10.5px] text-ink-3">{primaryPool?.dex ?? detail.chain.shortName}</span>
@@ -675,7 +720,7 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
             { label: "6H", val: primaryPool?.change.h6 },
             { label: "24H", val: primaryPool?.change.h24 },
           ].map((item) => (
-            <div key={item.label} className="rounded-lg bg-[#14141f] px-2 py-1.5 text-center">
+            <div key={item.label} className="rounded-lg bg-elevated px-2 py-1.5 text-center">
               <div className="text-[9.5px] text-ink-3">{item.label}</div>
               <div
                 className={cn(
@@ -725,7 +770,7 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
                 href={site.url}
                 target="_blank"
                 rel="noreferrer noopener"
-                className="inline-flex items-center gap-1 rounded-lg bg-[#161622] px-2.5 py-1 text-[11px] text-ink-2 transition-colors hover:bg-[#1e1e2d] hover:text-ink"
+                className="inline-flex items-center gap-1 rounded-lg bg-elevated px-2.5 py-1 text-[11px] text-ink-2 transition-colors hover:bg-hover hover:text-ink"
               >
                 {site.label ?? "Website"}
               </a>
@@ -736,7 +781,7 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
                 href={soc.url}
                 target="_blank"
                 rel="noreferrer noopener"
-                className="inline-flex items-center gap-1 rounded-lg bg-[#161622] px-2.5 py-1 text-[11px] capitalize text-ink-2 transition-colors hover:bg-[#1e1e2d] hover:text-ink"
+                className="inline-flex items-center gap-1 rounded-lg bg-elevated px-2.5 py-1 text-[11px] capitalize text-ink-2 transition-colors hover:bg-hover hover:text-ink"
               >
                 {soc.type}
               </a>
@@ -746,10 +791,10 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
       </div>
 
       {/* 3. Your Positions Section */}
-      <div className="rounded-xl border border-white/[0.06] bg-[#0e0e15] p-3">
+      <div className="rounded-xl border border-line bg-panel p-3">
         <div className="flex items-center justify-between">
           <h3 className="text-[12.5px] font-semibold text-ink">Your positions</h3>
-          <div className="flex rounded-lg bg-[#161622] p-0.5 text-[10.5px]">
+          <div className="flex rounded-lg bg-elevated p-0.5 text-[10.5px]">
             {(["open", "closed"] as const).map((s) => (
               <button
                 key={s}
@@ -796,7 +841,7 @@ export function TradePanel({ detail }: { detail: TokenDetailView }) {
               {filteredOrders.slice(0, 5).map((order) => (
                 <li
                   key={order.id}
-                  className="flex items-center justify-between rounded-lg bg-[#14141f] px-2.5 py-2 text-[11px]"
+                  className="flex items-center justify-between rounded-lg bg-elevated px-2.5 py-2 text-[11px]"
                 >
                   <div>
                     <span className={cn("font-semibold uppercase", order.side === "buy" ? "text-up" : "text-down")}>

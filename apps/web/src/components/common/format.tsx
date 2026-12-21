@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { cn } from "@/lib/utils";
-import { displayMarketCap } from "@/lib/market/plausible";
+import { displayMarketCap, MAX_ABS_CHANGE_PCT } from "@/lib/market/plausible";
 import { formatPct, formatUsd } from "@clouds/core";
 import { TokenAvatar as TokenAvatarClient } from "@/components/common/token-avatar";
 
@@ -10,6 +10,7 @@ export function TokenAvatar(props: {
   address?: string | null;
   size?: number;
   chain?: string | null;
+  priority?: boolean;
 }) {
   return <TokenAvatarClient {...props} />;
 }
@@ -25,8 +26,10 @@ export function Change({
   className?: string;
   showZero?: boolean;
 }) {
-  if (value == null || !Number.isFinite(value)) {
-    return <span className={cn("num text-ink-3", className)}>—</span>;
+  // A percentage move beyond +/-1,000,000% is provider overflow/corruption;
+  // render unknown instead of formatting an absurd number as fact.
+  if (value == null || !Number.isFinite(value) || Math.abs(value) > MAX_ABS_CHANGE_PCT) {
+    return <span className={cn("num text-ink-3", className)}>-</span>;
   }
   if (value === 0 && !showZero) return <span className={cn("num text-ink-3", className)}>—</span>;
   return (
@@ -57,10 +60,15 @@ function formatPriceTiny(value: number): string {
 }
 
 const compactUsd = (value: number) => {
-  if (value >= 1_000_000_000) return `$${(value / 1_000_000_000).toFixed(2)}B`;
-  if (value >= 1_000_000) return `$${(value / 1_000_000).toFixed(2)}M`;
-  if (value >= 1_000) return `$${(value / 1_000).toFixed(1)}K`;
-  return `$${value.toFixed(0)}`;
+  // Binance-style abbreviations: one decimal at most, never a trailing `.0`.
+  // $1,000,000 -> "$1M", $900,000 -> "$900K", $784,800 -> "$784.8K",
+  // $100,000 -> "$100K", $1,000 -> "$1K", $750 -> "$750".
+  const trim = (formatted: string, suffix: "K" | "M" | "B") =>
+    formatted.replace(/\.0(K|M|B)$/, suffix);
+  if (value >= 1_000_000_000) return trim(`$${(value / 1_000_000_000).toFixed(1)}B`, "B");
+  if (value >= 1_000_000) return trim(`$${(value / 1_000_000).toFixed(1)}M`, "M");
+  if (value >= 1_000) return trim(`$${(value / 1_000).toFixed(1)}K`, "K");
+  return `$${value.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 };
 
 /**

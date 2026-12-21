@@ -183,7 +183,7 @@ export function IntelligenceBoard() {
               {(data?.movers[moverTab] ?? []).map((mover) => (
                 <li key={`${mover.chain}:${mover.address}`}>
                   <Link href={`/trade/${mover.chain}/${mover.address}`} className="flex items-center gap-2 px-3 py-2 hover:bg-hover/50">
-                    <TokenAvatar symbol={mover.symbol} chain={mover.chain} size={22} />
+                    <TokenAvatar symbol={mover.symbol} address={mover.address} chain={mover.chain} size={22} />
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-1.5">
                         <span className="truncate text-[12px] font-medium text-ink">{mover.symbol}</span>

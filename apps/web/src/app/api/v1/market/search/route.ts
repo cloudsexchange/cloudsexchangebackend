@@ -1,6 +1,6 @@
 import { withApi, json, enforceRateLimit, clientIp } from "@/lib/api";
 import { searchMarket } from "@/lib/market";
-import { ensureLiveFeed, searchLive } from "@/lib/market/live";
+import { ensureLiveFeedReady, searchLive } from "@/lib/market/live";
 
 export const dynamic = "force-dynamic";
 
@@ -9,7 +9,7 @@ export const GET = withApi(async (req, meta) => {
   const query = req.nextUrl.searchParams.get("q")?.trim() ?? "";
   if (query.length < 2) return json({ pools: [], live: [], query }, meta);
 
-  ensureLiveFeed();
+  await ensureLiveFeedReady();
 
   // Live store hits are instant and include tokens discovered seconds ago.
   // DexScreener provides the deep indexed search across every listed pair.

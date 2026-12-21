@@ -22,6 +22,7 @@ import { getChain } from "@clouds/core";
 import { api } from "@/lib/client";
 import { sparklinePoints, useTokenSparklines } from "@/lib/client/sparklines";
 import type { LiveToken } from "@/lib/market/live";
+import { displayMarketCap } from "@/lib/market/plausible";
 import { TokenAvatar, Price, Change, MarketCapValue } from "@/components/common/format";
 import { Sparkline } from "@/components/common/sparkline";
 import { Button } from "@/components/ui/button";
@@ -75,7 +76,7 @@ function sortValue(t: LiveToken, key: SortKey): number {
   switch (key) {
     case "volume": return t.volume.h24 ?? t.volume.h1 ?? -Infinity;
     case "liquidity": return t.liquidityUsd ?? -Infinity;
-    case "marketCap": return t.marketCapUsd ?? t.fdvUsd ?? -Infinity;
+    case "marketCap": return displayMarketCap(t.marketCapUsd, t.fdvUsd)?.value ?? -Infinity;
     case "change5m": return t.change.m5 ?? -Infinity;
     case "change15m": return t.change.m15 ?? -Infinity;
     case "change30m": return t.change.m30 ?? -Infinity;

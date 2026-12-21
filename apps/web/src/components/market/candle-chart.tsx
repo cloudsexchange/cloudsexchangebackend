@@ -279,6 +279,7 @@ export function CandleChart({
   tradeMarkers,
   intervalSeconds,
   marketCapRatio,
+  marketCapKind = "marketcap",
 }: {
   candles: Candle[];
   timeframe: Timeframe;
@@ -293,6 +294,8 @@ export function CandleChart({
   intervalSeconds?: number | null;
   /** Market cap / price ratio for toggling between Price and MCap views. */
   marketCapRatio?: number | null;
+  /** Whether the ratio is a verified market cap or an FDV-only estimate. */
+  marketCapKind?: "marketcap" | "fdv";
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
@@ -333,7 +336,7 @@ export function CandleChart({
   const dragCreateRef = useRef<{ start: ChartPoint; current: ChartPoint | null; moved: boolean; startClient: { x: number; y: number } } | null>(null);
   const markerMetaRef = useRef<Map<string, TradeMarkerInput>>(new Map());
   const fitSignatureRef = useRef<string | null>(null);
-  const priceFormatSigRef = useRef<number>(0);
+  const priceFormatSigRef = useRef<string>("");
   const suppressClickRef = useRef(0);
   const resolveClientPointRef = useRef<((clientX: number, clientY: number) => { point: ChartPoint; px: number; py: number } | null) | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
@@ -454,10 +457,17 @@ export function CandleChart({
           redrawRef.current();
         }
       }
+      // Hovering the right price scale or the time gutter yields a point but no
+      // time. Clearing the legend there made it flicker off/on every time the
+      // cursor crossed the axis. Keep the last hovered candle while the pointer
+      // is still inside the widget, and clear only when the crosshair truly
+      // leaves (no point at all).
       if (!param.time) {
-        if (legendRef.current !== null) {
-          legendRef.current = null;
-          setLegend(null);
+        if (param.point == null) {
+          if (legendRef.current !== null) {
+            legendRef.current = null;
+            setLegend(null);
+          }
         }
         return;
       }
@@ -591,15 +601,44 @@ export function CandleChart({
           : samplePrice > 0
             ? Math.min(10, Math.max(4, Math.ceil(-Math.log10(samplePrice)) + 3))
             : 2;
-    const priceFormat = { type: "price" as const, precision, minMove: 10 ** -precision };
-    if (priceFormatSigRef.current !== precision) {
-      priceFormatSigRef.current = precision;
-      candleSeries.applyOptions({ priceFormat });
-      lineSeries.applyOptions({ priceFormat });
-      areaSeries.applyOptions({ priceFormat });
+
+    // Market-cap axis: the series is scaled by the cap ratio, so axis values
+    // are market caps. Format them abbreviated ($1M / $900K / $784.8K) and put
+    // the same formatter on the live price line so the current value reads as
+    // a clean label instead of a raw 1000000. In price mode keep the precision
+    // formatter so sub-cent prices stay readable.
+    const capPrefix = marketCapKind === "fdv" ? "~$" : "$";
+    const compactAxis = (v: number) => {
+      if (!Number.isFinite(v)) return "—";
+      const trim = (formatted: string, suffix: "K" | "M" | "B") =>
+        formatted.replace(/\.0(K|M|B)$/, suffix);
+      // A price-scale margin can push the lowest visible tick below zero on
+      // wide-range charts. Format those ticks with the same compact units
+      // instead of falling through to a raw -50000000 label.
+      const sign = v < 0 ? "-" : "";
+      const abs = Math.abs(v);
+      if (abs >= 1_000_000_000) return `${sign}${trim(`${capPrefix}${(abs / 1_000_000_000).toFixed(1)}B`, "B")}`;
+      if (abs >= 1_000_000) return `${sign}${trim(`${capPrefix}${(abs / 1_000_000).toFixed(1)}M`, "M")}`;
+      if (abs >= 1_000) return `${sign}${trim(`${capPrefix}${(abs / 1_000).toFixed(1)}K`, "K")}`;
+      return `${sign}${capPrefix}${abs.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+    };
+    const isMcap =
+      scaleTarget === "mcap" && marketCapRatio != null && Number.isFinite(marketCapRatio) && marketCapRatio > 0;
+    const priceFormat = isMcap
+      ? ({ type: "custom", formatter: (p: number) => compactAxis(p) } as const)
+      : ({ type: "price", precision, minMove: 10 ** -precision } as const);
+    const formatSig = isMcap ? `${marketCapKind}:${precision}:${marketCapKind === "fdv" ? "fdv" : "mc"}` : `price:${precision}`;
+    if (priceFormatSigRef.current !== formatSig) {
+      priceFormatSigRef.current = formatSig;
+      candleSeries.applyOptions({ priceFormat: priceFormat as never });
+      lineSeries.applyOptions({ priceFormat: priceFormat as never });
+      areaSeries.applyOptions({ priceFormat: priceFormat as never });
     }
 
-    // Current-price line tracks the last close (or live-ticked close).
+    // Current-price line tracks the last close in the active scale
+    // (`connected` is already scaled by the cap ratio in mcap mode) so it
+    // aligns with the series and the axis/price-line label uses the matching
+    // compact formatter instead of a raw value.
     const lastClose = connected[connected.length - 1]?.close;
     if (lastClose != null && Number.isFinite(lastClose)) {
       if (!priceLineRef.current) {
@@ -647,7 +686,7 @@ export function CandleChart({
       fitSignatureRef.current = fitSig;
       chartRef.current?.timeScale().fitContent();
     }
-  }, [candles, timeframe, scaleTarget, marketCapRatio]);
+  }, [candles, timeframe, scaleTarget, marketCapRatio, marketCapKind]);
 
   /* ---------------- indicators ---------------- */
 
@@ -2131,7 +2170,7 @@ export function CandleChart({
       </div>
 
       <div className="relative flex min-w-0 flex-1 flex-col">
-        <div className="flex flex-wrap items-center gap-1 border-b border-white/[0.06] bg-[#0e0e16] px-2.5 py-1.5">
+        <div className="flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-white/[0.06] bg-[#0e0e16] px-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <div className="flex items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="group" aria-label="Chart timeframe">
             {TIMEFRAMES.map((item) => (
               <button
@@ -2187,7 +2226,7 @@ export function CandleChart({
                     scaleTarget === "mcap" ? "bg-white/[0.1] font-medium text-ink" : "text-ink-3 hover:text-ink-2",
                   )}
                 >
-                  MCap
+                  {marketCapKind === "fdv" ? "FDV" : "MCap"}
                 </button>
               </div>
             ) : null}
@@ -2281,20 +2320,7 @@ export function CandleChart({
                 />
               ) : null;
             })()}
-            {legend ? (
-              <div className="num hidden items-center gap-2 text-[10px] text-ink-3 md:flex">
-                <span>O <span className="text-ink-2">{legend.open.toPrecision(5)}</span></span>
-                <span>H <span className="text-up">{legend.high.toPrecision(5)}</span></span>
-                <span>L <span className="text-down">{legend.low.toPrecision(5)}</span></span>
-                <span>
-                  {scaleTarget === "mcap" ? "MC" : "C"}
-                  <span className="text-ink-2">{legend.close.toPrecision(5)}</span>
-                </span>
-                <span className="hidden lg:inline">{timeLabel}</span>
-              </div>
-            ) : (
-              <span className="text-[10px] text-ink-3">Live OHLCV</span>
-            )}
+            <span className="num text-[10px] text-ink-3">Live OHLCV</span>
             <Button variant="ghost" size="icon-sm" onClick={() => void toggleFullscreen()} aria-label="Toggle fullscreen chart">
               {fullscreen ? <Minimize2Icon /> : <Maximize2Icon />}
             </Button>
@@ -2377,6 +2403,15 @@ export function CandleChart({
             onPointerUp={onPointerUp}
             onPointerLeave={() => { hoverRef.current = null; }}
           />
+          {legend ? (
+            <div className="pointer-events-none absolute left-2 top-1 hidden items-center gap-2 text-[10px] text-ink-3 md:flex">
+              <span>O <span className="text-ink-2">{legend.open.toPrecision(5)}</span></span>
+              <span>H <span className="text-up">{legend.high.toPrecision(5)}</span></span>
+              <span>L <span className="text-down">{legend.low.toPrecision(5)}</span></span>
+              <span>{scaleTarget === "mcap" ? (marketCapKind === "fdv" ? "FDV" : "MC") : "C"}<span className="text-ink-2">{legend.close.toPrecision(5)}</span></span>
+              <span className="hidden lg:inline">{timeLabel}</span>
+            </div>
+          ) : null}
           {candles.length === 0 && !loading ? (
             <div className="pointer-events-none absolute inset-0 grid place-items-center bg-panel/70 p-6 text-center">
               <div>

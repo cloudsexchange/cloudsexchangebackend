@@ -290,23 +290,53 @@ async function fetchPriceBatch(batch: string[]): Promise<Record<string, DexPrice
           { timeoutMs: 10_000, retries: 1 },
         );
         const out: Record<string, DexPrice> = {};
+        const requested = new Set(batch.map((a) => a.toLowerCase()));
         for (const pair of response.pairs ?? []) {
-          const key = pair.baseToken.address;
-          const price = num(pair.priceUsd);
           const liquidity = num(pair.liquidity?.usd) ?? 0;
-          const existing = out[key];
-          if (!existing || liquidity > (existing.liquidityUsd ?? 0)) {
-            out[key] = {
-              priceUsd: price,
-              marketCapUsd: num(pair.marketCap),
-              liquidityUsd: num(pair.liquidity?.usd),
+          const volume24h = num(pair.volume?.h24);
+          const imageUrl = pair.info?.imageUrl ?? null;
+          const poolAddress = pair.pairAddress;
+          const basePrice = num(pair.priceUsd);
+          const native = num(pair.priceNative);
+          // A requested token can sit on either side of a pair. priceUsd is
+          // always the BASE token's USD price; for a quote-side token the USD
+          // price is baseUsd / priceNative (native = base priced in quote).
+          const sides: { address: string; symbol: string | null; name: string | null; priceUsd: number | null; change24h: number | null }[] = [];
+          if (requested.has(pair.baseToken.address.toLowerCase())) {
+            sides.push({
+              address: pair.baseToken.address,
               symbol: pair.baseToken.symbol,
               name: pair.baseToken.name,
-              imageUrl: pair.info?.imageUrl ?? null,
+              priceUsd: basePrice,
               change24h: num(pair.priceChange?.h24),
-              volume24h: num(pair.volume?.h24),
-              poolAddress: pair.pairAddress,
-            };
+            });
+          }
+          if (requested.has(pair.quoteToken.address.toLowerCase())) {
+            sides.push({
+              address: pair.quoteToken.address,
+              symbol: pair.quoteToken.symbol,
+              name: pair.quoteToken.name,
+              priceUsd: basePrice != null && native != null && native > 0 ? basePrice / native : null,
+              // priceChange describes the base leg; meaningless for the quote side.
+              change24h: null,
+            });
+          }
+          for (const side of sides) {
+            const key = side.address;
+            const existing = out[key];
+            if (!existing || liquidity > (existing.liquidityUsd ?? 0)) {
+              out[key] = {
+                priceUsd: side.priceUsd,
+                marketCapUsd: num(pair.marketCap),
+                liquidityUsd: num(pair.liquidity?.usd),
+                symbol: side.symbol,
+                name: side.name,
+                imageUrl,
+                change24h: side.change24h,
+                volume24h,
+                poolAddress,
+              };
+            }
           }
         }
         return out;

@@ -199,7 +199,7 @@ export function WithdrawModal({ open, onClose, chain, walletAddress }: WithdrawM
                         asset?.key === item.key ? "border-brand/50 bg-brand-dim/40" : "border-line bg-surface hover:border-line-strong",
                       )}
                     >
-                      <TokenAvatar symbol={item.symbol} imageUrl={item.imageUrl} size={24} />
+                      <TokenAvatar symbol={item.symbol} imageUrl={item.imageUrl} address={item.mint} chain={item.chain} size={24} />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[12px] font-medium text-ink">{item.symbol ?? shortAddress(item.mint, 4, 4)}</span>
                         <span className="num block text-[10px] text-ink-3">{fmtAmount(item.uiAmount)}</span>

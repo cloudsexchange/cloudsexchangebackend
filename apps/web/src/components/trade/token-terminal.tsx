@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Check, ChevronRight, Copy, ExternalLink, Loader2, RefreshCw, Share2 } from "lucide-react";
-import { getChain, shortAddress } from "@clouds/core";
+import { getChain, getAsset, ASSETS, shortAddress } from "@clouds/core";
 import type { CalloutView, TokenDetailView } from "@/lib/view-types";
 import type { Candle, MarketTrade, Timeframe } from "@/lib/market/types";
 import { SECOND_TIMEFRAMES, TIMEFRAMES, timeframeSeconds } from "@/lib/market/types";
@@ -14,7 +14,9 @@ import { liveLatencyStats, subscribeLiveBatched } from "@/lib/client/live-stream
 import type { LiveLatencyStats } from "@/lib/client/live-stream";
 import { earlyBuyers, topTraders } from "@/lib/market/trade-stats";
 import { useSession } from "@/components/session-provider";
-import { Change, Price, TokenAvatar } from "@/components/common/format";
+import { Change, MarketCapValue, Price, TokenAvatar } from "@/components/common/format";
+import { displayMarketCap } from "@/lib/market/plausible";
+import { MAX_ABS_CHANGE_PCT } from "@/lib/market/sanitize";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -29,14 +31,19 @@ import { toast } from "sonner";
 
 const compact = (value: number | null | undefined) => {
   if (value == null || !Number.isFinite(value)) return "—";
-  if (value >= 1_000_000_000) return `$${(value / 1_000_000_000).toFixed(2)}B`;
-  if (value >= 1_000_000) return `$${(value / 1_000_000).toFixed(2)}M`;
-  if (value >= 1_000) return `$${(value / 1_000).toFixed(1)}K`;
-  return `$${value.toFixed(2)}`;
+  const trim = (formatted: string, suffix: "K" | "M" | "B") =>
+    formatted.replace(/\.0(K|M|B)$/, suffix);
+  if (value >= 1_000_000_000) return trim(`$${(value / 1_000_000_000).toFixed(1)}B`, "B");
+  if (value >= 1_000_000) return trim(`$${(value / 1_000_000).toFixed(1)}M`, "M");
+  if (value >= 1_000) return trim(`$${(value / 1_000).toFixed(1)}K`, "K");
+  return `$${value.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 };
 
 const num = (value: number | null | undefined) =>
   value == null ? "—" : value.toLocaleString("en-US", { maximumFractionDigits: 0 });
+
+const safePct = (value: number | null | undefined): number | null =>
+  value != null && Number.isFinite(value) && Math.abs(value) <= MAX_ABS_CHANGE_PCT ? value : null;
 
 const TIMEFRAME_STORAGE_KEY = "clouds.chart.timeframe";
 
@@ -65,6 +72,7 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
   const [tradeFilter, setTradeFilter] = useState<"all" | "buy" | "sell">("all");
   const knownTradesRef = useRef<Set<string> | null>(null);
   const [liveTrades, setLiveTrades] = useState<LiveTrade[]>([]);
+  const [liveTokenSnap, setLiveTokenSnap] = useState<LiveToken | null>(null);
   const [latency, setLatency] = useState<LiveLatencyStats | null>(null);
 
   const detailQuery = useQuery({
@@ -171,6 +179,7 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
         if (event.type !== "upsert" || !event.token) continue;
         const t = event.token;
         if (`${t.chain}:${t.tokenAddress}`.toLowerCase() !== key) continue;
+        setLiveTokenSnap(t);
         if (t.priceUsd != null && Number.isFinite(t.priceUsd)) {
           tick = { priceUsd: t.priceUsd, at: Date.now() };
         }
@@ -213,7 +222,10 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
   }, [chain, address]);
 
   // Reset streamed prints when navigating between tokens.
-  useEffect(() => setLiveTrades([]), [chain, address]);
+  useEffect(() => {
+    setLiveTrades([]);
+    setLiveTokenSnap(null);
+  }, [chain, address]);
 
   // Refresh the rolling SSE latency readout (browser receipt vs event time).
   useEffect(() => {
@@ -323,6 +335,19 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
     [trades, tradeFilter],
   );
 
+  // Instant token identity: try the local registry first so the symbol/name
+  // render without waiting for the detail API. Falls back to the short address.
+  const instantToken = useMemo(() => {
+    const asset = getAsset(address); // address may be a symbol for known tokens
+    if (asset) return { symbol: asset.symbol, name: asset.name, imageUrl: asset.imageUrl };
+    // Try matching by contract address across all chains
+    for (const def of ASSETS) {
+      const entry = def.chains.find((t) => t.address && t.address.toLowerCase() === address.toLowerCase());
+      if (entry) return { symbol: def.symbol, name: def.name, imageUrl: entry.imageUrl ?? def.imageUrl };
+    }
+    return { symbol: shortAddress(address, 6, 6), name: chainDef?.name ?? chain, imageUrl: null };
+  }, [address, chainDef]);
+
   if (detailQuery.isLoading) {
     return (
       <div className="grid gap-2.5 lg:grid-cols-[285px_minmax(0,1fr)_305px] xl:grid-cols-[305px_minmax(0,1fr)_316px]">
@@ -358,8 +383,24 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
   const { token } = detail;
   const explorer = detail.chain.explorer;
 
+  // Token identity renders instantly from the local registry, then updates
+  // with detail data once the API resolves.
+  const symbol = token?.symbol ?? instantToken.symbol;
+  const name = token?.name ?? instantToken.name;
+  const tokenImageUrl = token?.imageUrl ?? instantToken.imageUrl;
+
   // Instant price: prefer the freshest live tick, fall back to the last poll.
   const displayPrice = liveTick?.priceUsd ?? token.priceUsd;
+  // Canonical valuation: circulating market cap when coherent, otherwise the
+  // FDV estimate — carried with its kind so header and chart axis label it
+  // honestly (~$… FDV) instead of presenting FDV as verified market cap.
+  const capSource = displayMarketCap(
+    liveTokenSnap?.marketCapUsd ?? token?.marketCapUsd ?? null,
+    liveTokenSnap?.fdvUsd ?? token?.fdvUsd ?? null,
+  );
+  const headerMarketCap = capSource?.value ?? null;
+  const capKind = capSource?.kind ?? "marketcap";
+  const ratioMarketCap = headerMarketCap;
 
   return (
     <div className="grid gap-2.5 lg:grid-cols-[285px_minmax(0,1fr)_305px] xl:grid-cols-[305px_minmax(0,1fr)_316px]">
@@ -368,15 +409,15 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
 
       {/* Column 2: Center Token Header + Main Chart + Tabbed Analytics */}
       <div className="flex min-w-0 flex-col gap-2.5">
-        {/* Compact Horizontal Token Header */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-white/[0.06] bg-[#0e0e15] px-3 py-2">
+        {/* Compact horizontal token header — identity left, dense metric strip right */}
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-xl border border-line bg-panel px-3 py-2">
           <div className="flex min-w-0 items-center gap-2.5">
-            <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} address={token.address} size={34} />
+            <TokenAvatar symbol={symbol} imageUrl={tokenImageUrl} address={token?.address ?? address} chain={chain} size={32} priority />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <h1 className="truncate text-[15px] font-semibold leading-tight text-ink">{token.symbol}</h1>
-                <span className="truncate text-[12px] text-ink-3">{token.name}</span>
-                <span className="rounded-md border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 text-[9.5px] font-medium uppercase text-ink-2">
+                <h1 className="truncate text-[14px] font-semibold leading-tight text-ink">{symbol}</h1>
+                <span className="truncate text-[11.5px] text-ink-3">{name}</span>
+                <span className="rounded-md border border-line bg-white/[0.04] px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-wide text-ink-2">
                   {detail.chain.shortName}
                 </span>
                 <span
@@ -390,7 +431,7 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
                   {detailQuery.isFetching ? (
                     <Loader2 className="h-2.5 w-2.5 animate-spin text-brand-bright" />
                   ) : (
-                    <span className="h-1.5 w-1.5 rounded-full bg-up" />
+                    <span className="live-dot h-1.5 w-1.5 rounded-full bg-up" />
                   )}
                 </span>
               </div>
@@ -427,21 +468,24 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
             </div>
           </div>
 
-          {/* Compact horizontal stat containers — Market Cap first (primary), then Price */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          {/* Dense metric strip — Market cap primary, then the rest, hairline-separated */}
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
             {[
-              { label: "Market cap", value: compact(token.marketCapUsd ?? token.fdvUsd) },
               {
-                label: "Price",
-                value: <Price value={displayPrice} />,
+                label: "Market cap",
+                value: (
+                  <MarketCapValue
+                    marketCapUsd={liveTokenSnap?.marketCapUsd ?? token?.marketCapUsd ?? null}
+                    fdvUsd={liveTokenSnap?.fdvUsd ?? token?.fdvUsd ?? null}
+                  />
+                ),
+                primary: true,
               },
-              {
-                label: "24h change",
-                value: <Change value={primaryPool?.change.h24} digits={2} />,
-              },
-              { label: "24h volume", value: compact(token.volume24hUsd) },
-              { label: "Liquidity", value: compact(token.liquidityUsd) },
-              { label: "Holders", value: num(detail.security.holderCount) },
+              { label: "Price", value: <Price value={displayPrice} />, primary: false },
+              { label: "24h change", value: <Change value={safePct(primaryPool?.change.h24)} digits={2} />, primary: false },
+              { label: "24h volume", value: compact(token.volume24hUsd), primary: false },
+              { label: "Liquidity", value: compact(token.liquidityUsd), primary: false },
+              { label: "Holders", value: num(detail.security.holderCount), primary: false },
               {
                 label: "Risk",
                 value: detail.security.risk
@@ -449,16 +493,24 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
                   : detail.security.lpLockedBps != null
                     ? `${(detail.security.lpLockedBps / 100).toFixed(0)}% LP`
                     : "—",
+                primary: false,
               },
-            ].map((stat) => (
+            ].map((stat, index) => (
               <div
                 key={stat.label}
-                className="rounded-lg border border-white/[0.06] bg-[#14141e] px-2.5 py-1"
+                className={cn("flex flex-col items-end border-l pl-3.5", index === 0 && "border-l-0 pl-0")}
               >
-                <div className="text-[9.5px] leading-tight text-ink-3">{stat.label}</div>
-                <div className="num mt-0.5 text-[12px] font-semibold leading-tight text-ink">
+                <span className="text-[8.5px] font-medium uppercase leading-none tracking-[0.06em] text-ink-3">
+                  {stat.label}
+                </span>
+                <span
+                  className={cn(
+                    "num mt-1 text-[12px] font-semibold leading-none",
+                    stat.primary ? "text-ink" : "text-ink-2",
+                  )}
+                >
                   {stat.value}
-                </div>
+                </span>
               </div>
             ))}
           </div>
@@ -475,10 +527,11 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
           storageKey={`chart:${chain}:${address}`}
           intervalSeconds={intervalSec}
           marketCapRatio={
-            token.marketCapUsd != null && displayPrice != null && displayPrice > 0
-              ? token.marketCapUsd / displayPrice
+            ratioMarketCap != null && displayPrice != null && displayPrice > 0
+              ? ratioMarketCap / displayPrice
               : null
           }
+          marketCapKind={capKind}
           tradeMarkers={trades
             .filter((t) => t.priceUsd != null)
             .map((t) => ({
@@ -492,10 +545,10 @@ export function TokenTerminal({ chain, address }: { chain: string; address: stri
         />
 
         {/* Chart Lower Section: Compact Tabbed Market Information */}
-        <div className="overflow-hidden rounded-xl border border-white/[0.06] bg-[#0e0e15]">
+        <div className="overflow-hidden rounded-xl border border-line bg-panel">
             <Tabs defaultValue="trades">
-              <div className="flex items-center justify-between border-b border-line px-2">
-                <TabsList className="h-9 overflow-x-auto bg-transparent p-0">
+              <div className="flex items-center justify-between gap-2 border-b border-line px-2">
+                <TabsList className="h-9 shrink-0 overflow-x-auto bg-transparent p-0">
                   <TabsTrigger value="trades" className="h-9 shrink-0 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Trades</TabsTrigger>
                   <TabsTrigger value="traders" className="h-9 shrink-0 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Top Traders</TabsTrigger>
                   <TabsTrigger value="early" className="h-9 shrink-0 rounded-none border-b-2 border-transparent px-2 text-[12px] data-[state=active]:border-brand data-[state=active]:bg-transparent">Early Buyers</TabsTrigger>

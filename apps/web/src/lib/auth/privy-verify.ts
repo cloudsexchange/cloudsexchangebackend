@@ -1,4 +1,5 @@
-import { createHash, createPublicKey, createVerify, type JsonWebKey } from "node:crypto";
+import { createHash, createPublicKey, verify as verifySignature, type JsonWebKey } from "node:crypto";
+import { resolvePrivyAppIdCandidates } from "./privy-app-id";
 
 /**
  * Server-side verification of Privy access tokens.
@@ -10,6 +11,23 @@ import { createHash, createPublicKey, createVerify, type JsonWebKey } from "node
 
 const JWKS_TTL_MS = 10 * 60_000;
 
+/**
+ * Convert a JWS ES256 signature (raw 64-byte R||S, IEEE P1363) to DER so it
+ * can be verified with the default ECDSA verifier signature format.
+ */
+function rawEcdsaSignatureToDer(signature: Buffer): Buffer {
+  const integer = (buf: Buffer): Buffer => {
+    let start = 0;
+    while (start < buf.length - 1 && buf[start] === 0) start++;
+    let body = buf.subarray(start);
+    if ((body[0] ?? 0) & 0x80) body = Buffer.concat([Buffer.from([0x00]), body]);
+    return Buffer.concat([Buffer.from([0x02, body.length]), body]);
+  };
+  const r = integer(signature.subarray(0, 32));
+  const s = integer(signature.subarray(32, 64));
+  return Buffer.concat([Buffer.from([0x30, r.length + s.length]), r, s]);
+}
+
 interface Jwk {
   kty?: string;
   kid?: string;
@@ -20,6 +38,41 @@ interface Jwk {
 }
 
 let jwksCache: { appId: string; at: number; keys: Jwk[] } | null = null;
+
+/** Last verification failure reason, populated on every call (per-request). */
+export interface PrivyVerifyDiagnostic {
+  stage:
+    | "no_app_id"
+    | "not_jwt"
+    | "undecodable"
+    | "unsupported_alg"
+    | "missing_kid"
+    | "expired"
+    | "wrong_aud"
+    | "wrong_iss"
+    | "missing_sub"
+    | "kid_not_found"
+    | "signature_mismatch"
+    | "jwks_error"
+    | "all_candidates_failed"
+    | "ok";
+  detail?: Record<string, unknown>;
+}
+let lastVerifyDiagnostic: PrivyVerifyDiagnostic = { stage: "ok" };
+
+/** Clear the JWKS cache (used by tests to isolate key sets). */
+export function resetPrivyJwksCache(): void {
+  jwksCache = null;
+}
+
+/** Returns the diagnostic from the most recent verifyPrivyAccessToken call. */
+export function getLastVerifyDiagnostic(): PrivyVerifyDiagnostic {
+  return lastVerifyDiagnostic;
+}
+
+function setDiagnostic(stage: PrivyVerifyDiagnostic["stage"], detail?: Record<string, unknown>): void {
+  lastVerifyDiagnostic = { stage, detail };
+}
 
 async function getJwks(appId: string): Promise<Jwk[]> {
   if (jwksCache && jwksCache.appId === appId && Date.now() - jwksCache.at < JWKS_TTL_MS) {
@@ -44,26 +97,16 @@ function decodeSegment(segment: string): Record<string, unknown> | null {
 }
 
 /**
- * Resolve the Privy app ID from environment. PRIVY_APP_ID may be set to a
- * base64-encoded JSON config object (e.g. from a dashboard export) instead of
- * a plain app ID string. In that case, extract the `appId` / `privyAppId`
- * field from the decoded object so JWT `aud` verification matches.
+ * Resolve candidate Privy app IDs from environment. PRIVY_APP_ID may be set to
+ * a base64url / standard base64 JSON config object instead of a plain app ID
+ * string. Returns all candidates (decoded app IDs first, then raw values) so
+ * JWT aud verification can try each one.
  */
-function resolvePrivyAppId(): string | null {
-  const raw = process.env.PRIVY_APP_ID ?? process.env.NEXT_PUBLIC_PRIVY_APP_ID;
-  if (!raw) return null;
-  // Looks like base64-encoded JSON (starts with "eyJ" = base64url of "{")
-  if (raw.startsWith("eyJ") || raw.startsWith("{")) {
-    try {
-      const decoded = raw.startsWith("eyJ")
-        ? JSON.parse(Buffer.from(raw, "base64url").toString("utf8"))
-        : JSON.parse(raw);
-      return (decoded.appId ?? decoded.privyAppId ?? null) as string | null;
-    } catch {
-      // Fall back to raw value if decoding fails
-    }
-  }
-  return raw;
+function resolveAppIdCandidates(): string[] {
+  return resolvePrivyAppIdCandidates([
+    process.env.PRIVY_APP_ID,
+    process.env.NEXT_PUBLIC_PRIVY_APP_ID,
+  ]);
 }
 
 export interface PrivyIdentity {
@@ -76,45 +119,125 @@ export interface PrivyIdentity {
  * malformed, expired, or wrongly-audienced token.
  */
 export async function verifyPrivyAccessToken(token: string): Promise<PrivyIdentity | null> {
-  const appId = resolvePrivyAppId();
-  if (!appId) {
+  const candidates = resolveAppIdCandidates();
+  if (candidates.length === 0) {
     // Privy app ID is not configured on the server. Token verification cannot
     // proceed without it — this is a configuration error, not a user error.
+    setDiagnostic("no_app_id");
+    console.error("[privy-verify] no app ID configured (PRIVY_APP_ID / NEXT_PUBLIC_PRIVY_APP_ID)");
     return null;
   }
 
   const parts = token.split(".");
-  if (parts.length !== 3) return null;
+  if (parts.length !== 3) {
+    setDiagnostic("not_jwt");
+    console.error("[privy-verify] token is not a 3-part JWT");
+    return null;
+  }
   const [encodedHeader, encodedPayload, encodedSignature] = parts;
   const header = decodeSegment(encodedHeader);
   const payload = decodeSegment(encodedPayload);
-  if (!header || !payload) return null;
-  if (header.alg !== "RS256" || typeof header.kid !== "string") return null;
+  if (!header || !payload) {
+    setDiagnostic("undecodable");
+    console.error("[privy-verify] token header/payload did not decode");
+    return null;
+  }
+  // Privy access tokens are ES256 (EC P-256, raw R||S signatures). RS256 is
+  // also accepted for apps that still use RSA keys.
+  const isEs256 = header.alg === "ES256";
+  const isRs256 = header.alg === "RS256";
+  if (!isEs256 && !isRs256) {
+    setDiagnostic("unsupported_alg", { alg: header.alg });
+    console.error("[privy-verify] unsupported algorithm", { alg: header.alg });
+    return null;
+  }
+  if (typeof header.kid !== "string") {
+    setDiagnostic("missing_kid", { alg: header.alg });
+    console.error("[privy-verify] token missing kid", { alg: header.alg });
+    return null;
+  }
+  const expectedKty = isEs256 ? "EC" : "RSA";
 
   const now = Math.floor(Date.now() / 1000);
   const exp = typeof payload.exp === "number" ? payload.exp : null;
-  if (exp == null || exp < now) return null;
-  const aud = payload.aud;
-  const audOk = aud === appId || (Array.isArray(aud) && aud.includes(appId));
-  if (!audOk) return null;
-  if (payload.iss !== "privy.io") return null;
-  const sub = typeof payload.sub === "string" ? payload.sub : null;
-  if (!sub) return null;
-
-  try {
-    const keys = await getJwks(appId);
-    const jwk = keys.find((key) => key.kid === header.kid && key.kty === "RSA");
-    if (!jwk) return null;
-    const publicKey = createPublicKey({ key: jwk as unknown as JsonWebKey, format: "jwk" });
-    const verifier = createVerify("RSA-SHA256");
-    verifier.update(`${encodedHeader}.${encodedPayload}`);
-    verifier.end();
-    const signature = Buffer.from(encodedSignature, "base64url");
-    if (!verifier.verify(publicKey, signature)) return null;
-    return { sub };
-  } catch {
+  if (exp == null || exp < now) {
+    setDiagnostic("expired", { exp, now });
+    console.error("[privy-verify] token expired or missing exp", { exp, now });
     return null;
   }
+  const aud = payload.aud;
+  const audOk = candidates.some(
+    (appId) => aud === appId || (Array.isArray(aud) && aud.includes(appId)),
+  );
+  if (!audOk) {
+    setDiagnostic("wrong_aud", { aud, candidates });
+    console.error("[privy-verify] token aud not in candidates", {
+      aud,
+      candidates,
+    });
+    return null;
+  }
+  if (payload.iss !== "privy.io") {
+    setDiagnostic("wrong_iss", { iss: payload.iss });
+    console.error("[privy-verify] unexpected issuer", { iss: payload.iss });
+    return null;
+  }
+  const sub = typeof payload.sub === "string" ? payload.sub : null;
+  if (!sub) {
+    setDiagnostic("missing_sub");
+    console.error("[privy-verify] token missing sub");
+    return null;
+  }
+
+  // Try JWKS lookup + signature verification with each candidate app ID until
+  // one succeeds. The token's `aud` already matched, so any candidate that
+  // verifies the signature (ES256 or RS256) is authoritative.
+  for (const appId of candidates) {
+    try {
+      const keys = await getJwks(appId);
+      const jwk = keys.find((key) => key.kid === header.kid && key.kty === expectedKty);
+      if (!jwk) {
+        setDiagnostic("kid_not_found", {
+          appId,
+          kid: header.kid,
+          alg: header.alg,
+          jwksKids: keys.map((k) => `${k.kty}:${k.kid}`),
+        });
+        console.error("[privy-verify] kid not found in JWKS", {
+          appId,
+          kid: header.kid,
+          alg: header.alg,
+          jwksKids: keys.map((k) => `${k.kty}:${k.kid}`),
+        });
+        continue;
+      }
+      const publicKey = createPublicKey({ key: jwk as unknown as JsonWebKey, format: "jwk" });
+      const signature = Buffer.from(encodedSignature, "base64url");
+      const signingInput = Buffer.from(`${encodedHeader}.${encodedPayload}`);
+      // ES256 JWS signatures are raw R||S (IEEE P1363); convert to DER for
+      // verification. RS256 signatures are already the raw RSA signature.
+      const verifiableSignature = isEs256 ? rawEcdsaSignatureToDer(signature) : signature;
+      const ok = verifySignature("sha256", signingInput, publicKey, verifiableSignature);
+      if (ok) {
+        setDiagnostic("ok");
+        return { sub };
+      }
+      setDiagnostic("signature_mismatch", { appId, kid: header.kid, alg: header.alg });
+      console.error("[privy-verify] signature mismatch", { appId, kid: header.kid, alg: header.alg });
+    } catch (error) {
+      setDiagnostic("jwks_error", {
+        appId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      console.error("[privy-verify] JWKS fetch/verify error", {
+        appId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  setDiagnostic("all_candidates_failed", { candidates });
+  console.error("[privy-verify] verification failed for all candidates", { candidates });
+  return null;
 }
 
 export interface PrivyProfileHints {
@@ -141,7 +264,8 @@ interface PrivyLinkedAccount {
  * still succeeds with a generated username.
  */
 export async function fetchPrivyProfileHints(sub: string): Promise<PrivyProfileHints> {
-  const appId = resolvePrivyAppId();
+  const candidates = resolveAppIdCandidates();
+  const appId = candidates[0] ?? null;
   const appSecret = process.env.PRIVY_APP_SECRET;
   const hints: PrivyProfileHints = { email: null, displayName: null, username: null, avatarUrl: null };
   if (!appId || !appSecret) return hints;

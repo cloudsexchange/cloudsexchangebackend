@@ -146,6 +146,10 @@ export class LocalStore implements CloudStore {
     return this.read((d) => d.profiles.find((p) => p.email?.toLowerCase() === e) ?? null);
   }
 
+  async getProfileByPrivyDid(privyDid: string) {
+    return this.read((d) => d.profiles.find((p) => p.settings?.privyDid === privyDid) ?? null);
+  }
+
   async createProfile(input: {
     id?: string;
     username: string;

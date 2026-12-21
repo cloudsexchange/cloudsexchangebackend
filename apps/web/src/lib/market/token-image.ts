@@ -65,17 +65,23 @@ export function tokenImageCandidates(
   // the raw ipfs:// or ar:// URI can never render and is skipped entirely.
   const gatewayUrls = (url: string | null | undefined): string[] => {
     if (!url) return [];
-    if (url.startsWith("ipfs://")) {
-      const cid = url.slice(7).replace(/^ipfs\//, "");
+    const trimmedUrl = url.trim();
+    if (!trimmedUrl || /\s/.test(trimmedUrl)) return [];
+    if (trimmedUrl.startsWith("ipfs://")) {
+      const cid = trimmedUrl.slice(7).replace(/^ipfs\//, "").replace(/^\/+/, "");
+      if (!cid) return [];
       return [
         `https://ipfs.io/ipfs/${cid}`,
         `https://dweb.link/ipfs/${cid}`,
       ];
     }
-    if (url.startsWith("ar://")) {
-      return [`https://arweave.net/${url.slice(5)}`];
+    if (trimmedUrl.startsWith("ar://")) {
+      const id = trimmedUrl.slice(5).replace(/^\/+/, "");
+      return id ? [`https://arweave.net/${id}`] : [];
     }
-    return [url];
+    // Only absolute HTTP(S) artwork can actually render in an <img>; anything
+    // else (relative path, data:, javascript:) is ignored rather than tried.
+    return /^https?:\/\//i.test(trimmedUrl) ? [trimmedUrl] : [];
   };
   for (const u of gatewayUrls(primary)) push(u);
 
@@ -85,8 +91,11 @@ export function tokenImageCandidates(
 
   const dex = DEXSCREENER_SLUG[chain];
   if (dex) {
-    // The CDN serves Solana base58 verbatim and EVM tokens case-insensitively.
-    push(`https://dd.dexscreener.com/ds-data/tokens/${dex}/${trimmed.toLowerCase()}.png`);
+    // EVM addresses are case-insensitive and canonicalized to lowercase. A
+    // Solana base58 mint is case-sensitive: never lowercase it into a
+    // different address, which could resolve another token's artwork.
+    const key = chain === "solana" ? trimmed : trimmed.toLowerCase();
+    push(`https://dd.dexscreener.com/ds-data/tokens/${dex}/${key}.png`);
   }
 
   const trust = TRUSTWALLET_SLUG[chain];

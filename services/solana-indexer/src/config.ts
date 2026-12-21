@@ -16,6 +16,10 @@ export interface WorkerConfig {
   heliusRpcUrl: string;
   /** WebSocket endpoint used for logsSubscribe. */
   heliusWsUrl: string;
+  /** Ordered RPC endpoints: configured primary, then key-derived/public fallbacks. */
+  rpcEndpoints: string[];
+  /** Ordered WS endpoints: configured primary, then key-derived/public fallbacks. */
+  wsEndpoints: string[];
   /** Free PumpPortal data feed for pump.fun launch/migration discovery. */
   pumpportalEnabled: boolean;
   pumpportalWsUrl: string;
@@ -122,15 +126,28 @@ export function readConfig(env: Env = process.env): WorkerConfig {
   const redisUrl = env.UPSTASH_REDIS_REST_URL?.trim() ?? "";
   const redisToken = env.UPSTASH_REDIS_REST_TOKEN?.trim() ?? "";
   const allowLocalOnly = truthy(env.SOLANA_INDEXER_ALLOW_LOCAL_ONLY);
+  // Public mainnet RPC is rate-limited and must never be the silent production
+  // ingestion path — it produced thousands of failed getTransaction calls.
+  // Operators opt in explicitly for local diagnostics.
+  const allowPublicRpc = truthy(env.SOLANA_INDEXER_ALLOW_PUBLIC_RPC);
   // $0 mode: when both endpoints are set explicitly (e.g. the public Solana
   // RPC), no provider API key is needed — logsSubscribe/getTransaction are
   // standard JSON-RPC methods.
   const explicitEndpoints = Boolean(env.HELIUS_RPC_URL?.trim() && env.HELIUS_WS_URL?.trim());
+  const PUBLIC_RPC_HOST = "api.mainnet.solana.com";
+  const endpointsUsePublicRpc = [env.HELIUS_RPC_URL, env.HELIUS_WS_URL].some(
+    (value) => value != null && value.includes(PUBLIC_RPC_HOST),
+  );
 
   const missing: string[] = [];
   const problems: string[] = [];
 
   if (!heliusApiKey && !explicitEndpoints) missing.push("HELIUS_API_KEY");
+  if (!heliusApiKey && endpointsUsePublicRpc && !allowPublicRpc) {
+    problems.push(
+      "HELIUS_RPC_URL/HELIUS_WS_URL point at the public Solana RPC, which is rate-limited and unsuitable for production ingestion. Set HELIUS_API_KEY, or set SOLANA_INDEXER_ALLOW_PUBLIC_RPC=true to opt in explicitly.",
+    );
+  }
 
   // The worker's job is to feed the Vercel app. Without a public Redis REST
   // endpoint the events are stranded inside Railway, so both Upstash variables
@@ -187,6 +204,28 @@ export function readConfig(env: Env = process.env): WorkerConfig {
     }
   }
 
+  // Ordered fallback chain. A configured endpoint (e.g. a third-party RPC)
+  // can reject WS upgrades with 401/403 while a valid HELIUS_API_KEY is
+  // present, so the worker must be able to rotate to the key-derived endpoint
+  // and finally the public mainnet cluster instead of retrying one dead host
+  // every 30 seconds forever. Only on mainnet (non-devnet) configs.
+  const fallbackAllowed = !allowNonMainnet;
+  const publicFallback = allowPublicRpc ? ["https://api.mainnet.solana.com"] : [];
+  const publicWsFallback = allowPublicRpc ? ["wss://api.mainnet.solana.com"] : [];
+  const dedupe = (primary: string, extra: Array<string | null>): string[] => {
+    const out = [primary];
+    for (const url of extra) if (url && !out.includes(url)) out.push(url);
+    return out;
+  };
+  const rpcEndpoints = dedupe(
+    rpcUrl,
+    fallbackAllowed ? [heliusApiKey ? defaultUrl("https", heliusApiKey) : null, ...publicFallback] : [],
+  );
+  const wsEndpoints = dedupe(
+    wsUrl,
+    fallbackAllowed ? [heliusApiKey ? defaultUrl("wss", heliusApiKey) : null, ...publicWsFallback] : [],
+  );
+
   const port = integer(env, "PORT", 8080, 1, 65_535, problems);
   const publishBatchMs = integer(env, "SOLANA_INDEXER_PUBLISH_BATCH_MS", 1_000, 50, 5_000, problems);
   const heartbeatMs = integer(env, "SOLANA_INDEXER_HEARTBEAT_MS", 10_000, 1_000, 60_000, problems);
@@ -211,6 +250,8 @@ export function readConfig(env: Env = process.env): WorkerConfig {
     heliusApiKey,
     heliusRpcUrl: rpcUrl,
     heliusWsUrl: wsUrl,
+    rpcEndpoints,
+    wsEndpoints,
     pumpportalEnabled: env.PUMPPORTAL_ENABLED !== "false",
     pumpportalWsUrl: text(env, "PUMPPORTAL_WS_URL", "wss://pumpportal.fun/api/data"),
     pumpportalApiKey: env.PUMPPORTAL_API_KEY?.trim() || null,

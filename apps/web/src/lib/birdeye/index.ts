@@ -295,7 +295,8 @@ export interface BirdeyeTrendingToken {
   marketCapUsd: number | null;
   fdvUsd: number | null;
   priceChange24h: number | null;
-  tradeCount24h: number | null;
+  buys24h: number | null;
+  sells24h: number | null;
 }
 
 /** GET /defi/v2/tokens/trending — multi-chain trending tokens. */
@@ -328,7 +329,8 @@ export async function birdeyeTrending(limit = 100): Promise<BirdeyeTrendingToken
             marketCapUsd: num(r.marketCap ?? r.market_cap ?? r.mcap),
             fdvUsd: num(r.fdv ?? r.fdvUsd),
             priceChange24h: num(r.priceChange24hPercent ?? r.priceChange24h),
-            tradeCount24h: num(t24.b != null ? num(t24.b) : null),
+            buys24h: num(t24.b ?? t24.buys),
+            sells24h: num(t24.s ?? t24.sells),
           }].filter((t) => t.address);
         });
       },

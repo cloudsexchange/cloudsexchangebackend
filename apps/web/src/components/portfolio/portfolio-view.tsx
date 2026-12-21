@@ -43,9 +43,12 @@ const pnlTone = (value: number | null | undefined) =>
 const compactUsd = (value: number | null | undefined) => {
   if (value == null) return "—";
   const abs = Math.abs(value);
-  if (abs >= 1_000_000_000) return `${value < 0 ? "-" : ""}$${(abs / 1_000_000_000).toFixed(2)}B`;
-  if (abs >= 1_000_000) return `${value < 0 ? "-" : ""}$${(abs / 1_000_000).toFixed(2)}M`;
-  if (abs >= 1_000) return `${value < 0 ? "-" : ""}$${(abs / 1_000).toFixed(1)}K`;
+  const sign = value < 0 ? "-" : "";
+  const trim = (formatted: string, suffix: "K" | "M" | "B") =>
+    formatted.replace(/\.0(K|M|B)$/, suffix);
+  if (abs >= 1_000_000_000) return `${sign}${trim(`$${(abs / 1_000_000_000).toFixed(1)}B`, "B")}`;
+  if (abs >= 1_000_000) return `${sign}${trim(`$${(abs / 1_000_000).toFixed(1)}M`, "M")}`;
+  if (abs >= 1_000) return `${sign}${trim(`$${(abs / 1_000).toFixed(1)}K`, "K")}`;
   return signedUsd(value);
 };
 
@@ -316,7 +319,7 @@ export function PortfolioView() {
                       <tr key={position.key}>
                         <td className="pl-3">
                           <div className="flex items-center gap-2">
-                            <TokenAvatar symbol={position.symbol} imageUrl={position.imageUrl} chain={position.chain} size={22} />
+                            <TokenAvatar symbol={position.symbol} imageUrl={position.imageUrl} address={position.isNative ? null : position.mint} chain={position.chain} size={22} />
                             <div className="min-w-0">
                               {position.isNative ? (
                                 <div className="text-[12px] font-medium">{position.symbol}</div>
@@ -541,7 +544,7 @@ export function PortfolioView() {
                     <tr key={watch.id}>
                       <td className="pl-3">
                         <Link href={`/trade/${watch.chain}/${watch.tokenAddress}`} className="flex items-center gap-2 hover:text-brand-bright">
-                          <TokenAvatar symbol={watch.symbol} imageUrl={watch.imageUrl} size={20} />
+                          <TokenAvatar symbol={watch.symbol} imageUrl={watch.imageUrl} address={watch.tokenAddress} chain={watch.chain} size={20} />
                           <span className="text-[12px]">{watch.symbol ?? shortAddress(watch.tokenAddress, 5, 4)}</span>
                         </Link>
                       </td>

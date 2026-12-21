@@ -453,6 +453,8 @@ export interface CloudStore {
   getProfileById(id: string): Promise<ProfileRecord | null>;
   getProfileByUsername(username: string): Promise<ProfileRecord | null>;
   getProfileByEmail(email: string): Promise<ProfileRecord | null>;
+  /** Find a profile by its linked Privy DID (stored in settings.privyDid). */
+  getProfileByPrivyDid(privyDid: string): Promise<ProfileRecord | null>;
   createProfile(input: {
     /** Optional fixed id (used by non-Supabase auth bridges like Privy). */
     id?: string;

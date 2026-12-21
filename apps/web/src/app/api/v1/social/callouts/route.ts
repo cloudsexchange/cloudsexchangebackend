@@ -200,7 +200,9 @@ export const POST = withApi(async (req, meta) => {
     );
   }
 
-  const liveMarketCap = detail.token.marketCapUsd ?? detail.token.fdvUsd;
+  // Never label FDV as market cap at callout creation: store a market cap
+  // only when the provider reported circulating supply.
+  const liveMarketCap = detail.token.marketCapUsd ?? null;
   const store = await getStore();
 
   const callout = await store.createCallout({

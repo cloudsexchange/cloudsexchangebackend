@@ -41,9 +41,16 @@ export interface WorkerHealth {
   lastTradeAt?: string | null;
   lastSignature?: string | null;
   lastTokenMint?: string | null;
+  wsHost?: string;
+  wsEndpoints?: number;
   redis?: string;
   mode?: string;
   pumpportal?: string;
+  /** PumpPortal API-key presence / metered trade-watch state (diagnostics). */
+  pumpportalKeyConfigured?: boolean;
+  pumppointerTradeBlocked?: boolean;
+  pumpportalKeyFingerprint?: string | null;
+  pumpportalLastReject?: string | null;
   tradesKey?: string | null;
   eventsKey?: string | null;
   heartbeatAt?: string;
@@ -69,6 +76,8 @@ export interface RemoteSolanaHandlers {
     at: number | null;
   }) => void;
   onStatus?: (status: "connecting" | "open" | "error" | "closed", detail?: string) => void;
+  /** Latest worker heartbeat (fresh flag false when stale/missing). */
+  onWorkerHealth?: (health: WorkerHealth | null, fresh: boolean) => void;
   /** Return false to skip polling (for example when no SSE listener is open). */
   active: () => boolean;
 }
@@ -291,6 +300,15 @@ function parseEventRecord(raw: string): ParsedRecord | null {
   return null;
 }
 
+/** A heartbeat older than this is stale; small negative age is clock skew. */
+export const HEALTH_MAX_AGE_MS = 45_000;
+/** Worker and Vercel clocks differ by a few hundred ms; tolerate a minute. */
+export const HEALTH_MAX_FUTURE_SKEW_MS = 60_000;
+
+export function isHeartbeatFresh(ageMs: number | null): boolean {
+  return ageMs != null && Number.isFinite(ageMs) && ageMs < HEALTH_MAX_AGE_MS && ageMs > -HEALTH_MAX_FUTURE_SKEW_MS;
+}
+
 async function readHealth(redis: Redis, key: string): Promise<WorkerHealthReport> {
   try {
     const raw = await redis.get<string>(key);
@@ -300,7 +318,7 @@ async function readHealth(redis: Redis, key: string): Promise<WorkerHealthReport
     const ageMs = Number.isFinite(heartbeatMs) ? Date.now() - heartbeatMs : null;
     return {
       configured: true,
-      fresh: ageMs != null && ageMs >= 0 && ageMs < 45_000,
+      fresh: isHeartbeatFresh(ageMs),
       ageMs,
       key,
       health,
@@ -625,15 +643,19 @@ export function startRemoteSolanaIndexer(handlers: RemoteSolanaHandlers): Remote
     // Helius may be down or unkeyed while PumpPortal keeps the feed live, so
     // treat either socket as a working pipeline.
     const workerHealth = report.health;
+    handlers.onWorkerHealth?.(report.fresh ? workerHealth : null, report.fresh);
     const feedUp = workerHealth?.connected === true || workerHealth?.feeds?.pumpportal === true;
     if (report.fresh && feedUp) {
       const trades = workerHealth?.counters?.trades ?? 0;
       const discoveries = workerHealth?.counters?.discoveries ?? 0;
-      status("open", `external worker · ${trades} trades · ${discoveries} discoveries`);
+      status("open", `external worker up — ${trades} trades, ${discoveries} discoveries`);
+    } else if (report.fresh) {
+      const pp = workerHealth?.pumpportal ? ` (PumpPortal: ${workerHealth.pumpportal.slice(0, 80)})` : "";
+      status("error", `external worker reachable but no live feed connected${pp}`);
     } else if (workerHealth) {
       status("error", report.ageMs == null
         ? "external worker heartbeat has no timestamp"
-        : `external worker heartbeat stale (${Math.round(report.ageMs / 1000)}s)`);
+        : `external worker heartbeat stale (${Math.max(0, Math.round(report.ageMs / 1000))}s)`);
     } else {
       status("error", "external worker heartbeat missing");
     }

@@ -9,6 +9,10 @@
  * never invents a replacement number. Revisit the ceiling as the market grows.
  */
 export const MAX_PLAUSIBLE_USD = 5_000_000_000_000;
+/** A single token unit price above $1M signals a decimals/supply mismatch. */
+export const MAX_PLAUSIBLE_PRICE_USD = 1_000_000;
+/** Any percentage move beyond +/-1,000,000% is provider overflow/corruption. */
+export const MAX_ABS_CHANGE_PCT = 1_000_000;
 
 export function plausibleUsd(value: number | null | undefined): number | null {
   if (value == null || !Number.isFinite(value) || value <= 0) return null;

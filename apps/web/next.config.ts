@@ -32,6 +32,19 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   reactStrictMode: true,
   transpilePackages: ["@clouds/core"],
+  images: {
+    // Token artwork comes from many public hosts (DexScreener, Trust Wallet,
+    // IPFS/Arweave gateways, GitHub). Allowing them keeps next/image's
+    // optimizer working if any caller still uses it.
+    remotePatterns: [
+      { protocol: "https", hostname: "dd.dexscreener.com" },
+      { protocol: "https", hostname: "raw.githubusercontent.com" },
+      { protocol: "https", hostname: "ipfs.io" },
+      { protocol: "https", hostname: "dweb.link" },
+      { protocol: "https", hostname: "arweave.net" },
+      { protocol: "https", hostname: "*.clouds.exchange" },
+    ],
+  },
   experimental: {
     optimizePackageImports: ["lucide-react"],
   },

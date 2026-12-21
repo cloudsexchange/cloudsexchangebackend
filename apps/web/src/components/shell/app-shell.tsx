@@ -345,7 +345,6 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
   }, [depositWatchQuery.data, depositChainDefinition]);
 
   const selectedToken = depositTokens.find((t) => t.symbol === depositAsset) ?? depositTokens[0] ?? null;
-  const selectedTokenImage = selectedToken?.imageUrl ?? null;
   const [depositStatus, setDepositStatus] = useState<"idle" | "detected" | "confirmed">("idle");
   const depositBaseline = useRef<number | null>(null);
   const depositBaselineAsset = useRef<string | null>(null);
@@ -708,7 +707,7 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
                             {visibleAssets.map((token) => (
                               <div key={`${token.chain}:${token.mint}`} className="rounded-xl border border-white/[0.06] bg-surface px-3 py-2.5">
                                 <div className="flex items-center gap-1.5">
-                                  <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} chain={token.chain} size={18} />
+                                  <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} address={token.mint} chain={token.chain} size={18} />
                                   <span className="truncate text-[11px] font-medium text-ink">{token.symbol ?? shortAddress(token.mint, 4, 4)}</span>
                                 </div>
                                 <div className="num mt-1.5 truncate text-[14px] font-semibold text-ink">
@@ -908,7 +907,7 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
                     <Select value={depositAsset} onValueChange={setDepositAsset}>
                       <SelectTrigger className="h-9 w-full rounded-xl text-[12px] font-medium" aria-label="Deposit token">
                         <SelectValue className="flex items-center gap-2">
-                          {selectedTokenImage ? <img src={selectedTokenImage} alt="" className="h-4 w-4 rounded-full object-cover" /> : null}
+                          <TokenAvatar symbol={depositAsset} imageUrl={selectedToken?.imageUrl} address={selectedToken?.address} chain={depositChain} size={16} />
                           <span className="truncate">{depositAsset}</span>
                         </SelectValue>
                       </SelectTrigger>
@@ -917,7 +916,7 @@ export function AppShell({ config, children }: { config: PublicConfig; children:
                           const moreChains = token.chains.length > 1 ? ` +${token.chains.length - 1} chains` : "";
                           return (
                             <SelectItem key={token.key} value={token.symbol ?? token.address} className="flex items-center gap-2">
-                              <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} chain={depositChain} size={20} />
+                              <TokenAvatar symbol={token.symbol} imageUrl={token.imageUrl} address={token.address} chain={depositChain} size={20} />
                               <div className="flex-1 min-w-0">
                                 <span className="block truncate text-[12px] font-medium">{token.symbol ?? shortAddress(token.address, 4, 4)}</span>
                                 <span className="block truncate text-[9px] text-ink-3">{token.chains.join(", ").toUpperCase()}{moreChains}</span>

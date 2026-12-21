@@ -430,11 +430,29 @@ export async function geckoTrades(chainId: string, poolAddress: string, minUsd =
   }
 }
 
+/**
+ * Pools where the requested token is the base asset, deepest first.
+ *
+ * GeckoTerminal's `/tokens/{address}/pools` also returns pools where the token
+ * is only the quote asset (for wrapped SOL that is most of Solana). Those
+ * pools' `priceUsd`, FDV and OHLCV describe the *other* asset, so selecting
+ * them as the token's primary pool plots another token's chart against this
+ * token's header. Only base-side pools price the requested token directly.
+ */
+export function tokenBasePools(address: string, pools: MarketPool[]): MarketPool[] {
+  const wanted = address.toLowerCase();
+  return pools
+    .filter((pool) => pool.baseToken.address.toLowerCase() === wanted)
+    .sort((a, b) => (b.liquidityUsd ?? 0) - (a.liquidityUsd ?? 0));
+}
+
 export async function buildTokenDetail(chainId: string, address: string): Promise<TokenDetail | null> {
   const token = await geckoToken(chainId, address);
   const pools = await geckoTokenPools(chainId, address);
-  if (!token && pools.length === 0) return null;
-  const sorted = [...pools].sort((a, b) => (b.liquidityUsd ?? 0) - (a.liquidityUsd ?? 0));
+  const sorted = tokenBasePools(address, pools);
+  // Quote-side pools alone cannot describe this token: their price, supply
+  // and candles belong to their base asset.
+  if (!token && sorted.length === 0) return null;
   const primary = sorted[0] ?? null;
   const derived: MarketToken =
     token ??

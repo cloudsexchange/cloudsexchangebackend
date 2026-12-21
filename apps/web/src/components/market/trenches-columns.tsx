@@ -8,6 +8,7 @@ import { getChain } from "@clouds/core";
 import { api } from "@/lib/client";
 import { sparklinePoints, useTokenSparklines } from "@/lib/client/sparklines";
 import type { LiveToken } from "@/lib/market/live";
+import { displayMarketCap } from "@/lib/market/plausible";
 import { TokenAvatar, Price, Change, MarketCapValue } from "@/components/common/format";
 import { Sparkline } from "@/components/common/sparkline";
 
@@ -42,7 +43,7 @@ type ColumnSort = "newest" | "marketCap" | "volume" | "liquidity" | "txns";
 
 function sortValue(t: LiveToken, key: ColumnSort): number {
   switch (key) {
-    case "marketCap": return t.marketCapUsd ?? t.fdvUsd ?? -Infinity;
+    case "marketCap": return displayMarketCap(t.marketCapUsd, t.fdvUsd)?.value ?? -Infinity;
     case "volume": return t.volume.h24 ?? t.volume.h1 ?? -Infinity;
     case "liquidity": return t.liquidityUsd ?? -Infinity;
     case "txns": return t.txns.h24.buys + t.txns.h24.sells;
@@ -223,7 +224,7 @@ const newestFirst = (tokens: LiveToken[]) =>
   [...tokens].sort((a, b) => new Date(b.discoveredAt || b.createdAt || 0).getTime() - new Date(a.discoveredAt || a.createdAt || 0).getTime());
 const identity = (tokens: LiveToken[]) => tokens;
 const nearGraduation = (tokens: LiveToken[]) =>
-  tokens.filter((t) => t.launchpad && (t.marketCapUsd ?? t.fdvUsd ?? 0) > 0);
+  tokens.filter((t) => t.launchpad && (displayMarketCap(t.marketCapUsd, t.fdvUsd)?.value ?? 0) > 0);
 
 export function TrenchesColumns() {
   const [now, setNow] = useState(0);

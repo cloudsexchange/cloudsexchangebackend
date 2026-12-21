@@ -26,10 +26,18 @@ export interface HealthSnapshot {
   mobula?: MobulaStats;
   /** PumpPortal feed status string (connecting/open/closed/error[:detail]). */
   pumpportal?: string;
+  /** PumpPortal API-key presence / metered trade-watch state (diagnostics). */
+  pumpportalKeyConfigured?: boolean;
+  pumppointerTradeBlocked?: boolean;
+  pumpportalKeyFingerprint?: string | null;
+  pumpportalLastReject?: string | null;
   lastEventAt: string | null;
   lastTradeAt: string | null;
   lastSignature: string | null;
   lastTokenMint: string | null;
+  /** Host currently used for logsSubscribe and how many endpoints are available. */
+  wsHost?: string;
+  wsEndpoints?: number;
   redis: "configured" | "disabled";
   mode: "distributed" | "local-only";
   tradesKey: string | null;

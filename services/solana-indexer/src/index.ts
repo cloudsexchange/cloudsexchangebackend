@@ -17,6 +17,7 @@ import { CandleStore } from "./candles";
 import { LatencyTracker } from "./latency";
 import { MobulaWorker, MOBULA_DEFAULTS } from "./mobula";
 import { fetchSolPriceUsd } from "./price";
+import { createHash } from "node:crypto";
 import { PumpPortalFeed } from "./pumpportal";
 import { RedisSink, type HealthSnapshot } from "./redis";
 import { getVersion } from "./rpc";
@@ -178,6 +179,12 @@ let solPriceUpdatedAt: string | null = null;
 let reconnectAttempt = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let pingTimer: ReturnType<typeof setInterval> | null = null;
+/** Active WebSocket endpoint; rotates through config.wsEndpoints on auth rejection. */
+let wsEndpointIndex = 0;
+let rotateWsOnClose = false;
+function currentWsUrl(): string {
+  return config.wsEndpoints[wsEndpointIndex % config.wsEndpoints.length] ?? config.heliusWsUrl;
+}
 let healthServer: Server | null = null;
 let shuttingDown = false;
 let requestId = 0;
@@ -217,6 +224,13 @@ function loadConfig(): WorkerConfig {
   }
 }
 
+function describePumpPortal(pumpPortal: PumpPortalFeed | null): string {
+  if (!pumpPortal) return "disabled";
+  if (!pumpPortal.configured) return "discovery-only (PUMPPORTAL_API_KEY not set on worker)";
+  if (pumpPortal.blocked) return `blocked: ${pumpPortal.rejection ?? "linked wallet unfunded or key invalid"}`;
+  return pumpPortal.status.startsWith("open:discovery-only") ? pumpPortal.status : "live";
+}
+
 function snapshot(status: "running" | "stopped" = "running"): HealthSnapshot {
   return {
     ok: status === "running",
@@ -244,6 +258,8 @@ function snapshot(status: "running" | "stopped" = "running"): HealthSnapshot {
     lastTradeAt,
     lastSignature,
     lastTokenMint,
+    wsHost: hostOf(currentWsUrl()),
+    wsEndpoints: config.wsEndpoints.length,
     redis: sink ? "configured" : "disabled",
     mode: sink ? "distributed" : "local-only",
     tradesKey: sink ? config.tradesKey : null,
@@ -279,16 +295,19 @@ function remember(signature: string): void {
 function connect(): void {
   if (shuttingDown) return;
   reconnectAttempt += 1;
-  log("info", "connecting to Helius WebSocket", {
+  const endpoint = currentWsUrl();
+  log("info", "connecting to Solana WebSocket", {
     attempt: reconnectAttempt,
-    host: hostOf(config.heliusWsUrl),
+    host: hostOf(endpoint),
+    endpoint: (wsEndpointIndex % config.wsEndpoints.length) + 1,
+    endpoints: config.wsEndpoints.length,
     method: "logsSubscribe",
     programs: SUBSCRIBE_PROGRAMS.length,
   });
 
   let socket: WebSocket;
   try {
-    socket = new WebSocket(config.heliusWsUrl, { handshakeTimeout: 15_000 });
+    socket = new WebSocket(endpoint, { handshakeTimeout: 15_000 });
   } catch (error) {
     log("error", "could not construct Helius WebSocket", {
       error: error instanceof Error ? error.message : String(error),
@@ -303,6 +322,7 @@ function connect(): void {
     connectedAt = new Date().toISOString();
     lastPongAt = Date.now();
     reconnectAttempt = 0;
+    rotateWsOnClose = false;
     subscriptionsAcked = 0;
     requestIdToProgram.clear();
     subscriptionToProgram.clear();
@@ -345,14 +365,28 @@ function connect(): void {
     log("error", "Helius WebSocket error", { error: error.message });
   });
   socket.on("unexpected-response", (request, response) => {
-    log("error", "Helius rejected the WebSocket upgrade", {
-      statusCode: response.statusCode,
-      hint: response.statusCode === 401 || response.statusCode === 403
-        ? "Check HELIUS_API_KEY. logsSubscribe is available on the free plan; transactionSubscribe is not."
-        : response.statusCode === 429
+    const status = response.statusCode;
+    log("error", "Solana WebSocket rejected the upgrade", {
+      statusCode: status,
+      host: hostOf(endpoint),
+      hint: status === 401 || status === 403
+        ? "Endpoint rejected the connection (bad key or blocked host). Rotating to the next configured endpoint; public mainnet RPC is the final fallback."
+        : status === 429
           ? "Rate limited — reconnect backoff will retry."
           : undefined,
     });
+    // A rejected handshake is not fixed by retrying the same host. Rotate to
+    // the key-derived official endpoint / public mainnet and reconnect quickly.
+    if ((status === 401 || status === 403 || status === 404) && config.wsEndpoints.length > 1) {
+      wsEndpointIndex = (wsEndpointIndex + 1) % config.wsEndpoints.length;
+      rotateWsOnClose = true;
+      reconnectAttempt = 0;
+      log("warn", "rotating Solana WebSocket endpoint", {
+        rejectedHost: hostOf(endpoint),
+        nextHost: hostOf(currentWsUrl()),
+        endpoints: config.wsEndpoints.length,
+      });
+    }
     // ws leaves the HTTP request dangling when this event has a listener;
     // destroy it so 'close' fires and the reconnect scheduler engages.
     try {
@@ -667,11 +701,18 @@ function startPing(socket: WebSocket): void {
 function scheduleReconnect(reason: string): void {
   if (shuttingDown || reconnectTimer) return;
   counters.reconnects += 1;
-  const base = Math.min(30_000, 1_000 * 2 ** Math.min(reconnectAttempt - 1, 5));
-  const delay = base + Math.floor(Math.random() * 500);
-  log("warn", "scheduling Helius reconnect", {
+  const rotating = rotateWsOnClose;
+  rotateWsOnClose = false;
+  // Rotation reconnects in ~1s; a single dead endpoint backs off to 5 min so
+  // an unreachable host cannot generate thousands of log lines per day.
+  const base = rotating
+    ? 1_000
+    : Math.min(300_000, 1_000 * 2 ** Math.min(reconnectAttempt - 1, 8));
+  const delay = base + Math.floor(Math.random() * Math.min(1_000, base));
+  log("warn", "scheduling Solana WebSocket reconnect", {
     reason,
     attempt: reconnectAttempt,
+    host: hostOf(currentWsUrl()),
     delayMs: delay,
   });
   reconnectTimer = setTimeout(() => {
@@ -855,7 +896,11 @@ function startTimers(): void {
       lastEventAt,
       lastTradeAt,
       solPriceUsd,
-      pumpportal: pumpPortalStatus,
+pumpportal: describePumpPortal(pumpPortal),
+    pumpportalKeyConfigured: pumpPortal?.configured ?? false,
+    pumppointerTradeBlocked: pumpPortal?.blocked ?? false,
+    pumpportalKeyFingerprint: pumpPortal?.fingerprint ?? null,
+    pumpportalLastReject: pumpPortal?.rejection ?? null,
       outbox: { events: outboxEvents.length, trades: outboxTrades.length },
       focus: { mints: focusMints?.size ?? null, trackedMints: candleStore?.trackedMints ?? 0 },
       mobula: mobula?.getStats() ?? "disabled",
@@ -911,6 +956,7 @@ process.on("unhandledRejection", (reason) => {
 async function main(): Promise<void> {
   txQueue = new TransactionQueue({
     url: config.heliusRpcUrl,
+    urls: config.rpcEndpoints,
     concurrency: config.rpcConcurrency,
     maxSize: config.queueMax,
     maxAttempts: config.txMaxAttempts,
@@ -963,10 +1009,12 @@ async function main(): Promise<void> {
 
   if (config.pumpportalEnabled) {
     log("info", "PumpPortal feed starting", {
-      apiKey: config.pumpportalApiKey ? "configured" : "missing",
+      apiKey: config.pumpportalApiKey
+        ? `configured (fingerprint ${createHash("sha256").update(config.pumpportalApiKey).digest("hex").slice(0, 12)})`
+        : "missing",
       hint: config.pumpportalApiKey
-        ? "subscribeTokenTrade requires the key to hold >=0.02 SOL; rejections surface as 'notice' logs."
-        : "Without PUMPPORTAL_API_KEY only discovery feeds (new token/migration) are available — no trade stream.",
+        ? "Metered subscribeTokenTrade/subscribeAccountTrade require this key's linked wallet to hold >=0.02 SOL; rejections surface as 'notice' logs with the raw PumpPortal message."
+        : "No PUMPPORTAL_API_KEY: discovery-only (subscribeNewToken/subscribeMigration). Metered subscribes are not sent, so there will be no false 'blocked' notice.",
     });
     pumpPortal = new PumpPortalFeed(
       {
@@ -994,13 +1042,20 @@ async function main(): Promise<void> {
   // Startup probe: prove the RPC endpoint and key work before the socket
   // does all the work. A failure here is loud in the logs but not fatal —
   // the WebSocket feed and reconnect logic are independent of this check.
-  void getVersion(config.heliusRpcUrl).then((version) => {
-    if (version) {
-      log("info", "Helius RPC probe succeeded", { solanaCore: version, host: hostOf(config.heliusRpcUrl) });
+  void Promise.all(
+    config.rpcEndpoints.map((url) => getVersion(url).then((version) => ({ url, version })).catch(() => ({ url, version: null }))),
+  ).then((results) => {
+    const working = results.find((result) => result.version);
+    if (working) {
+      log("info", "Solana RPC probe succeeded", {
+        solanaCore: working.version,
+        host: hostOf(working.url),
+        endpointsProbed: results.length,
+      });
     } else {
-      log("error", "Helius RPC probe failed", {
-        host: hostOf(config.heliusRpcUrl),
-        hint: "getTransaction calls will fail until the endpoint recovers. Check HELIUS_API_KEY and HELIUS_RPC_URL.",
+      log("error", "Solana RPC probe failed on every endpoint", {
+        hosts: results.map((result) => hostOf(result.url)),
+        hint: "getTransaction calls will fail until an endpoint recovers. Check HELIUS_API_KEY and HELIUS_RPC_URL.",
       });
     }
   });

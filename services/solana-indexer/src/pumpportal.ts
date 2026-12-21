@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import WebSocket from "ws";
 import type { DecodedSolanaEvent } from "@clouds/core/solana";
 
@@ -76,11 +77,43 @@ export class PumpPortalFeed {
    * >=0.02 SOL; while blocked we stop sending subscribes entirely so every
    * new mint doesn't earn another rejection notice. */
   private tradeWatchBlockedUntil = 0;
+  private tradeBlocked = false;
+  private lastMeteredReject: string | null = null;
+  private lastStatus = "idle";
+  private readonly keyConfigured: boolean;
+  /** SHA-256 prefix so operators can compare the deployed key to the key
+   *  generated for a funded wallet without exposing the secret. */
+  private readonly keyFingerprint: string | null;
 
   constructor(
     private readonly config: PumpPortalConfig,
     private readonly handlers: PumpPortalHandlers,
-  ) {}
+  ) {
+    this.keyConfigured = Boolean(config.apiKey);
+    this.keyFingerprint = config.apiKey
+      ? createHash("sha256").update(config.apiKey).digest("hex").slice(0, 12)
+      : null;
+  }
+
+  get configured(): boolean {
+    return this.keyConfigured;
+  }
+
+  get blocked(): boolean {
+    return this.tradeBlocked;
+  }
+
+  get fingerprint(): string | null {
+    return this.keyFingerprint;
+  }
+
+  get rejection(): string | null {
+    return this.lastMeteredReject;
+  }
+
+  get status(): string {
+    return this.lastStatus;
+  }
 
   start(): void {
     if (!this.config.enabled || this.stopped) return;
@@ -128,6 +161,7 @@ export class PumpPortalFeed {
     socket.on("open", () => {
       this.attempt = 0;
       this.handlers.onStatus?.("open");
+      this.lastStatus = this.config.apiKey ? "open" : "open:discovery-only (no API key)";
       for (const method of SUBSCRIPTIONS) {
         try {
           socket.send(JSON.stringify({ method }));
@@ -135,8 +169,17 @@ export class PumpPortalFeed {
           // close handler reschedules
         }
       }
-      // Re-establish per-token trade watches on the fresh socket.
-      this.reconcileWatches();
+      // Metered subscriptions require an API key AND a funded linked wallet.
+      // Never send them without a key: that would just earn a rejection notice
+      // and mask a missing configuration as an "unfunded key" problem.
+      if (this.config.apiKey) this.reconcileWatches();
+      else {
+        this.lastMeteredReject = null;
+        this.handlers.onStatus?.(
+          "notice",
+          "discovery-only: PUMPPORTAL_API_KEY not set on the worker — trade stream unavailable",
+        );
+      }
     });
 
     socket.on("message", (data) => {
@@ -169,6 +212,11 @@ export class PumpPortalFeed {
     }, delay);
   }
 
+  /** True while PumpPortal refuses metered trade subscriptions (unfunded key). */
+  isTradeBlocked(): boolean {
+    return this.tradeBlocked && Date.now() < this.tradeWatchBlockedUntil;
+  }
+
   /**
    * Mark a mint for the metered per-token trade stream. Called for every
    * pump.fun discovery (internally) and can be called externally for mints
@@ -178,6 +226,7 @@ export class PumpPortalFeed {
     if (!mint || typeof mint !== "string") return;
     this.watched.set(mint, Date.now() + TRADE_WATCH_TTL_MS);
     if (this.watched.size > this.maxWatchMints * 2) this.pruneWatched();
+    if (this.isTradeBlocked()) return;
     this.reconcileQueued = true;
     // Reconcile soon so fresh launches get trade coverage immediately
     // instead of waiting for the next tick.
@@ -208,7 +257,15 @@ export class PumpPortalFeed {
   /** Diff watched vs subscribed and push subscribe/unsubscribe frames. */
   private reconcileWatches(): void {
     this.reconcileQueued = false;
+    if (!this.config.apiKey) return;
     if (Date.now() < this.tradeWatchBlockedUntil) return;
+    if (this.tradeBlocked) {
+      // Backoff window elapsed — retry metered subscriptions; a rejection
+      // re-arms the block if the key/wallet still isn't funded.
+      this.tradeBlocked = false;
+      this.lastMeteredReject = null;
+      this.lastStatus = "open:retrying trade-watch";
+    }
     const now = Date.now();
     this.pruneWatched();
     const desired = new Set(this.watched.keys());
@@ -223,6 +280,7 @@ export class PumpPortalFeed {
     for (const m of added) this.subscribed.add(m);
     for (const m of removed) this.subscribed.delete(m);
     if (added.length || removed.length) {
+      this.lastStatus = `open:trade-watch +${added.length} -${removed.length} (watched=${desired.size})`;
       this.handlers.onStatus?.("notice", `trade-watch +${added.length} -${removed.length} (watched=${desired.size})`);
     }
   }
@@ -246,10 +304,32 @@ export class PumpPortalFeed {
     // carry no mint, so without this they would be silently dropped.
     const notice = (frame as { message?: unknown }).message;
     if (typeof notice === "string") {
-      this.handlers.onStatus?.("notice", notice.slice(0, 160));
-      if (notice.includes("funded with at least")) {
-        this.tradeWatchBlockedUntil = Date.now() + 5 * 60_000;
+      const lower = notice.toLowerCase();
+      if (
+        lower.includes("funded with at least") ||
+        lower.includes("only available when connecting with an api key")
+      ) {
+        // Server refuses metered subscriptions until the API key holds 0.02
+        // SOL. This happens when the linked wallet is unfunded OR the key is
+        // invalid/not the one paired with a funded wallet. Back off for 30
+        // minutes instead of re-sending rejects on every mint; the free
+        // discovery feed (new token/migration) keeps running.
+        this.tradeBlocked = true;
+        this.tradeWatchBlockedUntil = Date.now() + 30 * 60_000;
+        this.subscribed.clear();
+        this.lastMeteredReject = notice.slice(0, 300);
+        this.lastStatus = `blocked:${notice.slice(0, 200)}`;
+        this.handlers.onStatus?.(
+          "notice",
+          "trade-watch blocked: API key needs >= 0.02 SOL (linked wallet unfunded or key invalid) — discovery stream still live",
+        );
+        return;
       }
+      // "Unsubscribed." is the expected companion of the funding notice; keep
+      // the readable blocked status instead of overwriting it with noise.
+      if (/^unsubscribed\.?$/i.test(notice.trim()) && this.tradeBlocked) return;
+      this.lastStatus = `notice:${notice.slice(0, 200)}`;
+      this.handlers.onStatus?.("notice", notice.slice(0, 160));
       return;
     }
 

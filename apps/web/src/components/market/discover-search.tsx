@@ -10,7 +10,8 @@ import type { LiveToken } from "@/lib/market/live";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { TokenAvatar, Price, Change } from "@/components/common/format";
+import { MarketCapValue, TokenAvatar, Price, Change } from "@/components/common/format";
+import { MAX_ABS_CHANGE_PCT } from "@/lib/market/sanitize";
 import { cn } from "@/lib/utils";
 
 const ADDRESS_CHAINS = CHAINS.filter((chain) => chain.marketNetwork !== null);
@@ -193,8 +194,19 @@ export function DiscoverSearch() {
                           </span>
                         </span>
                         <span className="hidden text-right sm:block">
-                          <span className="num block text-[12px] text-ink-2">{compact(token.marketCapUsd ?? token.fdvUsd)}</span>
-                          <span className="block text-[10px] text-ink-3"><Change value={token.change.h24} digits={1} /></span>
+                          <span className="block text-[12px] text-ink-2">
+                            <MarketCapValue marketCapUsd={token.marketCapUsd} fdvUsd={token.fdvUsd} />
+                          </span>
+                          <span className="block text-[10px] text-ink-3">
+                            <Change
+                              value={
+                                token.change.h24 != null && Math.abs(token.change.h24) <= MAX_ABS_CHANGE_PCT
+                                  ? token.change.h24
+                                  : null
+                              }
+                              digits={1}
+                            />
+                          </span>
                         </span>
                         <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-ink-3" />
                       </button>

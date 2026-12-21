@@ -98,7 +98,7 @@ export const ASSETS: readonly AssetDefinition[] = [
     symbol: "OUSD",
     name: "Origin Dollar",
     decimals: USDC_DECIMALS,
-    imageUrl: null,
+    imageUrl: "https://assets.coingecko.com/coins/images/10427/large/OUSD_128x128.png?1677789430",
     chains: [
       token("ethereum", null, USDC_DECIMALS, "OUSD on Ethereum", null),
       token("base", null, USDC_DECIMALS, "OUSD on Base", null),
@@ -149,7 +149,7 @@ export const ASSETS: readonly AssetDefinition[] = [
     symbol: "USDC.e",
     name: "USDC.e (Bridged)",
     decimals: USDC_DECIMALS,
-    imageUrl: null,
+    imageUrl: "https://assets.coingecko.com/coins/images/6319/large/USD_Coin_icon.png?1736925585",
     chains: [
       token("arbitrum", USDC_E_ARBITRUM, USDC_DECIMALS, "USDC.e on Arbitrum"),
       token("polygon", USDC_E_POLYGON, USDC_DECIMALS, "USDC.e on Polygon"),
@@ -167,14 +167,14 @@ export const ASSETS: readonly AssetDefinition[] = [
     symbol: "TRX",
     name: "Tron",
     decimals: TRX_DECIMALS,
-    imageUrl: null,
+    imageUrl: "https://assets.coingecko.com/coins/images/10354/large/Tron_Logo_White_128x128.png?1706849433",
     chains: [token("tron", null, TRX_DECIMALS, "Tron", null)],
   },
   {
     symbol: "USDB",
     name: "USDB",
     decimals: USDC_DECIMALS,
-    imageUrl: null,
+    imageUrl: "https://assets.coingecko.com/coins/images/29039/large/usdb.png?1698465245",
     chains: [
       token("ethereum", USDB_ETHEREUM, USDC_DECIMALS, "USDB on Ethereum"),
       token("base", USDB_BASE, USDC_DECIMALS, "USDB on Base"),
@@ -186,14 +186,14 @@ export const ASSETS: readonly AssetDefinition[] = [
     symbol: "POL",
     name: "Polygon",
     decimals: POL_DECIMALS,
-    imageUrl: null,
+    imageUrl: "https://assets.coingecko.com/coins/images/29279/large/polygon-eco-recovery-token.png?1740020677",
     chains: [token("polygon", POL_POLYGON, POL_DECIMALS, "POL on Polygon")],
   },
   {
     symbol: "USDT0",
     name: "USDT0",
     decimals: USDT_DECIMALS,
-    imageUrl: null,
+    imageUrl: "https://assets.coingecko.com/coins/images/325/large/Tether.png?1668156455",
     chains: [
       token("arbitrum", null, USDT_DECIMALS, "USDT0 on Arbitrum", null),
       token("base", null, USDT_DECIMALS, "USDT0 on Base", null),
@@ -204,7 +204,7 @@ export const ASSETS: readonly AssetDefinition[] = [
     symbol: "EURC",
     name: "Euro Coin",
     decimals: USDC_DECIMALS,
-    imageUrl: null,
+    imageUrl: "https://assets.coingecko.com/coins/images/27359/large/eurc.png?1696520584",
     chains: [
       token("ethereum", EURC_ETHEREUM, USDC_DECIMALS, "EURC on Ethereum"),
       token("base", null, USDC_DECIMALS, "EURC on Base", null),

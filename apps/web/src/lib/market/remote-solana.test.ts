@@ -1,5 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { streamEntryEvent, streamEntryEvents } from "./remote-solana";
+import { isHeartbeatFresh, streamEntryEvent, streamEntryEvents } from "./remote-solana";
+
+describe("isHeartbeatFresh", () => {
+  it("accepts a fresh heartbeat even when the worker clock is slightly ahead", () => {
+    // Production regression: a ~1.5s future clock skew produced ageMs=-1514
+    // and the old ageMs>=0 check marked a live worker stale.
+    expect(isHeartbeatFresh(-1514)).toBe(true);
+    expect(isHeartbeatFresh(0)).toBe(true);
+    expect(isHeartbeatFresh(30_000)).toBe(true);
+  });
+
+  it("rejects stale, missing, or absurdly future heartbeats", () => {
+    expect(isHeartbeatFresh(null)).toBe(false);
+    expect(isHeartbeatFresh(Number.NaN)).toBe(false);
+    expect(isHeartbeatFresh(45_000)).toBe(false);
+    expect(isHeartbeatFresh(120_000)).toBe(false);
+    expect(isHeartbeatFresh(-120_000)).toBe(false);
+  });
+});
 
 describe("streamEntryEvent", () => {
   it("reads the event payload from an Upstash stream entry", () => {

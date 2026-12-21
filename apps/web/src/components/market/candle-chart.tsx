@@ -47,7 +47,7 @@ import {
   Undo2,
 } from "lucide-react";
 import type { Candle, Timeframe } from "@/lib/market/types";
-import { TIMEFRAMES } from "@/lib/market/types";
+import { TIMEFRAMES, timeframeSeconds } from "@/lib/market/types";
 import {
   computeIndicators,
   defaultIndicatorConfigs,
@@ -113,6 +113,61 @@ const needsThirdPointTool = (t: DrawingTool | null | undefined) =>
   t != null && THIRD_POINT_TOOLS.has(t);
 
 const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+/**
+ * Terminal-style candle normalization (Axiom/DexScreener behavior):
+ *  - timestamps are floored to exact interval buckets,
+ *  - empty buckets are forward-filled with flat zero-volume candles,
+ *  - every candle's open is anchored to the previous candle's close so the
+ *    series is continuous across low-liquidity gaps.
+ * Input must already be sorted ascending with exact-time duplicates removed.
+ * Returns the input unchanged when the span would exceed the safety cap —
+ * a dead token's month-old 1m chart must not expand into millions of flats.
+ */
+const MAX_FILLED_BARS = 50_000;
+function connectCandles(candles: Candle[], intervalSeconds: number | null | undefined): Candle[] {
+  const step = intervalSeconds != null && Number.isFinite(intervalSeconds) && intervalSeconds > 0 ? intervalSeconds : null;
+  if (step == null || candles.length === 0) return candles;
+
+  const first = Math.floor(candles[0].time / step) * step;
+  const last = Math.floor(candles[candles.length - 1].time / step) * step;
+  const span = Math.floor((last - first) / step) + 1;
+  if (!Number.isFinite(span) || span > MAX_FILLED_BARS) return candles;
+
+  // Collapse same-bucket candles (provider data can land two prints inside
+  // one interval with slightly different timestamps) keeping the latest.
+  const byBucket = new Map<number, Candle>();
+  for (const c of candles) {
+    const bucket = Math.floor(c.time / step) * step;
+    byBucket.set(bucket, { ...c, time: bucket });
+  }
+
+  const out: Candle[] = [];
+  let lastClose = candles[0].open;
+  let idx = 0;
+  const buckets = [...byBucket.keys()].sort((a, b) => a - b);
+  for (let t = first; t <= last; t += step) {
+    // Advance past buckets that fell before this slot (sparse/unaligned data).
+    while (idx < buckets.length && buckets[idx] < t) idx += 1;
+    const real = idx < buckets.length && buckets[idx] === t ? byBucket.get(t) : null;
+    if (real) {
+      const open = lastClose;
+      out.push({
+        ...real,
+        time: t,
+        open,
+        high: Math.max(real.high, open),
+        low: Math.min(real.low, open),
+        close: real.close,
+      });
+      lastClose = real.close;
+      idx += 1;
+    } else {
+      out.push({ time: t, open: lastClose, high: lastClose, low: lastClose, close: lastClose, volume: 0 });
+    }
+  }
+  return out;
+}
 
 function loadDrawings(key: string | null): DrawingState {
   if (!key || typeof window === "undefined") return { drawings: [], hidden: false };
@@ -550,16 +605,19 @@ export function CandleChart({
         deduped.push(candle);
       }
     }
-    // No gap-filling: intervals without trades render as honest whitespace,
-    // never as fabricated flat candles.
+    // Terminal-style normalization: floor to bucket boundaries, forward-fill
+    // empty intervals with flat candles, and anchor each open to the previous
+    // close so low-liquidity gaps render as a continuous series.
+    const stepSeconds = intervalSeconds ?? timeframeSeconds(timeframe);
+    const normalized = connectCandles(deduped, stepSeconds);
     const scaleFactor =
       scaleTarget === "mcap" && marketCapRatio != null && Number.isFinite(marketCapRatio) && marketCapRatio > 0
         ? marketCapRatio
         : 1;
     const connected =
       scaleFactor === 1
-        ? deduped
-        : deduped.map((c) => ({
+        ? normalized
+        : normalized.map((c) => ({
             ...c,
             open: c.open * scaleFactor,
             high: c.high * scaleFactor,
@@ -686,7 +744,7 @@ export function CandleChart({
       fitSignatureRef.current = fitSig;
       chartRef.current?.timeScale().fitContent();
     }
-  }, [candles, timeframe, scaleTarget, marketCapRatio, marketCapKind]);
+  }, [candles, timeframe, intervalSeconds, scaleTarget, marketCapRatio, marketCapKind]);
 
   /* ---------------- indicators ---------------- */
 

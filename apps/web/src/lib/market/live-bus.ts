@@ -1,6 +1,6 @@
 import { Redis } from "@upstash/redis";
 import { instrumentRedis } from "@/lib/redis-ops";
-import type { LiveEvent } from "./live";
+import type { LiveEvent, LiveTrade } from "./live";
 
 /**
  * Cross-instance live-event bus.
@@ -45,14 +45,20 @@ export function publishLiveEvents(events: LiveEvent[]): void {
   // so subscribers never receive another instance's provider counters.
   const payload = events.filter((e) => e.type !== "stats");
   if (payload.length === 0) return;
-  void r
-    .xadd(
-      STREAM_KEY,
-      "*",
-      { e: JSON.stringify(payload.slice(0, POLL_BATCH)) },
-      { trim: { type: "MAXLEN", threshold: STREAM_MAXLEN, comparison: "~" } },
-    )
-    .catch(() => undefined);
+  // A flush batch can exceed one entry under load; chunk instead of dropping
+  // the tail, and sequence the writes so stream order matches flush order.
+  const chunks: LiveEvent[][] = [];
+  for (let i = 0; i < payload.length; i += POLL_BATCH) chunks.push(payload.slice(i, i + POLL_BATCH));
+  void (async () => {
+    for (const chunk of chunks) {
+      await r.xadd(
+        STREAM_KEY,
+        "*",
+        { e: JSON.stringify(chunk) },
+        { trim: { type: "MAXLEN", threshold: STREAM_MAXLEN, comparison: "~" } },
+      );
+    }
+  })().catch(() => undefined);
 }
 
 /**
@@ -78,6 +84,53 @@ export function parseLiveBusEntries(entries: unknown, first: boolean): { events:
     lastId = id;
   }
   return { events, lastId };
+}
+
+/**
+ * EVM trades are produced only on the feed leader (Alchemy sockets live in
+ * startLeaderFeeds), so REST routes on sibling instances cannot see them in
+ * memory. Mirror each print to a small per-token Redis list — the same role
+ * the Solana worker's `*:mint:*` lists play — so candles/trades routes on any
+ * instance get the live tail. Solana is excluded: the Railway worker already
+ * publishes its own per-mint lists.
+ */
+const EVM_TRADE_PREFIX = "clouds:evm:trades:";
+const EVM_TRADE_MAX = 200;
+const EVM_TRADE_TTL_S = 600;
+
+export function publishEvmTrade(trade: LiveTrade): void {
+  const r = client();
+  if (!r || trade.chain === "solana") return;
+  const key = `${EVM_TRADE_PREFIX}${trade.chain}:${trade.tokenAddress}`;
+  const payload = JSON.stringify(trade);
+  void r
+    .pipeline()
+    .lpush(key, payload)
+    .ltrim(key, 0, EVM_TRADE_MAX - 1)
+    .expire(key, EVM_TRADE_TTL_S)
+    .exec()
+    .catch(() => undefined);
+}
+
+/** Recent mirrored EVM trades for one token, newest first. */
+export async function readEvmTrades(chain: string, tokenAddress: string, limit = 200): Promise<LiveTrade[]> {
+  const r = client();
+  if (!r || chain === "solana") return [];
+  try {
+    const raw = await r.lrange<string>(`${EVM_TRADE_PREFIX}${chain}:${tokenAddress}`, 0, Math.max(limit, 50) - 1);
+    const out: LiveTrade[] = [];
+    for (const item of raw ?? []) {
+      try {
+        const trade = JSON.parse(item) as LiveTrade;
+        if (trade && typeof trade.txHash === "string" && (trade.side === "buy" || trade.side === "sell")) {
+          out.push(trade);
+        }
+      } catch { /* malformed entry — skip */ }
+    }
+    return out.slice(0, limit);
+  } catch {
+    return [];
+  }
 }
 
 export interface LiveBusHandlers {

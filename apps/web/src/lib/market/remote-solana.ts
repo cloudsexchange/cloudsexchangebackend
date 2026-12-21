@@ -498,7 +498,10 @@ export function startRemoteSolanaIndexer(handlers: RemoteSolanaHandlers): Remote
   const streamKey = eventsStreamKey();
   const tradeKey = tradesKey();
   const health = healthKey();
-  const pollMs = Math.max(1_000, Math.min(30_000, Number(process.env.SOLANA_INDEXER_POLL_MS) || 2_000));
+  // Active SSE instances poll the Redis stream roughly once a second — the
+  // practical floor for Upstash REST round-trips. The clamp still permits
+  // faster polling for latency-sensitive deployments.
+  const pollMs = Math.max(250, Math.min(30_000, Number(process.env.SOLANA_INDEXER_POLL_MS) || 1_000));
   // Serverless reality: the SSE stream instance has listeners, but REST routes
   // (/api/v1/market/live, /search) run in sibling instances with none. Poll at
   // a reduced cadence when idle so those snapshots still see worker events —

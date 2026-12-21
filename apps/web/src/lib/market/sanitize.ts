@@ -153,6 +153,13 @@ export function sanitizeToken(
     h24: { buys: cleanCount(rawTxns?.h24?.buys), sells: cleanCount(rawTxns?.h24?.sells) },
   };
 
+  // Supplies feed live MC/FDV recomputation — bound them so a corrupt value
+  // cannot produce an absurd valuation downstream.
+  const cleanSupply = (value: number | null | undefined): number | null =>
+    value != null && Number.isFinite(value) && value > 0 && value <= 1e18 ? value : null;
+  const circulatingSupply = cleanSupply(token.circulatingSupply);
+  const totalSupply = cleanSupply(token.totalSupply);
+
   const priceHistory = token.priceHistory?.filter(
     (v) => typeof v === "number" && Number.isFinite(v) && v > 0 && v <= MAX_PLAUSIBLE_PRICE_USD,
   );
@@ -174,6 +181,8 @@ export function sanitizeToken(
     priceUsd,
     marketCapUsd,
     fdvUsd,
+    circulatingSupply,
+    totalSupply,
     liquidityUsd,
     volume,
     change,

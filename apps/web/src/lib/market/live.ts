@@ -1,14 +1,14 @@
 import { CHAINS, shortAddress } from "@clouds/core";
-import { birdeyeConfigured, birdeyeTokenOverview, birdeyeTrending, connectBirdeyeWs, type BirdeyeWsEvent } from "@/lib/birdeye";
+import { birdeyeConfigured, birdeyePrices, birdeyeTokenOverview, birdeyeTrending, connectBirdeyeWs, type BirdeyeWsEvent } from "@/lib/birdeye";
 import { startSolanaIndexer } from "@/lib/indexer/solana";
 import { startRemoteSolanaIndexer } from "@/lib/market/remote-solana";
 import { startPumpPortalFeed } from "@/lib/market/pumpportal";
-import { publishLiveEvents, startLiveBusConsumer } from "@/lib/market/live-bus";
-import { startEvmIndexer } from "@/lib/indexer/evm";
+import { publishEvmTrade, publishLiveEvents, startLiveBusConsumer } from "@/lib/market/live-bus";
+import { startEvmIndexer, WRAPPED_NATIVE } from "@/lib/indexer/evm";
 import { tokenPrices } from "@/lib/market/prices";
 import { cached, cacheGet, cacheSet } from "@/lib/cache";
 import { feedLeadership } from "@/lib/redis-leader";
-import { dexDiscoveryPools, dexPairsForToken, dexTokenImages } from "@/lib/market/dexscreener";
+import { dexDiscoveryPools, dexPairsForToken, dexTokenImages, dexTokenPrices } from "@/lib/market/dexscreener";
 import { enqueueMobulaMeta, MOBULA_PRIORITY, readMobulaStatsMeta } from "@/lib/market/mobula";
 import { geckoPools } from "@/lib/market/gecko";
 import type { IntervalStats, DiscoveryInterval } from "@/lib/market/intervals";
@@ -48,6 +48,10 @@ export interface LiveToken {
   priceUsd: number | null;
   marketCapUsd: number | null;
   fdvUsd: number | null;
+  /** Token units (UI). When known, MC/FDV are recomputed on every live price
+   * tick instead of only when a provider poll lands. */
+  circulatingSupply?: number | null;
+  totalSupply?: number | null;
   liquidityUsd: number | null;
   volume: { m5: number | null; h1: number | null; h6: number | null; h24: number | null };
   change: { m5: number | null; m15: number | null; m30: number | null; h1: number | null; h6: number | null; h24: number | null };
@@ -359,6 +363,8 @@ function merge(existing: LiveToken | undefined, incoming: Partial<LiveToken> & {
     priceUsd,
     marketCapUsd,
     fdvUsd,
+    circulatingSupply: pick(incoming.circulatingSupply, base.circulatingSupply),
+    totalSupply: pick(incoming.totalSupply, base.totalSupply),
     liquidityUsd,
     volume,
     change,
@@ -427,7 +433,8 @@ function scheduleFlush() {
  * buffers the print for SSE subscribers, and returns the stored trade.
  * Idempotent per (chain, txHash, token, side) within the buffer window.
  */
-export function recordLiveTrade(trade: LiveTrade): LiveTrade | null {
+export function recordLiveTrade(trade: LiveTrade, options: { aggregate?: boolean } = {}): LiveTrade | null {
+  const aggregate = options.aggregate !== false;
   const key = keyOf(trade.chain, trade.tokenAddress);
   noteTokenActivity(key);
   const list = tradeBuffer.get(key) ?? [];
@@ -442,6 +449,22 @@ export function recordLiveTrade(trade: LiveTrade): LiveTrade | null {
     const oldest = [...tradeBuffer.keys()].slice(0, tradeBuffer.size - MAX_TRADE_BUFFER_KEYS);
     for (const k of oldest) tradeBuffer.delete(k);
   }
+
+  // Bus-replayed trades arrive alongside the leader's upsert, which already
+  // carries the aggregated price/volume/txn/MC state. Re-aggregating here
+  // would double-count every window on non-leader instances, so only the
+  // trade tape is updated for those.
+  if (!aggregate) {
+    pendingTrades.push(trade);
+    counters.tradesEmitted += 1;
+    scheduleFlush();
+    return trade;
+  }
+
+  // Locally ingested EVM prints are mirrored to Redis so REST routes on
+  // sibling instances see the same live tail (Solana uses the worker's own
+  // per-mint lists instead).
+  publishEvmTrade(trade);
 
   // Keep the aggregate token state roughly in sync with observed flow.
   const existing = store.get(key);
@@ -467,22 +490,34 @@ export function recordLiveTrade(trade: LiveTrade): LiveTrade | null {
           h24: (existing.volume.h24 ?? 0) + vol,
         }
       : existing.volume;
-    // Market cap and FDV move with price. The supply is implied by the last
-    // provider snapshot (marketCap / price); applying the observed on-chain
-    // price keeps the value real without inventing a supply.
+    // Market cap and FDV move with price. Prefer real token supplies learned
+    // from provider metadata (MC = circSupply × price, FDV = totalSupply ×
+    // price); when supplies are unknown, imply them from the last provider
+    // snapshot (marketCap / price). Both keep the value real without
+    // inventing a supply.
     const nextPrice = trade.priceUsd ?? existing.priceUsd;
+    const circSupply =
+      existing.circulatingSupply != null && Number.isFinite(existing.circulatingSupply) && existing.circulatingSupply > 0
+        ? existing.circulatingSupply
+        : null;
+    const totalSupply =
+      existing.totalSupply != null && Number.isFinite(existing.totalSupply) && existing.totalSupply > 0
+        ? existing.totalSupply
+        : null;
     const impliedSupply =
-      existing.marketCapUsd != null && existing.priceUsd != null && existing.priceUsd > 0
+      circSupply == null && existing.marketCapUsd != null && existing.priceUsd != null && existing.priceUsd > 0
         ? existing.marketCapUsd / existing.priceUsd
         : null;
     const impliedFdvSupply =
-      existing.fdvUsd != null && existing.priceUsd != null && existing.priceUsd > 0
+      totalSupply == null && existing.fdvUsd != null && existing.priceUsd != null && existing.priceUsd > 0
         ? existing.fdvUsd / existing.priceUsd
         : null;
+    const mcSupply = circSupply ?? impliedSupply;
+    const fdvTokenSupply = totalSupply ?? impliedFdvSupply;
     const marketCapUsd =
-      impliedSupply != null && nextPrice != null ? impliedSupply * nextPrice : undefined;
+      mcSupply != null && nextPrice != null ? mcSupply * nextPrice : undefined;
     const fdvUsd =
-      impliedFdvSupply != null && nextPrice != null ? impliedFdvSupply * nextPrice : undefined;
+      fdvTokenSupply != null && nextPrice != null ? fdvTokenSupply * nextPrice : undefined;
     enqueue(merge(existing, {
       chain: trade.chain,
       tokenAddress: trade.tokenAddress,
@@ -624,7 +659,7 @@ export function liveTokenDetail(chain: string, address: string): TokenDetail | n
     marketCapUsd: token.marketCapUsd,
     liquidityUsd: token.liquidityUsd,
     volume24hUsd: token.volume.h24,
-    totalSupply: null,
+    totalSupply: token.totalSupply != null ? String(token.totalSupply) : null,
     coingeckoId: null,
   };
   const pool: MarketPool | null = token.poolAddress
@@ -948,7 +983,9 @@ function applyBusBatch(events: LiveEvent[]) {
       const t = event.token;
       enqueue(merge(store.get(keyOf(t.chain, t.tokenAddress)), t));
     } else if (event.type === "trade" && event.trade) {
-      recordLiveTrade(event.trade);
+      // The paired upsert in the same batch already carries the leader's
+      // aggregated state — buffer the print for the tape without recounting.
+      recordLiveTrade(event.trade, { aggregate: false });
     }
   }
 }
@@ -1033,6 +1070,8 @@ export async function enrichAndStore(chain: string, address: string, source: str
         holders: overview?.holderCount ?? mobulaMeta?.holders ?? null,
         marketCapUsd: overview?.marketCapUsd ?? dexPool?.marketCapUsd ?? mobulaMeta?.marketCapUsd ?? null,
         fdvUsd: overview?.fdvUsd ?? dexPool?.fdvUsd ?? mobulaMeta?.fdvUsd ?? null,
+        circulatingSupply: overview?.supply.circulating ?? null,
+        totalSupply: overview?.supply.total ?? null,
         liquidityUsd: overview?.liquidityUsd ?? dexPool?.liquidityUsd ?? mobulaMeta?.liquidityUsd ?? null,
       };
     },
@@ -1058,6 +1097,8 @@ export async function enrichAndStore(chain: string, address: string, source: str
     priceUsd: dexPool?.priceUsd ?? existing?.priceUsd ?? null,
     marketCapUsd: dexPool?.marketCapUsd ?? m?.marketCapUsd ?? existing?.marketCapUsd ?? null,
     fdvUsd: dexPool?.fdvUsd ?? m?.fdvUsd ?? existing?.fdvUsd ?? null,
+    circulatingSupply: m?.circulatingSupply ?? existing?.circulatingSupply ?? null,
+    totalSupply: m?.totalSupply ?? existing?.totalSupply ?? null,
     liquidityUsd: dexPool?.liquidityUsd ?? m?.liquidityUsd ?? existing?.liquidityUsd ?? null,
     volume: dexPool ? dexPool.volume : existing?.volume,
     change: dexPool ? dexPool.change : existing?.change,
@@ -1442,6 +1483,39 @@ export function ensureLiveFeed() {
       setInterval(() => void pollBirdeyeTrending(), 45_000),
     );
 
+    // Wrapped-native USD reference prices (ETH/BNB/AVAX/MATIC) so EVM swaps
+    // quoted in WETH/WBNB produce real priceUsd/volumeUsd instead of null.
+    // Refreshed on the leader only; non-leaders inherit via the bus/snapshot.
+    const nativePrices = new Map<string, number | null>();
+    const refreshNativePrices = async () => {
+      await Promise.allSettled(
+        Object.entries(WRAPPED_NATIVE).map(async ([chain, wrapped]) => {
+          try {
+            const birdeye = await birdeyePrices(chain, [wrapped]);
+            const wantedKey = wrapped.toLowerCase();
+            const birdeyePrice =
+              birdeye[wrapped] ??
+              Object.entries(birdeye).find(([key]) => key.toLowerCase() === wantedKey)?.[1] ??
+              null;
+            if (birdeyePrice != null && birdeyePrice > 0) {
+              nativePrices.set(chain, birdeyePrice);
+              return;
+            }
+            const dex = await dexTokenPrices([wrapped]);
+            const wanted = wrapped.toLowerCase();
+            const dexEntry = dex[wrapped]
+              ?? Object.entries(dex).find(([key]) => key.toLowerCase() === wanted)?.[1];
+            const dexPrice = dexEntry?.priceUsd ?? null;
+            nativePrices.set(chain, dexPrice != null && dexPrice > 0 ? dexPrice : null);
+          } catch {
+            // Keep the previous value; a stale reference beats none.
+          }
+        }),
+      );
+    };
+    void refreshNativePrices();
+    leaderTimers.push(setInterval(() => void refreshNativePrices(), 60_000));
+
     const evmHandle = startEvmIndexer({
       onToken: (chain, address, source, hint) => void enrichAndStore(chain, address, source, hint),
       onTrade: (trade) => {
@@ -1455,7 +1529,7 @@ export function ensureLiveFeed() {
         else if (status === "error") setProvider("alchemy", "error", detail);
         else setProvider("alchemy", "polling", `${chain} reconnecting`);
       },
-    }, evmSeedPairs);
+    }, evmSeedPairs, (chain) => nativePrices.get(chain) ?? null);
     liveSockets.push(evmHandle);
 
     // WebSocket feeds (best-effort, auto-reconnect inside the adapter).

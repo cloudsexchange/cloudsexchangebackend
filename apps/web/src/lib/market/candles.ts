@@ -3,6 +3,7 @@ import { birdeyeTrades } from "@/lib/birdeye";
 import { geckoTrades } from "./gecko";
 import { recentTrades } from "./live";
 import { readWorkerTradesForToken } from "./remote-solana";
+import { readEvmTrades } from "./live-bus";
 import type { Candle, MarketTrade, Timeframe } from "./types";
 import { SECOND_TIMEFRAMES, timeframeSeconds } from "./types";
 
@@ -126,13 +127,16 @@ export async function tradeCandles(
   // truth — the in-memory buffer only exists on whichever serverless instance
   // happens to poll the worker feed, so on any other instance recentTrades()
   // is empty and candles would look frozen. Both are merged and deduped.
-  const [workerTrades, buffered] = await Promise.all([
+  const [workerTrades, evmTrades, buffered] = await Promise.all([
     chain === "solana"
       ? readWorkerTradesForToken(tokenAddress, 300).catch(() => [])
       : Promise.resolve([]),
+    chain === "solana"
+      ? Promise.resolve([])
+      : readEvmTrades(chain, tokenAddress, 200).catch(() => []),
     Promise.resolve(recentTrades(chain, tokenAddress, 120)),
   ]);
-  const live: MarketTrade[] = [...workerTrades, ...buffered].map((trade) => ({
+  const live: MarketTrade[] = [...workerTrades, ...evmTrades, ...buffered].map((trade) => ({
     ...trade,
     block: null,
   }));

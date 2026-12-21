@@ -51,7 +51,7 @@ const RECONNECT_MS = 8_000;
 const MAX_WATCHED_PAIRS = 40;
 
 /** Wrapped-native addresses used to skip the quote side of a new pair. */
-const WRAPPED_NATIVE: Record<string, string> = {
+export const WRAPPED_NATIVE: Record<string, string> = {
   ethereum: "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
   base: "0x4200000000000000000000000000000000000006",
   bsc: "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c",
@@ -211,6 +211,9 @@ export function decodeEvmTrade(
   token1: string,
   baseDecimals: number | null,
   quoteDecimals: number | null,
+  /** USD price of the chain's wrapped-native asset; enables USD pricing for
+   * WETH/WBNB-quoted pairs instead of only stablecoin-quoted ones. */
+  nativePriceUsd: number | null = null,
 ): DecodedEvmTrade | null {
   const norm = (a: string) => a.toLowerCase();
   const q0 = isQuoteToken(swap.chain, token0);
@@ -235,7 +238,14 @@ export function decodeEvmTrade(
   const baseAmount = toUi(baseIn + baseOut, baseDecimals);
   const quoteAmount = toUi(quoteIn + quoteOut, quoteDecimals);
   const quoteIsStable = isStablecoin(swap.chain, quote);
-  const quoteUsd = quoteIsStable ? quoteAmount : null;
+  const quoteIsNative = norm(quote) === WRAPPED_NATIVE[swap.chain]?.toLowerCase();
+  // USD notional: stablecoins are ~$1; wrapped-native legs convert through the
+  // chain's native reference price when one is available.
+  const quoteUsd = quoteIsStable
+    ? quoteAmount
+    : quoteIsNative && nativePriceUsd != null && Number.isFinite(nativePriceUsd) && nativePriceUsd > 0
+      ? quoteAmount != null ? quoteAmount * nativePriceUsd : null
+      : null;
   const priceUsd =
     quoteUsd != null && baseAmount != null && baseAmount > 0 ? quoteUsd / baseAmount : null;
 
@@ -279,6 +289,8 @@ interface ChainState {
   blockTimes: Map<string, string>;
   blockTimesPending: Map<string, Promise<string | null>>;
   seenSwaps: Set<string>;
+  /** Pairs whose token0/token1 lookup failed — skip re-calling per swap log. */
+  failedPairs: Set<string>;
 }
 
 const MAX_SEEN_SWAPS = 30_000;
@@ -289,6 +301,9 @@ const TOKEN1_SELECTOR = "0xd21220a7"; // token1()
 export function startEvmIndexer(
   handlers: EvmIndexerHandlers,
   seedPairs?: () => { chain: string; pair: string }[],
+  /** USD price of each chain's wrapped-native asset, refreshed by the caller.
+   * Enables price/volume on WETH/WBNB-quoted pairs, not just stablecoin ones. */
+  nativePriceUsd?: (chain: string) => number | null,
 ): { stop: () => void } {
   const apiKey = process.env.ALCHEMY_API_KEY?.trim();
   if (!apiKey || typeof WebSocket === "undefined") {
@@ -318,6 +333,7 @@ export function startEvmIndexer(
         blockTimes: new Map(),
         blockTimesPending: new Map(),
         seenSwaps: new Set(),
+        failedPairs: new Set(),
       };
       states.set(chain, s);
     }
@@ -326,8 +342,13 @@ export function startEvmIndexer(
 
   /** Minimal JSON-RPC request/response correlation over the chain socket. */
   const pendingRpc = new Map<number, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>();
+  // Ids must be unique across ALL chains — pendingRpc is shared, and each
+  // ChainState.reqId starts at 0, so per-chain counters collided and silently
+  // overwrote each other's pending calls.
+  let globalReqId = 1_000_000;
+  const nextRpcId = () => ++globalReqId;
   const rpc = (ws: WebSocket, s: ChainState, method: string, params: unknown[]): Promise<unknown> => {
-    const id = ++s.reqId + 1_000_000; // keep subscription ids and rpc ids distinct
+    const id = nextRpcId();
     return new Promise((resolve, reject) => {
       pendingRpc.set(id, { resolve, reject });
       try {
@@ -452,7 +473,7 @@ export function startEvmIndexer(
     const s = stateFor(chain);
     const ws = s.ws;
     if (!ws) return Promise.resolve(null);
-    const id = ++s.reqId;
+    const id = nextRpcId();
     return new Promise((resolve) => {
       pendingRpc.set(id, {
         resolve: (v) => resolve(((v as { result?: string })?.result) ?? null),
@@ -474,7 +495,7 @@ export function startEvmIndexer(
     const s = stateFor(chain);
     if (!subId || !s.ws) return;
     try {
-      s.ws.send(JSON.stringify({ jsonrpc: "2.0", id: ++s.reqId, method: "eth_unsubscribe", params: [subId] }));
+      s.ws.send(JSON.stringify({ jsonrpc: "2.0", id: nextRpcId(), method: "eth_unsubscribe", params: [subId] }));
     } catch { /* ignore */ }
   };
 
@@ -506,10 +527,19 @@ export function startEvmIndexer(
     const tokens = s.pairTokens.get(swap.pair);
     if (!tokens) {
       // Pair discovered before this process saw its PairCreated log — resolve
-      // token0/token1 once via eth_call, then decode.
+      // token0/token1 once via eth_call, then decode. Failed lookups are
+      // remembered so a busy unknown pair cannot spam eth_call per log.
+      if (s.failedPairs.has(swap.pair)) return;
       const resolved = await fetchPairTokens(chain, swap.pair);
       if (resolved) s.pairTokens.set(swap.pair, resolved);
-      else return;
+      else {
+        s.failedPairs.add(swap.pair);
+        if (s.failedPairs.size > MAX_SEEN_SWAPS) {
+          const first = s.failedPairs.values().next().value;
+          if (first) s.failedPairs.delete(first);
+        }
+        return;
+      }
     }
     const known = s.pairTokens.get(swap.pair);
     if (!known) return;
@@ -528,6 +558,7 @@ export function startEvmIndexer(
       known.token1,
       baseIsToken0 ? d0 : d1,
       baseIsToken0 ? d1 : d0,
+      nativePriceUsd?.(chain) ?? null,
     );
     if (!decoded) return;
 
@@ -576,7 +607,7 @@ export function startEvmIndexer(
       ws.onopen = () => {
         handlers.onStatus?.(chain, "open");
         // Factory subscription for new pairs.
-        const fid = ++s.reqId;
+        const fid = nextRpcId();
         pendingRpc.set(fid, {
           resolve: (v) => { s.factorySubId = ((v as { result?: string })?.result) ?? null; },
           reject: () => undefined,

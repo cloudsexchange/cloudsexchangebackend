@@ -1,4 +1,4 @@
-import { CHAINS, shortAddress } from "@clouds/core";
+import { CHAINS, mobulaBlockchain, shortAddress } from "@clouds/core";
 import { birdeyeConfigured, birdeyePrices, birdeyeTokenOverview, birdeyeTrending, connectBirdeyeWs, type BirdeyeWsEvent } from "@/lib/birdeye";
 import { startSolanaIndexer } from "@/lib/indexer/solana";
 import { startRemoteSolanaIndexer } from "@/lib/market/remote-solana";
@@ -10,7 +10,9 @@ import { cached, cacheGet, cacheSet } from "@/lib/cache";
 import { feedLeadership } from "@/lib/redis-leader";
 import { dexDiscoveryPools, dexPairsForToken, dexTokenImages, dexTokenPrices } from "@/lib/market/dexscreener";
 import { pumpFunCoinMeta } from "@/lib/market/pumpfun";
-import { enqueueMobulaMeta, MOBULA_PRIORITY, readMobulaStatsMeta } from "@/lib/market/mobula";
+import { enqueueMobulaMeta, enqueueMobulaPrices, MOBULA_PRIORITY, readMobulaPrice, readMobulaStatsMeta } from "@/lib/market/mobula";
+import { jupiterSolanaPrices } from "@/lib/market/jupiter";
+import { UNISWAP_MAX_TOPICS, UniswapStreamFeed, uniswapTopic } from "@/lib/market/uniswap-stream";
 import { geckoPools } from "@/lib/market/gecko";
 import type { IntervalStats, DiscoveryInterval } from "@/lib/market/intervals";
 import type { MarketPool, MarketToken, TokenDetail } from "@/lib/market/types";
@@ -121,7 +123,23 @@ export interface ProviderStatus {
 }
 
 const MAX_TOKENS = 2500;
-const FLUSH_MS = 300;
+/**
+ * Provider feature flags (MARKET_DATA_*). All default ON except Helius,
+ * which is OFF: it burned ~1M credits/day and PumpPortal/Mobula cover its
+ * role. Set MARKET_DATA_DISABLE_HELIUS=false only with a funded plan.
+ */
+const MARKET_FLAGS = {
+  // Helius is OFF unless explicitly re-enabled — same rule as the worker's
+  // SOLANA_INDEXER_RPC_ENABLED. MARKET_DATA_DISABLE_HELIUS=true forces off.
+  disableHelius:
+    process.env.SOLANA_INDEXER_RPC_ENABLED !== "true" ||
+    ["1", "true", "yes", "on"].includes((process.env.MARKET_DATA_DISABLE_HELIUS ?? "").trim().toLowerCase()),
+  enableMobula: process.env.MARKET_DATA_ENABLE_MOBULA !== "false",
+  enablePumpportal: process.env.MARKET_DATA_ENABLE_PUMPPORTAL !== "false",
+  enableUniswap: process.env.MARKET_DATA_ENABLE_UNISWAP !== "false",
+  enableJupiter: process.env.MARKET_DATA_ENABLE_JUPITER !== "false",
+};
+const FLUSH_MS = Math.max(100, Math.min(2_000, Number(process.env.MARKET_DATA_SSE_FLUSH_MS) || 300));
 
 /**
  * Activity tiers — derived from real swap flow, never page views.
@@ -261,6 +279,8 @@ const providers = new Map<string, ProviderStatus>([
   ["helius", { name: "Helius", configured: externalSolanaIndexer || Boolean(process.env.HELIUS_API_KEY), status: "off", lastEventAt: null }],
   ["pumpportal", { name: "PumpPortal", configured: true, status: "off", lastEventAt: null }],
   ["alchemy", { name: "Alchemy", configured: Boolean(process.env.ALCHEMY_API_KEY), status: "off", lastEventAt: null }],
+  ["uniswap", { name: "Uniswap", configured: Boolean(process.env.UNISWAP_API_KEY?.trim()), status: "off", lastEventAt: null }],
+  ["jupiter", { name: "Jupiter", configured: true, status: "off", lastEventAt: null }],
 ]);
 
 function keyOf(chain: string, address: string) {
@@ -1141,12 +1161,19 @@ export async function enrichAndStore(chain: string, address: string, source: str
     dexPairs.find(
       (p) => p.chain === chain && p.baseToken.address.toLowerCase() === wanted,
     ) ?? null;
+  // Worker-written batch price snapshot (~90s refresh for tracked tokens).
+  // Fetched outside the 120s metadata cache — price must stay fresh. Only
+  // used when newer than the stored record so it never regresses a live price.
+  const mobulaPricePromise = MARKET_FLAGS.enableMobula
+    ? readMobulaPrice(chain, address).catch(() => null)
+    : Promise.resolve(null);
   // Stable identity metadata (name/symbol/logo/pool/holders/launchpad) is
   // cached in Redis so every serverless instance shares one provider lookup
   // instead of each re-calling Birdeye/DexScreener — this is what made new
   // tokens take minutes to show names and logos. Volatile market stats are
   // deliberately excluded and always read from the freshest pair lookup.
-  const meta = await cached(
+  const [meta, mobulaPrice] = await Promise.all([
+    cached(
     `enrichmeta:${chain}:${addressKey}`,
     120,
     async () => {
@@ -1203,7 +1230,9 @@ export async function enrichAndStore(chain: string, address: string, source: str
       };
     },
     600,
-  ).catch(() => null);
+    ).catch(() => null),
+    mobulaPricePromise,
+  ]);
   const m = meta?.value ?? null;
   // pump.fun mints have a canonical fixed supply of 1B tokens. Seeding it as
   // soon as the launchpad is known lets MC/FDV track the live price from the
@@ -1211,6 +1240,13 @@ export async function enrichAndStore(chain: string, address: string, source: str
   const launchSignal = `${m?.launchpad ?? ""} ${dexPool?.dex ?? ""} ${hint?.dex ?? ""} ${existing?.launchpad ?? ""}`.toLowerCase();
   const pumpFunSupply =
     chain === "solana" && /pump/.test(launchSignal) ? 1_000_000_000 : null;
+  // Mobula batch price counts only when its observation is newer than the
+  // stored record's last update — otherwise the live trade price wins.
+  const mobulaFresh =
+    mobulaPrice != null &&
+    (existing?.updatedAt == null || mobulaPrice.at > existing.updatedAt)
+      ? mobulaPrice
+      : null;
   const incoming: Partial<LiveToken> & { chain: string; tokenAddress: string } = {
     chain,
     tokenAddress: address,
@@ -1220,12 +1256,12 @@ export async function enrichAndStore(chain: string, address: string, source: str
     name: m?.name ?? dexPool?.baseToken.name ?? existing?.name,
     symbol: m?.symbol ?? dexPool?.baseToken.symbol ?? existing?.symbol,
     imageUrl: m?.imageUrl ?? dexPool?.imageUrl ?? existing?.imageUrl ?? null,
-    priceUsd: dexPool?.priceUsd ?? existing?.priceUsd ?? null,
-    marketCapUsd: dexPool?.marketCapUsd ?? m?.marketCapUsd ?? existing?.marketCapUsd ?? null,
-    fdvUsd: dexPool?.fdvUsd ?? m?.fdvUsd ?? existing?.fdvUsd ?? null,
+    priceUsd: dexPool?.priceUsd ?? mobulaFresh?.priceUsd ?? existing?.priceUsd ?? null,
+    marketCapUsd: dexPool?.marketCapUsd ?? m?.marketCapUsd ?? mobulaFresh?.marketCapUsd ?? existing?.marketCapUsd ?? null,
+    fdvUsd: dexPool?.fdvUsd ?? m?.fdvUsd ?? mobulaFresh?.fdvUsd ?? existing?.fdvUsd ?? null,
     circulatingSupply: m?.circulatingSupply ?? pumpFunSupply ?? existing?.circulatingSupply ?? null,
     totalSupply: m?.totalSupply ?? pumpFunSupply ?? existing?.totalSupply ?? null,
-    liquidityUsd: dexPool?.liquidityUsd ?? m?.liquidityUsd ?? existing?.liquidityUsd ?? null,
+    liquidityUsd: dexPool?.liquidityUsd ?? m?.liquidityUsd ?? mobulaFresh?.liquidityUsd ?? existing?.liquidityUsd ?? null,
     volume: dexPool ? dexPool.volume : existing?.volume,
     change: dexPool ? dexPool.change : existing?.change,
     txns: dexPool ? dexPool.txns : existing?.txns,
@@ -1524,7 +1560,7 @@ export function ensureLiveFeed() {
         }
       },
     });
-  } else {
+  } else if (!MARKET_FLAGS.disableHelius) {
     startSolanaIndexer({
       onTrade: (trade) => {
         noteChainEvent();
@@ -1553,6 +1589,8 @@ export function ensureLiveFeed() {
       const prices: Record<string, { usd?: number | null }> = await tokenPrices([SOL]).catch(() => ({}));
       return prices[SOL]?.usd ?? null;
     });
+  } else {
+    setProvider("helius", "off", "disabled (MARKET_DATA_DISABLE_HELIUS / SOLANA_INDEXER_RPC_ENABLED)");
   }
 
   // Pump Portal provides instant pump.fun real-time trades and new-mint
@@ -1671,6 +1709,128 @@ export function ensureLiveFeed() {
     };
     void refreshNativePrices();
     leaderTimers.push(setInterval(() => void refreshNativePrices(), 60_000));
+
+    // Jupiter batch price reconciliation: one free keyless request prices up
+    // to 100 Solana mints, covering tracked tokens with no live trade
+    // subscription. Runs every 15s on the freshest 200 Solana tokens.
+    if (MARKET_FLAGS.enableJupiter) {
+      const pollJupiterPrices = async () => {
+        const started = Date.now();
+        try {
+          const tokens = [...store.values()]
+            .filter((t) => t.chain === "solana")
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            .slice(0, 200);
+          for (let i = 0; i < tokens.length; i += 100) {
+            const chunk = tokens.slice(i, i + 100);
+            const prices = await jupiterSolanaPrices(chunk.map((t) => t.tokenAddress));
+            noteProviderRequest("jupiter", true, Date.now() - started);
+            for (const token of chunk) {
+              const price = prices[token.tokenAddress];
+              if (price == null) continue;
+              const existing = store.get(keyOf(token.chain, token.tokenAddress));
+              if (!existing) continue;
+              enqueue(merge(existing, {
+                chain: token.chain,
+                tokenAddress: token.tokenAddress,
+                priceUsd: price.usdPrice,
+                source: "jupiter",
+              }));
+            }
+          }
+          if (tokens.length === 0) noteProviderRequest("jupiter", true, Date.now() - started);
+          setProvider("jupiter", "polling", `${tokens.length} mints`);
+        } catch {
+          noteProviderRequest("jupiter", false, Date.now() - started);
+          setProvider("jupiter", "error", "price poll failed");
+        }
+      };
+      void pollJupiterPrices();
+      leaderTimers.push(setInterval(() => void pollJupiterPrices(), 15_000));
+    }
+
+    // Mobula batch price producer: enqueue tracked tokens for the worker's
+    // POST /api/2/token/price drain. One Redis command per chain per cycle.
+    if (MARKET_FLAGS.enableMobula) {
+      const enqueueMobulaPriceSweep = () => {
+        const byChain = new Map<string, string[]>();
+        for (const token of store.values()) {
+          if (!mobulaBlockchain(token.chain)) continue;
+          const list = byChain.get(token.chain) ?? [];
+          if (list.length < 200) {
+            list.push(token.tokenAddress);
+            byChain.set(token.chain, list);
+          }
+        }
+        for (const [chain, addresses] of byChain) {
+          void enqueueMobulaPrices(chain, addresses).catch(() => undefined);
+        }
+      };
+      enqueueMobulaPriceSweep();
+      leaderTimers.push(setInterval(enqueueMobulaPriceSweep, 30_000));
+    }
+
+    // Uniswap Stream: live price.token topics for tracked EVM tokens. The
+    // API key stays server-side; topics refresh as the store changes.
+    const uniswapApiKey = process.env.UNISWAP_API_KEY?.trim();
+    if (MARKET_FLAGS.enableUniswap && uniswapApiKey) {
+      const evmChainById = new Map<number, string>();
+      const evmIdByChain = new Map<string, number>();
+      for (const chain of CHAINS) {
+        if (chain.evmChainId != null) {
+          evmChainById.set(chain.evmChainId, chain.id);
+          evmIdByChain.set(chain.id, chain.evmChainId);
+        }
+      }
+      // Stream repeats each price ~30s even when unchanged; only apply a
+      // message whose priceTime is newer than the last one applied.
+      const lastUniswapPriceTime = new Map<string, number>();
+      const uniswapFeed = new UniswapStreamFeed(uniswapApiKey, {
+        onPrice: (update) => {
+          const chain = evmChainById.get(update.chainId);
+          if (!chain) return;
+          const dedupeKey = `${chain}:${update.tokenAddress}`;
+          const priceTimeMs = Date.parse(update.priceTime);
+          const last = lastUniswapPriceTime.get(dedupeKey) ?? 0;
+          if (Number.isFinite(priceTimeMs)) {
+            if (priceTimeMs <= last) return;
+            lastUniswapPriceTime.set(dedupeKey, priceTimeMs);
+            if (lastUniswapPriceTime.size > 5_000) lastUniswapPriceTime.clear();
+          }
+          const existing = store.get(keyOf(chain, update.tokenAddress));
+          if (!existing) return;
+          enqueue(merge(existing, {
+            chain,
+            tokenAddress: update.tokenAddress,
+            priceUsd: update.priceUsd,
+            source: "uniswap",
+          }));
+        },
+        onStatus: (status, detail) => {
+          setProvider(
+            "uniswap",
+            status === "open" ? "open" : status === "connecting" ? "connecting" : status === "error" ? "error" : "polling",
+            detail,
+          );
+        },
+      });
+      const syncUniswapTopics = () => {
+        const topics: string[] = [];
+        for (const token of store.values()) {
+          const chainId = evmIdByChain.get(token.chain);
+          if (chainId == null) continue;
+          topics.push(uniswapTopic(chainId, token.tokenAddress));
+          if (topics.length >= UNISWAP_MAX_TOPICS) break;
+        }
+        uniswapFeed.setTopics(topics);
+      };
+      uniswapFeed.start();
+      syncUniswapTopics();
+      liveSockets.push({ stop: () => uniswapFeed.stop() });
+      leaderTimers.push(setInterval(syncUniswapTopics, 60_000));
+    } else {
+      setProvider("uniswap", "off", uniswapApiKey ? "disabled by MARKET_DATA_ENABLE_UNISWAP" : "UNISWAP_API_KEY not configured");
+    }
 
     const evmHandle = startEvmIndexer({
       onToken: (chain, address, source, hint) => void enrichAndStore(chain, address, source, hint),

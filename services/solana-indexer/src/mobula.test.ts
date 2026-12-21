@@ -45,7 +45,10 @@ class FakeRedis {
     return this.strings.has(key) || this.zsets.has(key) || this.hashes.has(key) ? 1 : 0;
   }
   async incr(key: string): Promise<number> {
-    const v = Number(this.strings.get(key) ?? "0") + 1;
+    return this.incrby(key, 1);
+  }
+  async incrby(key: string, by: number): Promise<number> {
+    const v = Number(this.strings.get(key) ?? "0") + by;
     this.strings.set(key, String(v));
     return v;
   }
@@ -86,6 +89,22 @@ class FakeRedis {
     const v = (h.get(field) ?? 0) + incr;
     h.set(field, v);
     return v;
+  }
+  /** Minimal pipeline: buffers set() calls, exec() runs them in order. */
+  pipeline() {
+    const ops: Array<() => Promise<unknown>> = [];
+    const p = {
+      set: (key: string, value: string, opts?: { ex?: number }) => {
+        ops.push(() => this.set(key, value, opts));
+        return p;
+      },
+      exec: async () => {
+        const out: unknown[] = [];
+        for (const op of ops) out.push(await op());
+        return out;
+      },
+    };
+    return p;
   }
   /** Emulates the SLOT_LUA script: one grant per interval, globally. */
   async eval(script: string, keys: string[], args: string[]): Promise<unknown> {
@@ -288,6 +307,40 @@ describe("MobulaWorker", () => {
     await w.runOnce();
     expect(w.getStats().missing).toBe(1);
     expect(await redis.exists(`clouds:mobula:done:meta:solana:${MINT}`)).toBe(1);
+  });
+
+  it("drains the batch price queue into one POST and writes snapshots", async () => {
+    const w = worker(redis);
+    const now = Date.now();
+    await redis.zadd("clouds:mobula:prices", {
+      score: now,
+      member: JSON.stringify({ v: 1, kind: "price", chain: "solana", address: MINT, enqueuedAt: now, attempts: 0 }),
+    });
+    await redis.zadd("clouds:mobula:prices", {
+      score: now,
+      member: JSON.stringify({ v: 1, kind: "price", chain: "ethereum", address: "0xabc", enqueuedAt: now, attempts: 0 }),
+    });
+    fetchMock.mockResolvedValue(
+      okResponse({
+        payload: [
+          { address: MINT, chainId: "solana:solana", priceUSD: 123.45, marketCapUSD: 1e6, marketCapDilutedUSD: 2e6, liquidityUSD: 5e4 },
+          { address: "0xabc", chainId: "evm:1", priceUSD: 0.5 },
+        ],
+      }),
+    );
+    await w.runOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain("/api/2/token/price");
+    const body = JSON.parse(String(init.body)) as { items: { address: string; blockchain: string }[] };
+    expect(body.items).toHaveLength(2);
+    expect(body.items[0].blockchain).toBe("solana");
+    const snap = await redis.get(`mobula:price:solana:${MINT}`);
+    expect(snap).toBeTruthy();
+    expect(JSON.parse(snap!).priceUsd).toBe(123.45);
+    expect(JSON.parse(snap!).marketCapUsd).toBe(1e6);
+    expect(w.getStats().priceItems).toBe(2);
+    expect(await redis.zcard("clouds:mobula:prices")).toBe(0);
   });
 
   it("stops spending when the daily budget is exhausted", async () => {

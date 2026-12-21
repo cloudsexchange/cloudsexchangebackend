@@ -11,6 +11,14 @@ export interface RedisConfig {
 }
 
 export interface WorkerConfig {
+  /**
+   * Solana JSON-RPC ingestion (logsSubscribe + getTransaction). Default OFF:
+   * Helius credit spend is uncontrolled at production swap volume, and
+   * PumpPortal's funded per-mint trade stream already carries pump.fun /
+   * PumpSwap flow. Set SOLANA_INDEXER_RPC_ENABLED=true to re-enable, or
+   * MARKET_DATA_DISABLE_HELIUS=false together with an explicit enable.
+   */
+  rpcEnabled: boolean;
   heliusApiKey: string;
   /** HTTP(S) JSON-RPC endpoint used for getTransaction. */
   heliusRpcUrl: string;
@@ -133,6 +141,11 @@ function defaultUrl(scheme: "https" | "wss", apiKey: string): string {
 
 export function readConfig(env: Env = process.env): WorkerConfig {
   const heliusApiKey = env.HELIUS_API_KEY?.trim() ?? "";
+  // RPC ingestion is opt-in: every logsSubscribe notification costs a
+  // getTransaction fetch, which is what exhausted ~1M Helius credits in a
+  // day. PumpPortal + Mobula carry market data without it.
+  const rpcEnabled =
+    truthy(env.SOLANA_INDEXER_RPC_ENABLED) && !truthy(env.MARKET_DATA_DISABLE_HELIUS);
   const redisUrl = env.UPSTASH_REDIS_REST_URL?.trim() ?? "";
   const redisToken = env.UPSTASH_REDIS_REST_TOKEN?.trim() ?? "";
   const allowLocalOnly = truthy(env.SOLANA_INDEXER_ALLOW_LOCAL_ONLY);
@@ -152,11 +165,13 @@ export function readConfig(env: Env = process.env): WorkerConfig {
   const missing: string[] = [];
   const problems: string[] = [];
 
-  if (!heliusApiKey && !explicitEndpoints) missing.push("HELIUS_API_KEY");
-  if (!heliusApiKey && endpointsUsePublicRpc && !allowPublicRpc) {
-    problems.push(
-      "HELIUS_RPC_URL/HELIUS_WS_URL point at the public Solana RPC, which is rate-limited and unsuitable for production ingestion. Set HELIUS_API_KEY, or set SOLANA_INDEXER_ALLOW_PUBLIC_RPC=true to opt in explicitly.",
-    );
+  if (rpcEnabled) {
+    if (!heliusApiKey && !explicitEndpoints) missing.push("HELIUS_API_KEY");
+    if (!heliusApiKey && endpointsUsePublicRpc && !allowPublicRpc) {
+      problems.push(
+        "HELIUS_RPC_URL/HELIUS_WS_URL point at the public Solana RPC, which is rate-limited and unsuitable for production ingestion. Set HELIUS_API_KEY, or set SOLANA_INDEXER_ALLOW_PUBLIC_RPC=true to opt in explicitly.",
+      );
+    }
   }
 
   // The worker's job is to feed the Vercel app. Without a public Redis REST
@@ -206,7 +221,7 @@ export function readConfig(env: Env = process.env): WorkerConfig {
   if (!/^wss?:\/\//i.test(wsUrl)) {
     problems.push("HELIUS_WS_URL must be a ws(s):// WebSocket endpoint.");
   }
-  if (!allowNonMainnet) {
+  if (!allowNonMainnet && rpcEnabled) {
     for (const [name, value] of [["HELIUS_RPC_URL", rpcUrl], ["HELIUS_WS_URL", wsUrl]] as const) {
       if (/devnet|testnet/i.test(value)) {
         problems.push(`${name} points at a non-mainnet cluster; set SOLANA_ALLOW_NON_MAINNET=true to override.`);
@@ -276,6 +291,7 @@ export function readConfig(env: Env = process.env): WorkerConfig {
   }
 
   return {
+    rpcEnabled,
     heliusApiKey,
     heliusRpcUrl: rpcUrl,
     heliusWsUrl: wsUrl,

@@ -1001,7 +1001,7 @@ async function main(): Promise<void> {
     pid: process.pid,
     node: process.version,
     mode: sink ? "distributed" : "local-only",
-    helius: config.heliusApiKey ? "configured" : "public-rpc",
+    helius: config.rpcEnabled ? (config.heliusApiKey ? "configured" : "public-rpc") : "disabled",
     rpcHost: hostOf(config.heliusRpcUrl),
     wsHost: hostOf(config.heliusWsUrl),
     subscriptionMethod: "logsSubscribe",
@@ -1059,10 +1059,11 @@ async function main(): Promise<void> {
     pumpPortal.start();
   }
 
-  // Startup probe: prove the RPC endpoint and key work before the socket
-  // does all the work. A failure here is loud in the logs but not fatal —
-  // the WebSocket feed and reconnect logic are independent of this check.
-  void Promise.all(
+  if (config.rpcEnabled) {
+    // Startup probe: prove the RPC endpoint and key work before the socket
+    // does all the work. A failure here is loud in the logs but not fatal —
+    // the WebSocket feed and reconnect logic are independent of this check.
+    void Promise.all(
     config.rpcEndpoints.map((url) => getVersion(url).then((version) => ({ url, version })).catch(() => ({ url, version: null }))),
   ).then((results) => {
     const working = results.find((result) => result.version);
@@ -1078,9 +1079,14 @@ async function main(): Promise<void> {
         hint: "getTransaction calls will fail until an endpoint recovers. Check HELIUS_API_KEY and HELIUS_RPC_URL.",
       });
     }
-  });
+    });
 
-  connect();
+    connect();
+  } else {
+    log("info", "Solana RPC ingestion disabled (SOLANA_INDEXER_RPC_ENABLED)", {
+      impact: "No logsSubscribe/getTransaction calls — zero RPC credit spend. PumpPortal and Mobula feeds continue.",
+    });
+  }
 }
 
 void main();

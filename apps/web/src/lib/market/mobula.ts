@@ -1,6 +1,7 @@
 import { Redis } from "@upstash/redis";
 import { instrumentRedis } from "@/lib/redis-ops";
 import {
+  MOBULA_PRICE_QUEUE_KEY,
   MOBULA_PRIORITY,
   MOBULA_QUEUE_KEY,
   MOBULA_RETRY_KEY,
@@ -9,8 +10,10 @@ import {
   mobulaDayKey,
   mobulaBlockchain,
   mobulaMetaKey,
+  mobulaPriceKey,
   mobulaScore,
   mobulaSeenKey,
+  type MobulaPriceRecord,
   type MobulaTokenMeta,
 } from "@clouds/core";
 import { cacheGet, cacheSet } from "@/lib/cache";
@@ -133,6 +136,67 @@ export async function persistMobulaMeta(meta: MobulaTokenMeta): Promise<void> {
 export async function readMobulaStatsMeta(chain: string, address: string): Promise<MobulaStatsMeta | null> {
   try {
     return await cacheGet<MobulaStatsMeta>(`mobula:statsmeta:${chain}:${mobulaAddressKey(chain, address)}`);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Batch enqueue Lua: claim each token's seen marker and ZADD its job in ONE
+ * command. Without the EXISTS claim every refresh cycle would stack duplicate
+ * members (enqueuedAt differs → different ZSET member → unbounded growth).
+ * KEYS[1] = price queue; KEYS[2..] = per-token seen keys.
+ * ARGV[1] = item count, ARGV[2] = seen TTL seconds, ARGV[3] = score,
+ * ARGV[4..] = member JSON strings.
+ */
+const ENQUEUE_PRICES_LUA = `
+local queued = 0
+local n = tonumber(ARGV[1])
+local ttl = tonumber(ARGV[2])
+local score = tonumber(ARGV[3])
+for i = 1, n do
+  local seen = KEYS[i + 1]
+  if redis.call('EXISTS', seen) == 0 then
+    redis.call('SET', seen, '1', 'EX', ttl)
+    redis.call('ZADD', KEYS[1], score, ARGV[3 + i])
+    queued = queued + 1
+  end
+end
+return queued
+`;
+
+/**
+ * Batch price producer. Enqueues `{kind:"price"}` jobs onto the shared queue;
+ * the worker drains them into single POST /api/2/token/price calls (up to
+ * 500 items). Dedupe markers expire after 90s so a token is re-priced roughly
+ * once per refresh cycle, not once per enqueue attempt. Costs ONE Redis
+ * command per call regardless of batch size.
+ */
+export async function enqueueMobulaPrices(chain: string, addresses: string[]): Promise<number> {
+  if (!redis || !mobulaBlockchain(chain) || addresses.length === 0) return 0;
+  const unique = [...new Set(addresses.filter((a) => typeof a === "string" && a.length >= 20))].slice(0, 200);
+  if (unique.length === 0) return 0;
+  try {
+    const now = Date.now();
+    const members = unique.map((address) =>
+      JSON.stringify({ v: 1, kind: "price", chain, address, enqueuedAt: now, attempts: 0 }),
+    );
+    const keys = [MOBULA_PRICE_QUEUE_KEY, ...unique.map((a) => mobulaSeenKey("price", chain, a))];
+    const result = await redis.eval(
+      ENQUEUE_PRICES_LUA,
+      keys,
+      [String(unique.length), "90", String(now), ...members],
+    );
+    return Number(result) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Latest Mobula batch-price snapshot for one token (worker-written, ~5min TTL). */
+export async function readMobulaPrice(chain: string, address: string): Promise<MobulaPriceRecord | null> {
+  try {
+    return await cacheGet<MobulaPriceRecord>(mobulaPriceKey(chain, address));
   } catch {
     return null;
   }

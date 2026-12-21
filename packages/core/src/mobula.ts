@@ -29,7 +29,7 @@ export function mobulaBlockchain(chain: string): string | null {
   return MOBULA_CHAINS[chain] ?? null;
 }
 
-export type MobulaJobKind = "meta";
+export type MobulaJobKind = "meta" | "price";
 
 /**
  * Job priorities (higher runs sooner):
@@ -56,6 +56,26 @@ export const MOBULA_QUEUE_KEY = "clouds:mobula:queue";
 export const MOBULA_RETRY_KEY = "clouds:mobula:retry";
 export const MOBULA_STATS_KEY = "clouds:mobula:stats";
 export const MOBULA_SLOT_KEY = "clouds:mobula:ratelimit:slot";
+/**
+ * Batch price queue: members are `{kind:"price",chain,address}` jobs drained
+ * by the worker into single POST /api/2/token/price calls (up to 500 items).
+ * Results land on `mobula:price:{chain}:{address}` for the web merge path.
+ */
+export const MOBULA_PRICE_QUEUE_KEY = "clouds:mobula:prices";
+/** Per-token price snapshot written by the worker; short TTL, constantly refreshed. */
+export function mobulaPriceKey(chain: string, address: string): string {
+  return `mobula:price:${chain}:${mobulaAddressKey(chain, address)}`;
+}
+
+/** Price snapshot consumed by the web enrich/merge path. */
+export interface MobulaPriceRecord {
+  priceUsd: number | null;
+  marketCapUsd: number | null;
+  fdvUsd: number | null;
+  liquidityUsd: number | null;
+  /** ISO timestamp of the Mobula price observation. */
+  at: string;
+}
 
 /** Canonical address form per chain: EVM lowercases, Solana base58 is case-sensitive. */
 export function mobulaAddressKey(chain: string, address: string): string {
@@ -200,6 +220,32 @@ export function normalizeMobulaTokenDetails(
     security: security ? (security as Record<string, unknown>) : null,
     fetchedAt: new Date().toISOString(),
   };
+}
+
+/**
+ * Normalize one item of a Mobula `POST /api/2/token/price` response.
+ * The `payload` array is positional to the request `items`, but each item also
+ * echoes `address`/`chainId`, so callers should match by address when possible
+ * and fall back to index. Returns null when the item carries an `error` or no
+ * usable price — a missing price is data, not a failure.
+ */
+export function normalizeMobulaPriceItem(item: unknown): MobulaPriceRecord | null {
+  const data = obj(item);
+  if (!data) return null;
+  if (str(data.error)) return null;
+  const priceUsd = num(data.priceUSD) ?? num(data.priceUsd) ?? num(data.price);
+  const marketCapUsd = num(data.marketCapUSD) ?? num(data.marketCapUsd);
+  const fdvUsd = num(data.marketCapDilutedUSD) ?? num(data.fdvUsd);
+  const liquidityUsd = num(data.liquidityUSD) ?? num(data.liquidityUsd);
+  if (priceUsd == null && marketCapUsd == null && liquidityUsd == null) return null;
+  return { priceUsd, marketCapUsd, fdvUsd, liquidityUsd, at: new Date().toISOString() };
+}
+
+/** Extract the item array from a Mobula batch-price response body. */
+export function mobulaPriceItems(payload: unknown): unknown[] {
+  const root = obj(payload);
+  const list = root?.payload ?? root?.data ?? root?.items;
+  return Array.isArray(list) ? list : [];
 }
 
 /** Retry classification for the worker loop. */

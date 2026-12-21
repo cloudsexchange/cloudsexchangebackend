@@ -16,6 +16,7 @@
 
 import { Redis } from "@upstash/redis";
 import {
+  MOBULA_PRICE_QUEUE_KEY,
   MOBULA_QUEUE_KEY,
   MOBULA_RETRY_KEY,
   MOBULA_SLOT_KEY,
@@ -29,8 +30,11 @@ import {
   mobulaDoneTtlSeconds,
   mobulaLockKey,
   mobulaMetaKey,
+  mobulaPriceItems,
+  mobulaPriceKey,
   mobulaScore,
   mobulaSeenKey,
+  normalizeMobulaPriceItem,
   normalizeMobulaTokenDetails,
   type MobulaJob,
   type MobulaJobKind,
@@ -84,9 +88,20 @@ export interface MobulaStats {
   retries: number;
   expired: number;
   queueDepth: number;
+  /** Batch price-queue depth observed on the last drain. */
+  priceQueueDepth: number;
+  /** Completed POST /api/2/token/price batches and total items written. */
+  priceBatches: number;
+  priceItems: number;
   dailyRequests: number;
   lastError: string | null;
   lastLatencyMs: number | null;
+}
+
+interface MobulaPriceJobRef {
+  chain: string;
+  address: string;
+  attempts: number;
 }
 
 interface QueueEntry {
@@ -151,6 +166,9 @@ export class MobulaWorker {
       retries: 0,
       expired: 0,
       queueDepth: 0,
+      priceQueueDepth: 0,
+      priceBatches: 0,
+      priceItems: 0,
       dailyRequests: 0,
       lastError: null,
       lastLatencyMs: null,
@@ -250,17 +268,27 @@ export class MobulaWorker {
     await this.tick();
   }
 
+  /** Max items per POST /api/2/token/price call (API cap is 500). */
+  private static readonly PRICE_BATCH = 100;
+  /** Price snapshots are refreshed constantly; 5 min TTL tolerates gaps. */
+  private static readonly PRICE_TTL_SECONDS = 300;
+  /** Price jobs give up after this many failed batches. */
+  private static readonly PRICE_MAX_ATTEMPTS = 3;
+
   private async tick(): Promise<void> {
     if (this.inFlight || !this.enabled || !this.redis) return;
     this.inFlight = true;
     try {
+      // Batch price drain runs every tick regardless of meta-queue depth —
+      // price jobs are the high-frequency reconciliation path.
+      const priceDepth = await this.drainPrices();
       // Promote due retries first — the main queue can be empty while retry
       // jobs are waiting for their backoff window.
       await this.promoteRetries();
       // Cheap gate: only touch the limiter when work exists.
       const depth = await this.redis.zcard(MOBULA_QUEUE_KEY);
       this.stats.queueDepth = depth;
-      this.lastDepth = depth;
+      this.lastDepth = Math.max(depth, priceDepth);
       if (depth === 0) return;
       // Read-only budget gate. The counter is incremented only when a request is
       // actually issued (see consumeBudget), so denied ticks cost one GET.
@@ -336,12 +364,12 @@ export class MobulaWorker {
     return this.cfg.maxDailyRequests - (Number.isFinite(used) ? used : 0);
   }
 
-  /** Charge one credit. Called immediately before an HTTP request. */
-  private async consumeBudget(): Promise<boolean> {
+  /** Charge credits. Called immediately before an HTTP request. */
+  private async consumeBudget(amount = 1): Promise<boolean> {
     if (!this.redis) return false;
     const key = mobulaDayKey();
-    const count = await this.redis.incr(key);
-    if (count === 1) await this.redis.expire(key, 2 * 24 * 3600);
+    const count = await this.redis.incrby(key, amount);
+    if (count === amount) await this.redis.expire(key, 2 * 24 * 3600);
     this.stats.dailyRequests = count;
     return count <= this.cfg.maxDailyRequests;
   }
@@ -387,6 +415,172 @@ export class MobulaWorker {
         await this.redis.zadd(MOBULA_QUEUE_KEY, { score: mobulaScore(job.priority, job.enqueuedAt), member });
         await this.redis.zrem(MOBULA_RETRY_KEY, member);
       }
+    }
+  }
+
+  /**
+   * Drain the batch price queue: pop up to PRICE_BATCH jobs, issue ONE
+   * POST /api/2/token/price, and write per-token snapshots to
+   * `mobula:price:{chain}:{address}`. Budget is charged per token (Mobula
+   * bills per asset), so a full batch costs 100 daily credits — the daily
+   * cap still bounds total spend. Returns the queue depth observed.
+   */
+  private async drainPrices(): Promise<number> {
+    if (!this.redis || !this.cfg.apiKey) return 0;
+    const depth = await this.redis.zcard(MOBULA_PRICE_QUEUE_KEY);
+    this.stats.priceQueueDepth = depth;
+    if (depth === 0) return 0;
+    if ((await this.budgetRemaining()) <= 0) return depth;
+    if (!(await this.acquireSlot())) return depth;
+
+    const popped = await this.redis.zpopmax<string>(MOBULA_PRICE_QUEUE_KEY, MobulaWorker.PRICE_BATCH);
+    const members = (Array.isArray(popped) ? popped : popped ? [popped] : [])
+      .map((entry) => (typeof entry === "string" ? entry : (entry as { member?: string })?.member))
+      .filter((m): m is string => typeof m === "string");
+    if (members.length === 0) return depth;
+
+    const jobs: MobulaPriceJobRef[] = [];
+    /** member JSON paired with its parsed job — indices must stay aligned for requeue. */
+    const pairs: { member: string; job: MobulaPriceJobRef }[] = [];
+    const seenKeys: string[] = [];
+    for (const member of members) {
+      try {
+        const job = JSON.parse(member) as { kind?: string; chain?: string; address?: string; attempts?: number };
+        if (job.kind !== "price" || !job.chain || !job.address || !mobulaBlockchain(job.chain)) continue;
+        const ref: MobulaPriceJobRef = { chain: job.chain, address: job.address, attempts: job.attempts ?? 0 };
+        jobs.push(ref);
+        pairs.push({ member, job: ref });
+        seenKeys.push(mobulaSeenKey("price", job.chain, job.address));
+      } catch {
+        // malformed member: dropped
+      }
+    }
+    if (jobs.length === 0) return depth;
+
+    // Charge per token — Mobula bills per asset even inside a batch.
+    if (!(await this.consumeBudget(jobs.length))) {
+      // Budget exhausted mid-flight: return jobs to the queue for tomorrow.
+      const score = Date.now();
+      for (const pair of pairs) await this.redis.zadd(MOBULA_PRICE_QUEUE_KEY, { score, member: pair.member });
+      return depth;
+    }
+
+    const started = Date.now();
+    this.stats.requests += 1;
+    let res: Response;
+    try {
+      res = await fetch(`${this.cfg.baseUrl}/api/2/token/price`, {
+        method: "POST",
+        headers: {
+          Authorization: this.cfg.apiKey,
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          items: jobs.map((job) => ({
+            address: mobulaAddressKey(job.chain, job.address),
+            blockchain: mobulaBlockchain(job.chain),
+          })),
+        }),
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (error) {
+      this.stats.lastError = error instanceof Error ? error.message.slice(0, 160) : "network error";
+      await this.requeuePriceJobs(pairs);
+      return depth;
+    }
+    this.stats.lastLatencyMs = Date.now() - started;
+
+    if (res.status === 429) {
+      this.stats.ratelimited += 1;
+      await this.requeuePriceJobs(pairs);
+      return depth;
+    }
+    if (!res.ok) {
+      this.stats.lastError = `HTTP ${res.status}`;
+      if (classifyMobulaHttp(res.status) === "client") {
+        // 4xx: batch shape rejected — drop jobs rather than loop forever.
+        await this.clearPriceSeen(seenKeys);
+        return depth;
+      }
+      await this.requeuePriceJobs(pairs);
+      return depth;
+    }
+
+    let payload: unknown;
+    try {
+      payload = await res.json();
+    } catch {
+      this.stats.lastError = "invalid JSON";
+      await this.requeuePriceJobs(pairs);
+      return depth;
+    }
+
+    const items = mobulaPriceItems(payload);
+    const writes: { key: string; record: string }[] = [];
+    let written = 0;
+    for (let i = 0; i < jobs.length; i += 1) {
+      const job = jobs[i];
+      // Match by echoed address first (case-insensitive for EVM), else position.
+      const echoed = items.find((item) => {
+        const addr = (item as { address?: unknown })?.address;
+        return typeof addr === "string" && addr.toLowerCase() === job.address.toLowerCase();
+      });
+      const record = normalizeMobulaPriceItem(echoed ?? items[i]);
+      if (!record) continue;
+      writes.push({ key: mobulaPriceKey(job.chain, job.address), record: JSON.stringify(record) });
+      written += 1;
+    }
+    if (writes.length > 0) {
+      const pipe = this.redis.pipeline();
+      for (const w of writes) {
+        pipe.set(w.key, w.record, { ex: MobulaWorker.PRICE_TTL_SECONDS });
+      }
+      await pipe.exec();
+    }
+    // Release producer dedupe markers so the next enqueue cycle can refresh.
+    await this.clearPriceSeen(seenKeys);
+    this.stats.priceBatches += 1;
+    this.stats.priceItems += written;
+    if (written > 0) {
+      console.log(`[mobula] price batch: ${written}/${jobs.length} tokens written`);
+    }
+    return depth;
+  }
+
+  /** Requeue price members with bumped attempts; drop after PRICE_MAX_ATTEMPTS. */
+  private async requeuePriceJobs(pairs: { member: string; job: MobulaPriceJobRef }[]): Promise<void> {
+    if (!this.redis) return;
+    const score = Date.now() + 30_000;
+    const kept: string[] = [];
+    const droppedSeen: string[] = [];
+    for (const { member, job } of pairs) {
+      if (job.attempts + 1 >= MobulaWorker.PRICE_MAX_ATTEMPTS) {
+        droppedSeen.push(mobulaSeenKey("price", job.chain, job.address));
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(member) as Record<string, unknown>;
+        parsed.attempts = job.attempts + 1;
+        kept.push(JSON.stringify(parsed));
+      } catch {
+        // drop malformed
+      }
+    }
+    if (kept.length > 0) {
+      const pipeline = this.redis.pipeline();
+      for (const member of kept) pipeline.zadd(MOBULA_PRICE_QUEUE_KEY, { score, member });
+      await pipeline.exec();
+    }
+    await this.clearPriceSeen(droppedSeen);
+  }
+
+  private async clearPriceSeen(keys: string[]): Promise<void> {
+    if (!this.redis || keys.length === 0) return;
+    try {
+      await this.redis.del(...keys);
+    } catch {
+      // Seen markers expire on their own (90s); a failed delete only delays refresh.
     }
   }
 

@@ -3,6 +3,8 @@ import { ConfigError, readConfig } from "./config";
 
 const base = {
   HELIUS_API_KEY: "test-helius-key",
+  // RPC ingestion is opt-in; tests that exercise endpoint validation enable it.
+  SOLANA_INDEXER_RPC_ENABLED: "true",
   UPSTASH_REDIS_REST_URL: "https://example.upstash.io",
   UPSTASH_REDIS_REST_TOKEN: "test-token",
 };
@@ -52,6 +54,7 @@ describe("readConfig", () => {
   it("refuses the public Solana RPC without an explicit opt-in", () => {
     expect(() =>
       readConfig({
+        SOLANA_INDEXER_RPC_ENABLED: "true",
         UPSTASH_REDIS_REST_URL: base.UPSTASH_REDIS_REST_URL,
         UPSTASH_REDIS_REST_TOKEN: base.UPSTASH_REDIS_REST_TOKEN,
         HELIUS_RPC_URL: "https://api.mainnet.solana.com",
@@ -62,6 +65,7 @@ describe("readConfig", () => {
 
   it("allows the public Solana RPC only with SOLANA_INDEXER_ALLOW_PUBLIC_RPC", () => {
     const config = readConfig({
+      SOLANA_INDEXER_RPC_ENABLED: "true",
       UPSTASH_REDIS_REST_URL: base.UPSTASH_REDIS_REST_URL,
       UPSTASH_REDIS_REST_TOKEN: base.UPSTASH_REDIS_REST_TOKEN,
       HELIUS_RPC_URL: "https://api.mainnet.solana.com",
@@ -85,11 +89,30 @@ describe("readConfig", () => {
   });
 
   it("lists every missing required variable at once", () => {
+    // RPC disabled by default: HELIUS_API_KEY is not required unless
+    // SOLANA_INDEXER_RPC_ENABLED=true.
     expect(missingOf(() => readConfig({}))).toEqual([
+      "UPSTASH_REDIS_REST_URL",
+      "UPSTASH_REDIS_REST_TOKEN",
+    ]);
+    expect(missingOf(() => readConfig({ SOLANA_INDEXER_RPC_ENABLED: "true" }))).toEqual([
       "HELIUS_API_KEY",
       "UPSTASH_REDIS_REST_URL",
       "UPSTASH_REDIS_REST_TOKEN",
     ]);
+  });
+
+  it("disables RPC ingestion by default and honors the opt-in flag", () => {
+    const disabled = readConfig({
+      UPSTASH_REDIS_REST_URL: base.UPSTASH_REDIS_REST_URL,
+      UPSTASH_REDIS_REST_TOKEN: base.UPSTASH_REDIS_REST_TOKEN,
+    });
+    expect(disabled.rpcEnabled).toBe(false);
+    expect(disabled.heliusApiKey).toBe("");
+    const enabled = readConfig({ ...base });
+    expect(enabled.rpcEnabled).toBe(true);
+    const forcedOff = readConfig({ ...base, MARKET_DATA_DISABLE_HELIUS: "true" });
+    expect(forcedOff.rpcEnabled).toBe(false);
   });
 
   it("allows an explicit local-only diagnostic mode", () => {

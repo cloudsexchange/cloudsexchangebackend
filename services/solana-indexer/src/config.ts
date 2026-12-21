@@ -61,6 +61,16 @@ export interface WorkerConfig {
    * (e.g. "pumpfun,pumpfun-amm,launchpad"). Empty means subscribe to all.
    */
   subscribePrograms: string[];
+  /** True when SOLANA_INDEXER_PROGRAMS was set explicitly (allowlist wins). */
+  programsAllowlistSet: boolean;
+  /**
+   * Program labels/ids excluded from logsSubscribe. PumpPortal's metered
+   * per-mint trade stream already carries pump.fun + PumpSwap flow, so when
+   * a funded API key is configured those programs are excluded by default —
+   * this is the main Helius credit saver. Set SOLANA_INDEXER_EXCLUDE_PROGRAMS
+   * to a comma list to override, or "none" to disable exclusion entirely.
+   */
+  excludedPrograms: string[];
   /** Mobula secondary enrichment provider (background-only, global rate limit). */
   mobula: {
     enabled: boolean;
@@ -239,6 +249,25 @@ export function readConfig(env: Env = process.env): WorkerConfig {
     .split(",")
     .map((entry) => entry.trim().toLowerCase())
     .filter(Boolean);
+  const programsAllowlistSet = subscribePrograms.length > 0;
+  // Helius credit control: every logsSubscribe notification costs a
+  // getTransaction fetch. When a funded PumpPortal key is present its
+  // per-mint trade stream already covers pump.fun bonding-curve AND PumpSwap
+  // flow, so those two programs are excluded from RPC ingestion by default.
+  // Exclusions never apply to an explicit SOLANA_INDEXER_PROGRAMS allowlist.
+  const excludeRaw = env.SOLANA_INDEXER_EXCLUDE_PROGRAMS;
+  const excludedPrograms = programsAllowlistSet
+    ? []
+    : excludeRaw == null
+      ? env.PUMPPORTAL_API_KEY?.trim()
+        ? ["pumpfun", "pumpfun-amm"]
+        : []
+      : excludeRaw.trim().toLowerCase() === "none"
+        ? []
+        : excludeRaw
+            .split(",")
+            .map((entry) => entry.trim().toLowerCase())
+            .filter(Boolean);
   const mobulaMaxRps = integer(env, "MOBULA_MAX_RPS", 1, 1, 10, problems);
   const mobulaMaxDaily = integer(env, "MOBULA_MAX_DAILY_REQUESTS", 250, 1, 100_000, problems);
 
@@ -284,6 +313,8 @@ export function readConfig(env: Env = process.env): WorkerConfig {
     txMaxAttempts,
     maxRps,
     subscribePrograms,
+    programsAllowlistSet,
+    excludedPrograms,
     mobula: {
       enabled: truthy(env.MOBULA_ENABLED),
       apiKey: env.MOBULA_API_KEY?.trim() || null,

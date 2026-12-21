@@ -51,6 +51,21 @@ export interface WorkerHealth {
   pumppointerTradeBlocked?: boolean;
   pumpportalKeyFingerprint?: string | null;
   pumpportalLastReject?: string | null;
+  /** Mobula enrichment worker stats (requests/day budget, queue depth, errors). */
+  mobula?: {
+    startedAt?: string;
+    requests?: number;
+    ok?: number;
+    missing?: number;
+    failed?: number;
+    ratelimited?: number;
+    retries?: number;
+    expired?: number;
+    queueDepth?: number;
+    dailyRequests?: number;
+    lastError?: string | null;
+    lastLatencyMs?: number | null;
+  } | null;
   tradesKey?: string | null;
   eventsKey?: string | null;
   heartbeatAt?: string;

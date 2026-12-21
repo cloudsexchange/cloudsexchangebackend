@@ -150,18 +150,38 @@ function enqueueMobulaEnrichment(mint: string | null | undefined): void {
  */
 const SUBSCRIBE_PROGRAMS = (() => {
   const wanted = config.subscribePrograms;
-  if (wanted.length === 0) return SOLANA_SUBSCRIBE_PROGRAMS;
-  const set = new Set(wanted);
-  const filtered = SOLANA_SUBSCRIBE_PROGRAMS.filter(
-    (program) => set.has(program.label) || set.has(program.kind),
-  );
-  if (filtered.length === 0) {
-    log("warn", "SOLANA_INDEXER_PROGRAMS matched no subscribed programs; subscribing to all", {
-      requested: wanted,
-    });
-    return SOLANA_SUBSCRIBE_PROGRAMS;
+  let base = SOLANA_SUBSCRIBE_PROGRAMS;
+  if (wanted.length > 0) {
+    const set = new Set(wanted);
+    const filtered = SOLANA_SUBSCRIBE_PROGRAMS.filter(
+      (program) => set.has(program.label) || set.has(program.kind),
+    );
+    if (filtered.length === 0) {
+      log("warn", "SOLANA_INDEXER_PROGRAMS matched no subscribed programs; subscribing to all", {
+        requested: wanted,
+      });
+    } else {
+      base = filtered;
+    }
   }
-  return filtered;
+  // Cost control: programs already covered by PumpPortal's funded trade
+  // stream are excluded from logsSubscribe so every notification does not
+  // also cost a getTransaction fetch. Skipped when an explicit allowlist is
+  // set — an operator naming programs wants exactly those.
+  if (config.excludedPrograms.length > 0) {
+    const excluded = new Set(config.excludedPrograms);
+    const kept = base.filter(
+      (program) => !excluded.has(program.label) && !excluded.has(program.id),
+    );
+    if (kept.length !== base.length) {
+      log("info", "excluding PumpPortal-covered programs from logsSubscribe", {
+        excluded: base.filter((p) => !kept.includes(p)).map((p) => p.label),
+        remaining: kept.map((p) => p.label),
+      });
+      return kept;
+    }
+  }
+  return base;
 })();
 
 let ws: WebSocket | null = null;

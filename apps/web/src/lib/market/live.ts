@@ -104,6 +104,10 @@ export interface LiveCounters {
   tradesEmitted: number;
   duplicateTrades: number;
   indexerErrors: number;
+  /** Price ticks accepted into the store (any source). */
+  priceUpdates: number;
+  /** Store merges where the computed market cap actually changed. */
+  marketCapUpdates: number;
   lastChainEventAt: string | null;
   avgIngestMs: number | null;
 }
@@ -195,9 +199,45 @@ const counters: LiveCounters = {
   tradesEmitted: 0,
   duplicateTrades: 0,
   indexerErrors: 0,
+  priceUpdates: 0,
+  marketCapUpdates: 0,
   lastChainEventAt: null,
   avgIngestMs: null,
 };
+
+export interface ProviderMetrics {
+  requests: number;
+  errors: number;
+  lastSuccessAt: string | null;
+  lastErrorAt: string | null;
+  lastLatencyMs: number | null;
+}
+
+/** Per-provider upstream call outcomes — feeds the public providers health route. */
+const providerMetrics = new Map<string, ProviderMetrics>();
+
+export function noteProviderRequest(name: string, ok: boolean, latencyMs?: number | null): void {
+  const entry = providerMetrics.get(name) ?? {
+    requests: 0,
+    errors: 0,
+    lastSuccessAt: null,
+    lastErrorAt: null,
+    lastLatencyMs: null,
+  };
+  entry.requests += 1;
+  if (ok) {
+    entry.lastSuccessAt = new Date().toISOString();
+    if (latencyMs != null && Number.isFinite(latencyMs)) entry.lastLatencyMs = Math.round(latencyMs);
+  } else {
+    entry.errors += 1;
+    entry.lastErrorAt = new Date().toISOString();
+  }
+  providerMetrics.set(name, entry);
+}
+
+export function providerMetricsSnapshot(): Record<string, ProviderMetrics> {
+  return Object.fromEntries(providerMetrics);
+}
 const ingestSamples: number[] = [];
 /** Solana swaps are produced by the standalone Railway worker, not this process. */
 const externalSolanaIndexer = process.env.SOLANA_INDEXER_MODE === "external";
@@ -346,14 +386,27 @@ function merge(existing: LiveToken | undefined, incoming: Partial<LiveToken> & {
     mcSupply != null && priceUsd != null && priceUsd > 0 ? mcSupply * priceUsd : null;
   const derivedFdv =
     fdvSupply != null && priceUsd != null && priceUsd > 0 ? fdvSupply * priceUsd : null;
+  // When a verified supply is known, price × supply is the authoritative MC.
+  // Provider marketCapUsd snapshots lag by their poll cadence (~30-45s) and
+  // used to overwrite the live-derived figure on every enrich, producing the
+  // 30-second sawtooth. Provider MC remains the fallback for tokens whose
+  // supply is still unknown (only implied supply available).
+  const verifiedCircSupply = circSupplyForMc != null && circSupplyForMc > 0;
+  const verifiedTotalSupply = totalSupplyForFdv != null && totalSupplyForFdv > 0;
   const marketCapUsd =
-    incoming.marketCapUsd != null
-      ? candidate.marketCapUsd ?? derivedMarketCap ?? base.marketCapUsd
-      : derivedMarketCap ?? base.marketCapUsd;
+    verifiedCircSupply && derivedMarketCap != null
+      ? derivedMarketCap
+      : incoming.marketCapUsd != null
+        ? candidate.marketCapUsd ?? derivedMarketCap ?? base.marketCapUsd
+        : derivedMarketCap ?? base.marketCapUsd;
   const fdvUsd =
-    incoming.fdvUsd != null
-      ? candidate.fdvUsd ?? derivedFdv ?? base.fdvUsd
-      : derivedFdv ?? base.fdvUsd;
+    verifiedTotalSupply && derivedFdv != null
+      ? derivedFdv
+      : incoming.fdvUsd != null
+        ? candidate.fdvUsd ?? derivedFdv ?? base.fdvUsd
+        : derivedFdv ?? base.fdvUsd;
+  if (incoming.priceUsd != null && priceUsd !== base.priceUsd) counters.priceUpdates += 1;
+  if (marketCapUsd !== base.marketCapUsd) counters.marketCapUpdates += 1;
   const liquidityUsd = incoming.liquidityUsd != null ? candidate.liquidityUsd ?? base.liquidityUsd : base.liquidityUsd;
 
   const volume = { ...base.volume };
@@ -1072,7 +1125,17 @@ export async function enrichAndStore(chain: string, address: string, source: str
   // Fetch the pair list once: the metadata loader and the volatile-stats merge
   // below both need it, and calling dexPairsForToken twice per enrichment
   // doubled DexScreener traffic on the hottest path.
-  const dexPairs = await dexPairsForToken(address).catch(() => []);
+  const dexStarted = Date.now();
+  const dexPairs = await dexPairsForToken(address)
+    .then((pairs) => {
+      noteProviderRequest("dexscreener", true, Date.now() - dexStarted);
+      return pairs;
+    })
+    .catch((error) => {
+      noteProviderRequest("dexscreener", false, Date.now() - dexStarted);
+      throw error;
+    })
+    .catch(() => []);
   const wanted = addressKey;
   const dexPool =
     dexPairs.find(
@@ -1087,13 +1150,37 @@ export async function enrichAndStore(chain: string, address: string, source: str
     `enrichmeta:${chain}:${addressKey}`,
     120,
     async () => {
+      const birdeyeStarted = Date.now();
       const [overview, mobulaMeta, pumpFun] = await Promise.all([
-        birdeyeConfigured() ? birdeyeTokenOverview(chain, address).catch(() => null) : Promise.resolve(null),
+        birdeyeConfigured()
+          ? birdeyeTokenOverview(chain, address)
+              .then((value) => {
+                noteProviderRequest("birdeye", true, Date.now() - birdeyeStarted);
+                return value;
+              })
+              .catch(() => {
+                noteProviderRequest("birdeye", false, Date.now() - birdeyeStarted);
+                return null;
+              })
+          : Promise.resolve(null),
+        // Redis read of worker-written Mobula data — not an API call, so it is
+        // deliberately not counted in provider request metrics. Real Mobula
+        // API usage is reported by the worker heartbeat instead.
         readMobulaStatsMeta(chain, address).catch(() => null),
         // pump.fun's own record + IPFS metadata is the authoritative identity
         // source for bonding-curve launches — providers index them minutes
         // later, which is why pfps/names used to lag or never resolve.
-        chain === "solana" ? pumpFunCoinMeta(address).catch(() => null) : Promise.resolve(null),
+        chain === "solana"
+          ? pumpFunCoinMeta(address)
+              .then((value) => {
+                noteProviderRequest("pumpfun", value != null);
+                return value;
+              })
+              .catch(() => {
+                noteProviderRequest("pumpfun", false);
+                return null;
+              })
+          : Promise.resolve(null),
       ]);
       // DexScreener's token-pairs endpoint returns pairs where the tracked token
       // can sit on either side. Only trust pairs where it is the base token —
@@ -1199,7 +1286,16 @@ async function pollDexProfiles() {
   try {
     // One batched, cached read of announced/boosted tokens already carries
     // their best pair (price, volume, liquidity, artwork). No per-token calls.
-    const pools = await dexDiscoveryPools();
+    const dexStarted = Date.now();
+    const pools = await dexDiscoveryPools()
+      .then((value) => {
+        noteProviderRequest("dexscreener", true, Date.now() - dexStarted);
+        return value;
+      })
+      .catch((error) => {
+        noteProviderRequest("dexscreener", false, Date.now() - dexStarted);
+        throw error;
+      });
     for (const pool of pools) {
       // Boosted/profiled lists include blue chips — they are not launches and
       // would dominate MC-sorted views, so they never enter the store.
@@ -1224,7 +1320,16 @@ async function pollDexProfiles() {
 async function pollBirdeyeTrending() {
   if (!birdeyeConfigured()) { setProvider("birdeye", "off"); return; }
   try {
-    const tokens = await birdeyeTrending(100);
+    const birdeyeStarted = Date.now();
+    const tokens = await birdeyeTrending(100)
+      .then((value) => {
+        noteProviderRequest("birdeye", true, Date.now() - birdeyeStarted);
+        return value;
+      })
+      .catch((error) => {
+        noteProviderRequest("birdeye", false, Date.now() - birdeyeStarted);
+        throw error;
+      });
     for (const t of tokens) {
       if (!t.address) continue;
       // Birdeye trending is dominated by majors — skip established caps so
@@ -1276,7 +1381,10 @@ function nextGeckoChains(): string[] {
 
 async function pollGeckoNewPools() {
   try {
+    const geckoStarted = Date.now();
     const results = await Promise.allSettled(nextGeckoChains().map((chain) => geckoPools(chain, "new", 1)));
+    const geckoOk = results.some((r) => r.status === "fulfilled");
+    noteProviderRequest("geckoterminal", geckoOk, Date.now() - geckoStarted);
     const collected: MarketPool[] = [];
     for (const result of results) {
       if (result.status !== "fulfilled") continue;
@@ -1530,7 +1638,16 @@ export function ensureLiveFeed() {
       await Promise.allSettled(
         Object.entries(WRAPPED_NATIVE).map(async ([chain, wrapped]) => {
           try {
-            const birdeye = await birdeyePrices(chain, [wrapped]);
+            const nativeStarted = Date.now();
+            const birdeye = await birdeyePrices(chain, [wrapped])
+              .then((value) => {
+                noteProviderRequest("birdeye", true, Date.now() - nativeStarted);
+                return value;
+              })
+              .catch((error) => {
+                noteProviderRequest("birdeye", false, Date.now() - nativeStarted);
+                throw error;
+              });
             const wantedKey = wrapped.toLowerCase();
             const birdeyePrice =
               birdeye[wrapped] ??

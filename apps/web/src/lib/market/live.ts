@@ -9,6 +9,7 @@ import { tokenPrices } from "@/lib/market/prices";
 import { cached, cacheGet, cacheSet } from "@/lib/cache";
 import { feedLeadership } from "@/lib/redis-leader";
 import { dexDiscoveryPools, dexPairsForToken, dexTokenImages, dexTokenPrices } from "@/lib/market/dexscreener";
+import { pumpFunCoinMeta } from "@/lib/market/pumpfun";
 import { enqueueMobulaMeta, MOBULA_PRIORITY, readMobulaStatsMeta } from "@/lib/market/mobula";
 import { geckoPools } from "@/lib/market/gecko";
 import type { IntervalStats, DiscoveryInterval } from "@/lib/market/intervals";
@@ -1086,22 +1087,26 @@ export async function enrichAndStore(chain: string, address: string, source: str
     `enrichmeta:${chain}:${addressKey}`,
     120,
     async () => {
-      const [overview, mobulaMeta] = await Promise.all([
+      const [overview, mobulaMeta, pumpFun] = await Promise.all([
         birdeyeConfigured() ? birdeyeTokenOverview(chain, address).catch(() => null) : Promise.resolve(null),
         readMobulaStatsMeta(chain, address).catch(() => null),
+        // pump.fun's own record + IPFS metadata is the authoritative identity
+        // source for bonding-curve launches — providers index them minutes
+        // later, which is why pfps/names used to lag or never resolve.
+        chain === "solana" ? pumpFunCoinMeta(address).catch(() => null) : Promise.resolve(null),
       ]);
       // DexScreener's token-pairs endpoint returns pairs where the tracked token
       // can sit on either side. Only trust pairs where it is the base token —
       // otherwise baseToken.name/symbol describe a different asset entirely
       // (every row collapsing to the quote asset, e.g. AVAX/POL/WETH).
       return {
-        name: overview?.name ?? dexPool?.baseToken.name ?? mobulaMeta?.name ?? null,
-        symbol: overview?.symbol ?? dexPool?.baseToken.symbol ?? mobulaMeta?.symbol ?? null,
-        imageUrl: overview?.logo ?? dexPool?.imageUrl ?? mobulaMeta?.imageUrl ?? null,
+        name: pumpFun?.name ?? overview?.name ?? dexPool?.baseToken.name ?? mobulaMeta?.name ?? null,
+        symbol: pumpFun?.symbol ?? overview?.symbol ?? dexPool?.baseToken.symbol ?? mobulaMeta?.symbol ?? null,
+        imageUrl: pumpFun?.imageUrl ?? overview?.logo ?? dexPool?.imageUrl ?? mobulaMeta?.imageUrl ?? null,
         poolAddress: dexPool?.poolAddress ?? mobulaMeta?.poolAddress ?? null,
         dex: dexPool?.dex ?? null,
-        createdAt: overview?.createdAt ?? dexPool?.createdAt ?? mobulaMeta?.createdAt ?? null,
-        launchpad: overview?.launchpad ?? mobulaMeta?.launchpad ?? null,
+        createdAt: pumpFun?.createdAt ?? overview?.createdAt ?? dexPool?.createdAt ?? mobulaMeta?.createdAt ?? null,
+        launchpad: overview?.launchpad ?? mobulaMeta?.launchpad ?? (pumpFun ? "pump.fun" : null),
         holders: overview?.holderCount ?? mobulaMeta?.holders ?? null,
         marketCapUsd: overview?.marketCapUsd ?? dexPool?.marketCapUsd ?? mobulaMeta?.marketCapUsd ?? null,
         fdvUsd: overview?.fdvUsd ?? dexPool?.fdvUsd ?? mobulaMeta?.fdvUsd ?? null,

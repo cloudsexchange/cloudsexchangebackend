@@ -9,6 +9,18 @@ interface GeckoTokenRef {
   data: { id: string; type: string };
 }
 
+/** Included token resource returned when a pools request uses ?include=. */
+interface GeckoIncludedToken {
+  id: string;
+  type: string;
+  attributes?: {
+    address?: string;
+    name?: string;
+    symbol?: string;
+    image_url?: string | null;
+  };
+}
+
 interface GeckoPool {
   id: string;
   type: "pool";
@@ -35,10 +47,12 @@ interface GeckoPool {
 
 interface GeckoPoolResponse {
   data: GeckoPool[];
+  included?: GeckoIncludedToken[];
 }
 
 interface GeckoSinglePoolResponse {
   data: GeckoPool;
+  included?: GeckoIncludedToken[];
 }
 
 interface GeckoToken {
@@ -93,27 +107,55 @@ const num = (v: unknown): number | null => {
   return Number.isFinite(n) ? n : null;
 };
 
-function tokenFromRelationship(rel: GeckoTokenRef, network: string, fallbackName: string, fallbackSymbol: string) {
+function tokenFromRelationship(
+  rel: GeckoTokenRef,
+  network: string,
+  fallbackName: string,
+  fallbackSymbol: string,
+  included?: Map<string, GeckoIncludedToken>,
+) {
   const raw = rel?.data?.id ?? "";
   const prefix = `${network}_`;
   const address = raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
-  return { address, name: fallbackName, symbol: fallbackSymbol };
+  // Pool-list responses embed real token attributes only when the request
+  // asks for them (?include=base_token,quote_token). Using them fixes both
+  // wrong names (pool-name string splitting) and missing logos.
+  const attrs = included?.get(raw)?.attributes;
+  return {
+    address,
+    name: attrs?.name ?? fallbackName,
+    symbol: attrs?.symbol ?? fallbackSymbol,
+    imageUrl: attrs?.image_url ?? null,
+  };
 }
 
-function normalizePool(pool: GeckoPool, chain: string, network: string): MarketPool {
+function includedTokenMap(included: GeckoIncludedToken[] | undefined): Map<string, GeckoIncludedToken> {
+  const map = new Map<string, GeckoIncludedToken>();
+  for (const item of included ?? []) {
+    if (item?.id) map.set(item.id, item);
+  }
+  return map;
+}
+
+function normalizePool(
+  pool: GeckoPool,
+  chain: string,
+  network: string,
+  included?: Map<string, GeckoIncludedToken>,
+): MarketPool {
   const a = pool.attributes;
   const nameParts = a.name.split(" / ");
   const baseSymbol = nameParts[0] ?? "?";
   const quoteSymbol = nameParts[1] ?? "?";
-  const base = tokenFromRelationship(pool.relationships.base_token, network, baseSymbol, baseSymbol);
-  const quote = tokenFromRelationship(pool.relationships.quote_token, network, quoteSymbol, quoteSymbol);
+  const base = tokenFromRelationship(pool.relationships.base_token, network, baseSymbol, baseSymbol, included);
+  const quote = tokenFromRelationship(pool.relationships.quote_token, network, quoteSymbol, quoteSymbol, included);
   const t = (key: string) => a.transactions?.[key] ?? { buys: 0, sells: 0 };
   return {
     chain,
     poolAddress: a.address,
     name: a.name,
     dex: pool.relationships.dex?.data?.id ?? "unknown",
-    imageUrl: a.image_url ?? null,
+    imageUrl: a.image_url ?? base.imageUrl ?? null,
     baseToken: base,
     quoteToken: quote,
     priceUsd: num(a.base_token_price_usd),
@@ -235,14 +277,19 @@ async function gecko<T>(path: string): Promise<T> {
   );
 }
 
+// ?include=base_token,quote_token makes GeckoTerminal embed real token
+// name/symbol/logo attributes — without it relationships carry only ids and
+// names had to be guessed by splitting the pool's display name.
+const POOL_INCLUDE = "include=base_token,quote_token";
+
 function feedPath(network: string, feed: PoolFeed, page: number): string {
   switch (feed) {
     case "trending":
-      return `/networks/${network}/trending_pools?page=${page}&duration=1h`;
+      return `/networks/${network}/trending_pools?page=${page}&duration=1h&${POOL_INCLUDE}`;
     case "new":
-      return `/networks/${network}/new_pools?page=${page}`;
+      return `/networks/${network}/new_pools?page=${page}&${POOL_INCLUDE}`;
     default:
-      return `/networks/${network}/pools?page=${page}&sort=h24_volume_usd_desc`;
+      return `/networks/${network}/pools?page=${page}&sort=h24_volume_usd_desc&${POOL_INCLUDE}`;
   }
 }
 
@@ -264,7 +311,8 @@ export async function geckoPools(chainId: string, feed: PoolFeed, page = 1): Pro
       240,
       async () => {
         const response = await gecko<GeckoPoolResponse>(feedPath(network, feed, page));
-        return response.data.map((pool) => normalizePool(pool, chainId, network));
+        const included = includedTokenMap(response.included);
+        return response.data.map((pool) => normalizePool(pool, chainId, network, included));
       },
       60 * 20,
     );
@@ -324,9 +372,10 @@ export async function geckoTokenPools(chainId: string, address: string): Promise
       60,
       async () => {
         const response = await gecko<GeckoPoolResponse>(
-          `/networks/${chain.marketNetwork}/tokens/${address}/pools?page=1`,
+          `/networks/${chain.marketNetwork}/tokens/${address}/pools?page=1&${POOL_INCLUDE}`,
         );
-        return response.data.map((pool) => normalizePool(pool, chainId, chain.marketNetwork!));
+        const included = includedTokenMap(response.included);
+        return response.data.map((pool) => normalizePool(pool, chainId, chain.marketNetwork!, included));
       },
       60 * 20,
     );
@@ -345,9 +394,9 @@ export async function geckoPool(chainId: string, poolAddress: string): Promise<M
       45,
       async () => {
         const response = await gecko<GeckoSinglePoolResponse>(
-          `/networks/${chain.marketNetwork}/pools/${poolAddress}`,
+          `/networks/${chain.marketNetwork}/pools/${poolAddress}?${POOL_INCLUDE}`,
         );
-        return normalizePool(response.data, chainId, chain.marketNetwork!);
+        return normalizePool(response.data, chainId, chain.marketNetwork!, includedTokenMap(response.included));
       },
       60 * 20,
     );

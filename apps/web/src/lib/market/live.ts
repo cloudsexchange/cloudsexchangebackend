@@ -323,8 +323,36 @@ function merge(existing: LiveToken | undefined, incoming: Partial<LiveToken> & {
     txns: incoming.txns ?? base.txns,
   });
   const priceUsd = incoming.priceUsd != null ? candidate.priceUsd ?? base.priceUsd : base.priceUsd;
-  const marketCapUsd = incoming.marketCapUsd != null ? candidate.marketCapUsd ?? base.marketCapUsd : base.marketCapUsd;
-  const fdvUsd = incoming.fdvUsd != null ? candidate.fdvUsd ?? base.fdvUsd : base.fdvUsd;
+  // Market cap and FDV must move with EVERY price tick — Birdeye WS ticks and
+  // on-chain swaps only carry priceUsd, so deriving the valuation here is what
+  // makes MC update per trade instead of waiting for the next provider poll.
+  // Supply comes from provider metadata when known, otherwise implied from the
+  // last verified valuation (mc / oldPrice). An explicit provider marketCapUsd
+  // still wins — it is the authoritative pair figure.
+  const circSupplyForMc = pick(incoming.circulatingSupply, base.circulatingSupply);
+  const totalSupplyForFdv = pick(incoming.totalSupply, base.totalSupply);
+  const impliedMcSupply =
+    base.marketCapUsd != null && base.priceUsd != null && base.priceUsd > 0
+      ? base.marketCapUsd / base.priceUsd
+      : null;
+  const impliedFdvSupply =
+    base.fdvUsd != null && base.priceUsd != null && base.priceUsd > 0
+      ? base.fdvUsd / base.priceUsd
+      : null;
+  const mcSupply = circSupplyForMc != null && circSupplyForMc > 0 ? circSupplyForMc : impliedMcSupply;
+  const fdvSupply = totalSupplyForFdv != null && totalSupplyForFdv > 0 ? totalSupplyForFdv : impliedFdvSupply;
+  const derivedMarketCap =
+    mcSupply != null && priceUsd != null && priceUsd > 0 ? mcSupply * priceUsd : null;
+  const derivedFdv =
+    fdvSupply != null && priceUsd != null && priceUsd > 0 ? fdvSupply * priceUsd : null;
+  const marketCapUsd =
+    incoming.marketCapUsd != null
+      ? candidate.marketCapUsd ?? derivedMarketCap ?? base.marketCapUsd
+      : derivedMarketCap ?? base.marketCapUsd;
+  const fdvUsd =
+    incoming.fdvUsd != null
+      ? candidate.fdvUsd ?? derivedFdv ?? base.fdvUsd
+      : derivedFdv ?? base.fdvUsd;
   const liquidityUsd = incoming.liquidityUsd != null ? candidate.liquidityUsd ?? base.liquidityUsd : base.liquidityUsd;
 
   const volume = { ...base.volume };
@@ -606,25 +634,28 @@ export function liveIntervalStats(chain: string, tokenAddress: string): Interval
   if (!trades || trades.length === 0) return {};
   const now = Date.now();
   const partial = trades.length >= MAX_TRADES_PER_TOKEN;
+  // Parse each timestamp once — this runs per token per /live response and
+  // per SSE resync, so re-parsing inside every window loop was measurable.
+  const stamped = trades.map((t) => ({ trade: t, ms: new Date(t.timestamp).getTime() }));
   const out: IntervalStats = {};
-  for (const { id, ms } of INTERVAL_WINDOWS) {
-    const cutoff = now - ms;
-    const inWindow = trades.filter((t) => new Date(t.timestamp).getTime() >= cutoff);
+  for (const { id, ms: windowMs } of INTERVAL_WINDOWS) {
+    const cutoff = now - windowMs;
+    const inWindow = stamped.filter((s) => s.ms >= cutoff);
     if (inWindow.length === 0) continue;
     // Buffer is newest-first; first/last priced trade bracket the window move.
-    const priced = inWindow.filter((t) => t.priceUsd != null && t.priceUsd > 0);
+    const priced = inWindow.filter((s) => s.trade.priceUsd != null && s.trade.priceUsd > 0);
     let changePct: number | null = null;
     if (priced.length >= 2) {
-      const newest = priced[0].priceUsd!;
-      const oldest = priced[priced.length - 1].priceUsd!;
+      const newest = priced[0].trade.priceUsd!;
+      const oldest = priced[priced.length - 1].trade.priceUsd!;
       if (oldest > 0) changePct = ((newest - oldest) / oldest) * 100;
     }
-    const hasVolume = inWindow.some((t) => t.volumeUsd != null);
+    const hasVolume = inWindow.some((s) => s.trade.volumeUsd != null);
     out[id] = {
       changePct,
-      volumeUsd: hasVolume ? inWindow.reduce((sum, t) => sum + (t.volumeUsd ?? 0), 0) : null,
-      buys: inWindow.filter((t) => t.side === "buy").length,
-      sells: inWindow.filter((t) => t.side === "sell").length,
+      volumeUsd: hasVolume ? inWindow.reduce((sum, s) => sum + (s.trade.volumeUsd ?? 0), 0) : null,
+      buys: inWindow.filter((s) => s.trade.side === "buy").length,
+      sells: inWindow.filter((s) => s.trade.side === "sell").length,
       trades: inWindow.length,
       partial,
     };
@@ -1037,6 +1068,15 @@ export async function enrichAndStore(chain: string, address: string, source: str
   }
   const promise = (async () => {
   const addressKey = address.toLowerCase();
+  // Fetch the pair list once: the metadata loader and the volatile-stats merge
+  // below both need it, and calling dexPairsForToken twice per enrichment
+  // doubled DexScreener traffic on the hottest path.
+  const dexPairs = await dexPairsForToken(address).catch(() => []);
+  const wanted = addressKey;
+  const dexPool =
+    dexPairs.find(
+      (p) => p.chain === chain && p.baseToken.address.toLowerCase() === wanted,
+    ) ?? null;
   // Stable identity metadata (name/symbol/logo/pool/holders/launchpad) is
   // cached in Redis so every serverless instance shares one provider lookup
   // instead of each re-calling Birdeye/DexScreener — this is what made new
@@ -1046,19 +1086,14 @@ export async function enrichAndStore(chain: string, address: string, source: str
     `enrichmeta:${chain}:${addressKey}`,
     120,
     async () => {
-      const [overview, pairs, mobulaMeta] = await Promise.all([
+      const [overview, mobulaMeta] = await Promise.all([
         birdeyeConfigured() ? birdeyeTokenOverview(chain, address).catch(() => null) : Promise.resolve(null),
-        dexPairsForToken(address).catch(() => []),
         readMobulaStatsMeta(chain, address).catch(() => null),
       ]);
       // DexScreener's token-pairs endpoint returns pairs where the tracked token
       // can sit on either side. Only trust pairs where it is the base token —
       // otherwise baseToken.name/symbol describe a different asset entirely
       // (every row collapsing to the quote asset, e.g. AVAX/POL/WETH).
-      const dexPool =
-        pairs.find(
-          (p) => p.chain === chain && p.baseToken.address.toLowerCase() === addressKey,
-        ) ?? null;
       return {
         name: overview?.name ?? dexPool?.baseToken.name ?? mobulaMeta?.name ?? null,
         symbol: overview?.symbol ?? dexPool?.baseToken.symbol ?? mobulaMeta?.symbol ?? null,
@@ -1077,14 +1112,13 @@ export async function enrichAndStore(chain: string, address: string, source: str
     },
     600,
   ).catch(() => null);
-
-  const dexPairs = await dexPairsForToken(address).catch(() => []);
-  const wanted = addressKey;
-  const dexPool =
-    dexPairs.find(
-      (p) => p.chain === chain && p.baseToken.address.toLowerCase() === wanted,
-    ) ?? null;
   const m = meta?.value ?? null;
+  // pump.fun mints have a canonical fixed supply of 1B tokens. Seeding it as
+  // soon as the launchpad is known lets MC/FDV track the live price from the
+  // first swap instead of showing "—" until provider metadata lands.
+  const launchSignal = `${m?.launchpad ?? ""} ${dexPool?.dex ?? ""} ${hint?.dex ?? ""} ${existing?.launchpad ?? ""}`.toLowerCase();
+  const pumpFunSupply =
+    chain === "solana" && /pump/.test(launchSignal) ? 1_000_000_000 : null;
   const incoming: Partial<LiveToken> & { chain: string; tokenAddress: string } = {
     chain,
     tokenAddress: address,
@@ -1097,8 +1131,8 @@ export async function enrichAndStore(chain: string, address: string, source: str
     priceUsd: dexPool?.priceUsd ?? existing?.priceUsd ?? null,
     marketCapUsd: dexPool?.marketCapUsd ?? m?.marketCapUsd ?? existing?.marketCapUsd ?? null,
     fdvUsd: dexPool?.fdvUsd ?? m?.fdvUsd ?? existing?.fdvUsd ?? null,
-    circulatingSupply: m?.circulatingSupply ?? existing?.circulatingSupply ?? null,
-    totalSupply: m?.totalSupply ?? existing?.totalSupply ?? null,
+    circulatingSupply: m?.circulatingSupply ?? pumpFunSupply ?? existing?.circulatingSupply ?? null,
+    totalSupply: m?.totalSupply ?? pumpFunSupply ?? existing?.totalSupply ?? null,
     liquidityUsd: dexPool?.liquidityUsd ?? m?.liquidityUsd ?? existing?.liquidityUsd ?? null,
     volume: dexPool ? dexPool.volume : existing?.volume,
     change: dexPool ? dexPool.change : existing?.change,

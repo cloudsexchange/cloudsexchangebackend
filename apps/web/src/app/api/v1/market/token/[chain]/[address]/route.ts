@@ -29,8 +29,13 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
   await enforceRateLimit(`market:token:${clientIp(req)}`, 45, 60, meta);
 
   // Providers index new mints with a lag; the live store may already know
-  // the token from on-chain events, so fall back before declaring 404.
-  const detail = (await getTokenDetail(chain, address)) ?? liveTokenDetail(chain, address);
+  // the token from on-chain events, so fall back before declaring 404. The
+  // Mobula record read runs in parallel — it does not depend on the detail.
+  const [providerDetail, mobula] = await Promise.all([
+    getTokenDetail(chain, address),
+    readMobulaMeta(chain, address).catch(() => null),
+  ]);
+  const detail = providerDetail ?? liveTokenDetail(chain, address);
   if (!detail) {
     throw new ApiError(404, "token_not_found", "No live pool or token record was found for this address.");
   }
@@ -51,7 +56,6 @@ export const GET = withApiContext<Context>(async (req, context, meta) => {
   // Supplementary Mobula record (cached in Redis by the enrichment worker).
   // Fills description/socials gaps only — provider data always wins, and the
   // security sub-object is informational, never a "safe" verdict.
-  const mobula = await readMobulaMeta(chain, address).catch(() => null);
   if (mobula) void persistMobulaMeta(mobula).catch(() => undefined);
   const mobulaSocials = mobula
     ? [

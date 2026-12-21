@@ -53,7 +53,9 @@ export const GET = withApi(async (req, meta) => {
       }
 
       unsubscribe = subscribeLive((events) => {
-        for (const event of events.slice(0, 250)) send(event);
+        // Send every event — truncating a busy flush silently drops live
+        // trades and upserts, which shows up as frozen prices/tables.
+        for (const event of events) send(event);
       });
 
       heartbeat = setInterval(() => {

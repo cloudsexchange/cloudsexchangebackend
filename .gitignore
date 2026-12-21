@@ -9,3 +9,6 @@ apps/web/.data
 *.tsbuildinfo
 
 .env*
+
+# Local agent/tooling scratch (browser profiles, screenshots)
+.taste-skill/
